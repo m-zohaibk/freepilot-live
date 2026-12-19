@@ -17,3 +17,8 @@ output
 .idea
 /test/
 makeportal
+
+*.keystore
+*.jks
+*.apk
+.env

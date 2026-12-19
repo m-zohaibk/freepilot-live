@@ -3358,11 +3358,14 @@ class GeminiLiveProtocolTest {
 
     @Test
     fun silentModeDefaultAndVoiceSwitch() {
-        // Default silent: TEXT modality, output transcription nahi.
+        // Default silent: AUDIO minimal-speech (Live TEXT deta nahi),
+        // transcript text, playback band.
         val silent = GeminiLiveProtocol.setupMessage(
             GeminiLiveProtocol.DEFAULT_MODEL, true)
-        assertTrue(silent.contains("\"TEXT\""))
-        assertFalse(silent.contains("outputAudioTranscription"))
+        assertTrue(silent.contains("\"AUDIO\""))
+        assertFalse(silent.contains("\"TEXT\""))
+        assertTrue(silent.contains("outputAudioTranscription"))
+        assertTrue(silent.contains("SILENT MODE ON"))
         val audio = GeminiLiveProtocol.setupMessage(
             GeminiLiveProtocol.DEFAULT_MODEL, true, silentMode = false)
         assertTrue(audio.contains("\"AUDIO\""))
