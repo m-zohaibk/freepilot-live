@@ -1,0 +1,178 @@
+package com.mobilerun.portal.input
+
+import android.content.ComponentName
+import android.content.Context
+import android.graphics.Color
+import android.inputmethodservice.InputMethodService
+import android.os.Build
+import android.provider.Settings
+import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/**
+ * FreePilot Keyboard: agent ke task ke liye chhota sa IME.
+ *
+ * Zohaib: user ka apna keyboard khulte hi input ki location upar-niche
+ * kar deta hai, kaam kharab ho jata hai. Ye keyboard sirf ek patli si
+ * patti (44dp) hai, input location taqreeban nahi hilti, aur agent
+ * commitText se exact text likhta hai (clear-first + verify).
+ * User bole "mera keyboard lao" to switchToUserKeyboard() foran uska
+ * pichla keyboard wapas la deta hai.
+ */
+class FreePilotKeyboardIME : InputMethodService() {
+
+    @Volatile
+    private var inputGeneration = 0L
+
+    private val textEditor by lazy {
+        InputConnectionTextEditor(
+            connectionProvider = { currentInputConnection },
+            generationProvider = { inputGeneration },
+            sleep = android.os.SystemClock::sleep,
+        )
+    }
+
+    companion object {
+        private const val TAG = "FreePilotKeyboardIME"
+        const val BAR_HEIGHT_DP = 44
+
+        @Volatile
+        private var instance: FreePilotKeyboardIME? = null
+
+        fun getInstance(): FreePilotKeyboardIME? = instance
+
+        fun imeId(context: Context): String =
+            ComponentName(context, FreePilotKeyboardIME::class.java)
+                .flattenToShortString()
+
+        /** Ye keyboard abhi system default selected hai? */
+        fun isSelected(context: Context): Boolean {
+            val current = Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.DEFAULT_INPUT_METHOD,
+            ) ?: return false
+            // Settings mein id kabhi full, kabhi short form mein hoti hai.
+            val mine = imeId(context)
+            val mineFull = ComponentName(
+                context, FreePilotKeyboardIME::class.java,
+            ).flattenToString()
+            return current == mine || current == mineFull
+        }
+
+        /** Keyboard enabled list mein hai (settings se ON kiya gaya)? */
+        fun isEnabled(context: Context): Boolean {
+            val imm = context.getSystemService(
+                Context.INPUT_METHOD_SERVICE,
+            ) as? InputMethodManager ?: return false
+            return imm.enabledInputMethodList.any {
+                it.packageName == context.packageName &&
+                    it.serviceName == FreePilotKeyboardIME::class.java.name
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        Log.d(TAG, "FreePilot Keyboard onCreate")
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
+    override fun onStartInput(
+        attribute: android.view.inputmethod.EditorInfo?,
+        restarting: Boolean,
+    ) {
+        inputGeneration++
+        super.onStartInput(attribute, restarting)
+    }
+
+    override fun onFinishInput() {
+        inputGeneration++
+        super.onFinishInput()
+    }
+
+    /** Fullscreen extract mode kabhi nahi: input location na hile. */
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
+    override fun onCreateInputView(): View {
+        val density = resources.displayMetrics.density
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#141A33"))
+            setPadding(
+                (14 * density).toInt(), 0, (10 * density).toInt(), 0,
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (BAR_HEIGHT_DP * density).toInt(),
+            )
+        }
+        val label = TextView(this).apply {
+            text = "FreePilot Keyboard • agent likh raha hai"
+            setTextColor(Color.parseColor("#C9D2FF"))
+            textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+            )
+        }
+        val switchBtn = Button(this).apply {
+            text = "Mera keyboard"
+            textSize = 12f
+            isAllCaps = false
+            setOnClickListener { switchToUserKeyboard() }
+        }
+        bar.addView(label)
+        bar.addView(switchBtn)
+        return bar
+    }
+
+    /**
+     * Agent typing: exact commitText, clear=true par purana saaf karke.
+     * Return true sirf jab likha hua verify ho jaye.
+     */
+    fun inputTextExact(text: String, clear: Boolean = true): Boolean {
+        val result = runCatching { textEditor.inputText(text, clear) }
+            .getOrElse {
+                Log.w(TAG, "IME input fail", it)
+                TextInputResult.Rejected
+            }
+        Log.d(TAG, "IME input clear=$clear result=$result")
+        return result == TextInputResult.Verified
+    }
+
+    fun hasInputConnection(): Boolean = currentInputConnection != null
+
+    /**
+     * User ka apna (pichla) keyboard foran wapas lao.
+     * API 28+ par switchToPreviousInputMethod seedha switch karta hai,
+     * purane par picker khulta hai jahan user ek tap karta hai.
+     */
+    fun switchToUserKeyboard(): Boolean {
+        if (Build.VERSION.SDK_INT >= 28) {
+            val ok = runCatching { switchToPreviousInputMethod() }
+                .getOrDefault(false)
+            Log.d(TAG, "switchToPreviousInputMethod=$ok")
+            if (ok) return true
+        }
+        return showPicker()
+    }
+
+    fun showPicker(): Boolean {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE)
+            as? InputMethodManager ?: return false
+        return runCatching {
+            imm.showInputMethodPicker()
+            true
+        }.getOrDefault(false)
+    }
+}

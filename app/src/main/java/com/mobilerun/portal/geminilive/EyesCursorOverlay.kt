@@ -1,0 +1,502 @@
+package com.mobilerun.portal.geminilive
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.LinearGradient
+import android.graphics.Path
+import android.graphics.Shader
+import android.graphics.PixelFormat
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.OvershootInterpolator
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.hypot
+import kotlin.random.Random
+
+/**
+ * Visible agent pointer: a classic arrow cursor with a pair of eyes inside it.
+ * The arrow TIP is the tap point. Pupils look toward the movement direction,
+ * blink occasionally and on tap, and a ripple + scale press plays at the exact
+ * tap moment. Non-touchable overlay; never blocks the user's touches.
+ */
+class EyesCursorOverlay(private val context: Context) {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val windowManager =
+        context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val density = context.resources.displayMetrics.density
+    private fun dp(v: Float): Float = v * density
+
+    /** View size; arrow tip sits at (TIP_DP, TIP_DP) inside the view. */
+    private val viewSizePx = dp(64f).toInt()
+    // Processing text pill ke liye chaudi window; tip offset wahi.
+    private val viewWidthPx = dp(248f).toInt()
+    private val tipOffsetPx = dp(TIP_DP)
+
+    @Volatile
+    private var tipX = 0f
+    @Volatile
+    private var tipY = 0f
+    private var lookDx = 0f
+    private var lookDy = 0f
+    private var blink = 0f // 0 open, 1 closed
+    private var pressScale = 1f
+    private var rippleRadius = 0f
+    private var rippleAlpha = 0
+
+    private var view: CursorView? = null
+    private var params: WindowManager.LayoutParams? = null
+    private var cursorScale: Float = 1f
+    private var blinkRunnable: Runnable? = null
+    @Volatile private var working = false
+    @Volatile private var processingText: String? = null
+
+    /** Cursor ke sath chhota processing text; null = gayab. */
+    fun setProcessingText(text: String?) {
+        val clean = text?.let {
+            GeminiLiveProtocol.sanitizeProcessingText(it)
+        }
+        if (processingText == clean) return
+        processingText = clean
+        mainHandler.post { view?.invalidate() }
+    }
+    private var workAngle = 0f
+    private var workAnimator: ValueAnimator? = null
+
+    /** Chhoti ghoomti ring: cursor kaam par hai. Text box nahi. */
+    fun setWorking(active: Boolean) {
+        if (working == active) return
+        working = active
+        mainHandler.post {
+            workAnimator?.cancel()
+            workAnimator = null
+            if ((active || processingText != null) && view != null) {
+                workAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
+                    duration = 900
+                    repeatCount = ValueAnimator.INFINITE
+                    interpolator = android.view.animation.LinearInterpolator()
+                    addUpdateListener {
+                        workAngle = it.animatedValue as Float
+                        view?.invalidate()
+                    }
+                    start()
+                }
+            } else {
+                view?.invalidate()
+            }
+        }
+    }
+
+    val isShowing: Boolean get() = view != null
+
+    fun show(startX: Int, startY: Int) {
+        mainHandler.post {
+            if (view != null) return@post
+            tipX = startX.toFloat()
+            tipY = startY.toFloat()
+            val v = CursorView(context)
+            val p = WindowManager.LayoutParams(
+                viewWidthPx, viewSizePx,
+                if (Build.VERSION.SDK_INT >= 26) {
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WindowManager.LayoutParams.TYPE_PHONE
+                },
+                GeminiLiveProtocol.OVERLAY_FLAGS,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                alpha = GeminiLiveProtocol.OVERLAY_ALPHA
+                x = (tipX - tipOffsetPx).toInt()
+                y = (tipY - tipOffsetPx).toInt()
+            }
+            runCatching { windowManager.addView(v, p) }
+                .onSuccess {
+                    view = v
+                    params = p
+                    scheduleBlink()
+                    if (working) { val w = working; working = false; setWorking(w) }
+                }
+        }
+    }
+
+    /** Hide/show without losing position (clean screenshot capture). */
+    fun setTemporarilyHidden(hidden: Boolean) {
+        mainHandler.post {
+            view?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        }
+    }
+
+    fun hide() {
+        mainHandler.post {
+            blinkRunnable?.let { mainHandler.removeCallbacks(it) }
+            blinkRunnable = null
+            workAnimator?.cancel()
+            workAnimator = null
+            view?.let { runCatching { windowManager.removeView(it) } }
+            view = null
+            params = null
+        }
+    }
+
+    private fun scheduleBlink() {
+        val runnable = object : Runnable {
+            override fun run() {
+                if (view == null) return
+                animateBlink()
+                mainHandler.postDelayed(this, Random.nextLong(2600, 4600))
+            }
+        }
+        blinkRunnable = runnable
+        mainHandler.postDelayed(runnable, Random.nextLong(1800, 3200))
+    }
+
+    private fun animateBlink() {
+        ValueAnimator.ofFloat(0f, 1f, 0f).apply {
+            duration = 160
+            addUpdateListener {
+                blink = it.animatedValue as Float
+                view?.invalidate()
+            }
+            start()
+        }
+    }
+
+    fun setCursorScale(scale: Float) {
+        cursorScale = GeminiLiveProtocol.clampCursorScale(scale)
+        mainHandler.post { view?.invalidate() }
+    }
+
+    private fun applyPosition() {
+        val v = view ?: return
+        val p = params ?: return
+        p.x = (tipX - tipOffsetPx).toInt()
+        p.y = (tipY - tipOffsetPx).toInt()
+        runCatching { windowManager.updateViewLayout(v, p) }
+        v.invalidate()
+    }
+
+    /**
+     * Glide visibly to (x, y) then play the press animation. Blocks the calling
+     * (tool) thread until done so he sees cause and effect before the tap lands.
+     * Total added delay stays under ~450ms.
+     */
+    fun moveToAndPulse(x: Int, y: Int, holdMs: Long = 0) {
+        if (view == null) return
+        val latch = CountDownLatch(1)
+        mainHandler.post {
+            val startX = tipX
+            val startY = tipY
+            val dx = x - startX
+            val dy = y - startY
+            val distance = hypot(dx, dy)
+            val glideMs = (80 + distance / 14).toLong().coerceIn(80, 160)
+            if (distance > 1f) {
+                lookDx = dx / distance
+                lookDy = dy / distance
+            }
+            val glide = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = glideMs
+                interpolator = OvershootInterpolator(0.55f)
+                addUpdateListener {
+                    val f = it.animatedValue as Float
+                    tipX = startX + dx * f
+                    tipY = startY + dy * f
+                    applyPosition()
+                }
+            }
+            glide.addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    tipX = x.toFloat()
+                    tipY = y.toFloat()
+                    lookDx = 0f
+                    lookDy = 0f
+                    applyPosition()
+                    playPress(holdMs) { latch.countDown() }
+                }
+            })
+            glide.start()
+        }
+        latch.await(2, TimeUnit.SECONDS)
+    }
+
+    /** Press pulse in place (tap retry / long-press hold). */
+    fun pulseOnly(holdMs: Long = 0) {
+        if (view == null) return
+        val latch = CountDownLatch(1)
+        mainHandler.post { playPress(holdMs) { latch.countDown() } }
+        latch.await(2, TimeUnit.SECONDS)
+    }
+
+    private fun playPress(holdMs: Long, done: () -> Unit) {
+        animateBlink()
+        val press = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 110 + holdMs
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener {
+                val f = it.animatedValue as Float
+                // Scale down then back up; ripple expands and fades.
+                pressScale = 1f - 0.18f * kotlin.math.sin(f * Math.PI).toFloat()
+                rippleRadius = dp(6f + 30f * f)
+                rippleAlpha = (220 * (1f - f)).toInt()
+                view?.invalidate()
+            }
+        }
+        press.addListener(object : android.animation.AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: android.animation.Animator) {
+                pressScale = 1f
+                rippleRadius = 0f
+                rippleAlpha = 0
+                view?.invalidate()
+                done()
+            }
+        })
+        press.start()
+    }
+
+    /** Glide to the swipe start, then visibly follow the swipe path. */
+    fun followSwipe(x1: Int, y1: Int, x2: Int, y2: Int, swipeMs: Long = 350) {
+        if (view == null) return
+        moveToAndPulse(x1, y1)
+        val latch = CountDownLatch(1)
+        mainHandler.post {
+            val dx = (x2 - x1).toFloat()
+            val dy = (y2 - y1).toFloat()
+            val distance = hypot(dx, dy)
+            if (distance > 1f) {
+                lookDx = dx / distance
+                lookDy = dy / distance
+            }
+            val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = swipeMs
+                interpolator = AccelerateDecelerateInterpolator()
+                addUpdateListener {
+                    val f = it.animatedValue as Float
+                    tipX = x1 + dx * f
+                    tipY = y1 + dy * f
+                    rippleRadius = dp(10f)
+                    rippleAlpha = 120
+                    applyPosition()
+                }
+            }
+            anim.addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    tipX = x2.toFloat()
+                    tipY = y2.toFloat()
+                    lookDx = 0f
+                    lookDy = 0f
+                    rippleRadius = 0f
+                    rippleAlpha = 0
+                    applyPosition()
+                    latch.countDown()
+                }
+            })
+            anim.start()
+        }
+        latch.await(2, TimeUnit.SECONDS)
+    }
+
+    private inner class CursorView(ctx: Context) : View(ctx) {
+        private val arrowFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            // Teal -> green -> blue, same language as the app icon.
+            shader = LinearGradient(
+                dp(6f), dp(6f), dp(46f), dp(56f),
+                intArrayOf(
+                    Color.rgb(0, 191, 166),
+                    Color.rgb(46, 230, 168),
+                    Color.rgb(0, 194, 255),
+                ),
+                null, Shader.TileMode.CLAMP,
+            )
+        }
+        private val arrowShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(110, 5, 5, 25)
+            style = Paint.Style.FILL
+        }
+        private val sparkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(0, 229, 255)
+            style = Paint.Style.FILL
+        }
+        private val arrowStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2.6f)
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val eyeWhite = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        private val eyeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(6, 40, 46)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1.4f)
+        }
+        private val pupil = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(8, 32, 38)
+            style = Paint.Style.FILL
+        }
+        private val iris = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(0, 191, 166)
+            style = Paint.Style.FILL
+        }
+        private val highlight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        private val workRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(46, 230, 168)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2f)
+        }
+        private val workDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(0, 229, 255)
+            style = Paint.Style.FILL
+        }
+        private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(215, 8, 32, 38)
+            style = Paint.Style.FILL
+        }
+        private val pillStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(46, 230, 168)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1.2f)
+        }
+        private val pillText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = dp(13f)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(0, 229, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(3f)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val tip = dp(TIP_DP)
+            // Ripple ring centered on the tap point (arrow tip).
+            if (rippleAlpha > 0 && rippleRadius > 0f) {
+                ripplePaint.alpha = rippleAlpha
+                canvas.drawCircle(tip, tip, rippleRadius, ripplePaint)
+                // Soft outer glow ring.
+                ripplePaint.alpha = rippleAlpha / 3
+                canvas.drawCircle(tip, tip, rippleRadius * 1.35f, ripplePaint)
+            }
+            if (working) {
+                // Ghoomti hui chhoti ring + teen dots: kaam chal raha hai.
+                val cx = dp(50f)
+                val cy = dp(20f)
+                val r = dp(11f)
+                workRingPaint.alpha = 70
+                canvas.drawCircle(cx, cy, r, workRingPaint)
+                for (i in 0..2) {
+                    val a = Math.toRadians((workAngle + i * 120f).toDouble())
+                    workDotPaint.alpha = 255 - i * 70
+                    canvas.drawCircle(
+                        cx + (r * kotlin.math.cos(a)).toFloat(),
+                        cy + (r * kotlin.math.sin(a)).toFloat(),
+                        dp(2.6f - i * 0.5f), workDotPaint,
+                    )
+                }
+            }
+            // Processing text pill cursor ke sath; kinare par ho to
+            // dusri taraf. Dots animate hote hain (kaam chal raha hai).
+            processingText?.let { raw ->
+                val dots = ".".repeat(1 + ((workAngle / 120f).toInt() % 3))
+                val label = raw.removeSuffix("...") + dots
+                val textW = pillText.measureText(label)
+                val pillW = textW + dp(22f)
+                val pillH = dp(28f)
+                val screenWpx = context.resources.displayMetrics.widthPixels
+                val flip = tipX + dp(56f) + pillW > screenWpx
+                val left = if (flip) {
+                    // Window tip se shuru hoti hai; left flip ke liye
+                    // pill ko window ke andar hi rakho, arrow ke upar.
+                    dp(2f)
+                } else {
+                    dp(56f)
+                }
+                val top = dp(14f)
+                val rect = android.graphics.RectF(
+                    left, top, left + pillW, top + pillH,
+                )
+                canvas.drawRoundRect(rect, pillH / 2, pillH / 2, pillPaint)
+                canvas.drawRoundRect(rect, pillH / 2, pillH / 2, pillStroke)
+                canvas.drawText(
+                    label, left + dp(11f),
+                    top + pillH / 2 - (pillText.descent() +
+                        pillText.ascent()) / 2,
+                    pillText,
+                )
+            }
+            canvas.save()
+            canvas.scale(pressScale * cursorScale, pressScale * cursorScale, tip, tip)
+            // Classic arrow cursor, tip at (TIP_DP, TIP_DP).
+            val arrow = Path().apply {
+                moveTo(dp(6f), dp(6f))
+                lineTo(dp(6f), dp(48f))
+                lineTo(dp(19f), dp(37f))
+                lineTo(dp(27f), dp(56f))
+                lineTo(dp(36f), dp(52f))
+                lineTo(dp(28f), dp(34f))
+                lineTo(dp(46f), dp(34f))
+                close()
+            }
+            canvas.save()
+            canvas.translate(dp(1.8f), dp(2.4f))
+            canvas.drawPath(arrow, arrowShadow)
+            canvas.restore()
+            canvas.drawPath(arrow, arrowFill)
+            canvas.drawPath(arrow, arrowStroke)
+            // Nova spark at the arrow shoulder, like the launcher icon.
+            val spark = Path().apply {
+                moveTo(dp(50f), dp(10f))
+                lineTo(dp(52.2f), dp(17.8f))
+                lineTo(dp(60f), dp(20f))
+                lineTo(dp(52.2f), dp(22.2f))
+                lineTo(dp(50f), dp(30f))
+                lineTo(dp(47.8f), dp(22.2f))
+                lineTo(dp(40f), dp(20f))
+                lineTo(dp(47.8f), dp(17.8f))
+                close()
+            }
+            canvas.drawPath(spark, sparkPaint)
+            // Pair of eyes inside the arrow body.
+            drawEye(canvas, dp(19f), dp(23f))
+            drawEye(canvas, dp(31f), dp(23f))
+            canvas.restore()
+        }
+
+        private fun drawEye(canvas: Canvas, cx: Float, cy: Float) {
+            val eyeW = dp(5.2f)
+            val eyeH = dp(6.4f) * (1f - 0.88f * blink)
+            canvas.drawOval(cx - eyeW, cy - eyeH, cx + eyeW, cy + eyeH, eyeWhite)
+            canvas.drawOval(cx - eyeW, cy - eyeH, cx + eyeW, cy + eyeH, eyeStroke)
+            if (blink < 0.7f) {
+                val px = cx + lookDx * dp(2.2f)
+                val py = cy + lookDy * dp(2.6f)
+                canvas.drawCircle(px, py, dp(3.1f), iris)
+                canvas.drawCircle(px, py, dp(2.1f), pupil)
+                canvas.drawCircle(px + dp(0.9f), py - dp(0.9f), dp(0.9f), highlight)
+                canvas.drawCircle(px - dp(0.8f), py + dp(0.9f), dp(0.45f), highlight)
+            }
+        }
+    }
+
+    companion object {
+        private const val TIP_DP = 6f
+    }
+}

@@ -1,0 +1,3481 @@
+package com.mobilerun.portal.geminilive
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GeminiLiveProtocolTest {
+
+    @Test
+    fun setupMessageContainsModelToolsAndAudio() {
+        val root = JSONObject(GeminiLiveProtocol.setupMessage("gemini-live-1", true))
+        val setup = root.getJSONObject("setup")
+        assertEquals("models/gemini-live-1", setup.getString("model"))
+        // Silent default bhi AUDIO transport (live-1 TEXT timeout),
+        // awaz local mute + silent instruction.
+        assertEquals(
+            "AUDIO",
+            setup.getJSONObject("generationConfig")
+                .getJSONArray("responseModalities").getString(0),
+        )
+        val decls = setup.getJSONArray("tools").getJSONObject(0)
+            .getJSONArray("functionDeclarations")
+        val names = (0 until decls.length()).map { decls.getJSONObject(it).getString("name") }
+        assertTrue(names.containsAll(listOf("tap_element", "type_text", "tap_send", "press_enter", "ime_action", "done", "open_app")))
+        assertTrue(setup.has("contextWindowCompression"))
+        assertTrue(setup.has("sessionResumption"))
+    }
+
+    @Test
+    fun setupWithoutCompressionOmitsFields() {
+        val setup = JSONObject(GeminiLiveProtocol.setupMessage("models/x", false))
+            .getJSONObject("setup")
+        assertEquals("models/x", setup.getString("model"))
+        assertFalse(setup.has("contextWindowCompression"))
+    }
+
+    @Test
+    fun realtimeMessagesShape() {
+        val audio = JSONObject(GeminiLiveProtocol.realtimeAudio("AAAA"))
+            .getJSONObject("realtimeInput").getJSONObject("audio")
+        assertEquals("audio/pcm;rate=16000", audio.getString("mimeType"))
+        val video = JSONObject(GeminiLiveProtocol.realtimeVideo("BBBB"))
+            .getJSONObject("realtimeInput").getJSONObject("video")
+        assertEquals("image/jpeg", video.getString("mimeType"))
+    }
+
+    @Test
+    fun parseToolCallsAndResponse() {
+        val root = JSONObject(
+            """{"toolCall":{"functionCalls":[{"id":"1","name":"tap_element","args":{"index":5}}]}}""",
+        )
+        val calls = GeminiLiveProtocol.parseToolCalls(root)
+        assertEquals(1, calls.size)
+        assertEquals("tap_element", calls[0].name)
+        assertEquals(5, calls[0].args.getInt("index"))
+        val resp = JSONObject(GeminiLiveProtocol.toolResponse("1", "tap_element", "tapped"))
+        val fr = resp.getJSONObject("toolResponse")
+            .getJSONArray("functionResponses").getJSONObject(0)
+        assertEquals("tapped", fr.getJSONObject("response").getString("result"))
+    }
+
+    @Test
+    fun formatElementsCompact() {
+        val text = GeminiLiveProtocol.formatElements(
+            listOf(
+                GeminiLiveProtocol.ElementSummary(1, "Search", "android.widget.EditText", true, false),
+                GeminiLiveProtocol.ElementSummary(2, "Send", "android.widget.Button", false, false),
+            ),
+        )
+        assertTrue(text.contains("1: Search [input:SEARCH]"))
+        assertTrue(text.contains("2: Send"))
+    }
+
+    @Test
+    fun formatElementsCapsAt40AndTruncatesLabels() {
+        val many = (1..60).map {
+            GeminiLiveProtocol.ElementSummary(
+                it, "Label number $it with a very long text here and even more words after that",
+                "android.widget.Button", false, false,
+            )
+        }
+        val text = GeminiLiveProtocol.formatElements(many)
+        assertTrue(text.contains("...and 20 more"))
+        assertFalse(text.contains("41:"))
+        // Label truncated to 48 chars (1.1.0: poora label zyada).
+        assertFalse(text.contains("even more words"))
+    }
+
+    @Test
+    fun safetyKeywords() {
+        // Send is direct per Zohaib: no confirmation gate.
+        assertFalse(GeminiLiveProtocol.needsConfirmation("Send"))
+        assertFalse(GeminiLiveProtocol.needsConfirmation("Bhej do"))
+        assertTrue(GeminiLiveProtocol.needsConfirmation("Pay now"))
+        assertTrue(GeminiLiveProtocol.needsConfirmation("Place order"))
+        assertTrue(GeminiLiveProtocol.needsConfirmation("Delete account"))
+        assertFalse(GeminiLiveProtocol.needsConfirmation("Sender name"))
+        assertFalse(GeminiLiveProtocol.needsConfirmation("Search"))
+        assertFalse(GeminiLiveProtocol.needsConfirmation(null))
+    }
+
+    @Test
+    fun scaleRectToFrame() {
+        val r = GeminiLiveProtocol.scaleRect(
+            GeminiLiveProtocol.IntRect(108, 240, 540, 480), 1080, 2400, 768, 1706,
+        )
+        assertEquals(76, r.left)
+        assertEquals(170, r.top)
+        assertEquals(384, r.right)
+        assertEquals(341, r.bottom)
+        // Full-screen rect maps to full frame, clamped.
+        val full = GeminiLiveProtocol.scaleRect(
+            GeminiLiveProtocol.IntRect(0, 0, 1080, 2400), 1080, 2400, 768, 1706,
+        )
+        assertEquals(GeminiLiveProtocol.IntRect(0, 0, 768, 1706), full)
+    }
+
+    @Test
+    fun checkIndexStaleDetection() {
+        val rect = GeminiLiveProtocol.IntRect(0, 100, 500, 200)
+        assertEquals(
+            GeminiLiveProtocol.IndexCheck.OK,
+            GeminiLiveProtocol.checkIndex("Search", rect, "Search", rect),
+        )
+        assertEquals(
+            GeminiLiveProtocol.IndexCheck.OK,
+            GeminiLiveProtocol.checkIndex(null, null, "Search", rect),
+        )
+        assertEquals(
+            GeminiLiveProtocol.IndexCheck.LABEL_CHANGED_SAME_PLACE,
+            GeminiLiveProtocol.checkIndex(
+                "Search", rect, "Lofi music",
+                GeminiLiveProtocol.IntRect(10, 110, 490, 210),
+            ),
+        )
+        assertEquals(
+            GeminiLiveProtocol.IndexCheck.STALE,
+            GeminiLiveProtocol.checkIndex(
+                "Search", rect, "Settings",
+                GeminiLiveProtocol.IntRect(0, 1800, 500, 1900),
+            ),
+        )
+    }
+
+    @Test
+    fun retryDecision() {
+        // Node click claimed success, nothing changed, element still there: retry.
+        assertTrue(GeminiLiveProtocol.shouldRetryWithGesture(true, false, true))
+        // Screen changed: tap worked.
+        assertFalse(GeminiLiveProtocol.shouldRetryWithGesture(true, true, true))
+        // Element gone: tap worked (navigated away).
+        assertFalse(GeminiLiveProtocol.shouldRetryWithGesture(true, false, false))
+        // Completed gesture, no visual change: do not double-tap.
+        assertFalse(GeminiLiveProtocol.shouldRetryWithGesture(false, false, true))
+    }
+
+    @Test
+    fun relativeToPixelClamps() {
+        assertEquals(0, GeminiLiveProtocol.relativeToPixel(0, 1080))
+        assertEquals(540, GeminiLiveProtocol.relativeToPixel(500, 1080))
+        assertEquals(1079, GeminiLiveProtocol.relativeToPixel(1000, 1080))
+        assertEquals(1079, GeminiLiveProtocol.relativeToPixel(5000, 1080))
+    }
+
+    @Test
+    fun setupHasVadConfigAndCanOmit() {
+        val setup = JSONObject(GeminiLiveProtocol.setupMessage("gemini-live-1", true))
+            .getJSONObject("setup")
+        val aad = setup.getJSONObject("realtimeInputConfig")
+            .getJSONObject("automaticActivityDetection")
+        assertEquals("START_SENSITIVITY_HIGH", aad.getString("startOfSpeechSensitivity"))
+        assertEquals(300, aad.getInt("silenceDurationMs"))
+        assertEquals(500, aad.getInt("prefixPaddingMs"))
+        val bare = JSONObject(
+            GeminiLiveProtocol.setupMessage("gemini-live-1", false, null, false),
+        ).getJSONObject("setup")
+        assertFalse(bare.has("realtimeInputConfig"))
+    }
+
+    @Test
+    fun clientContentContextDoesNotTriggerTurn() {
+        val root = JSONObject(GeminiLiveProtocol.clientContentContext("1: Search"))
+        val cc = root.getJSONObject("clientContent")
+        assertFalse(cc.getBoolean("turnComplete"))
+        assertFalse(root.has("realtimeInput"))
+        assertTrue(
+            cc.getJSONArray("turns").getJSONObject(0)
+                .getJSONArray("parts").getJSONObject(0)
+                .getString("text").contains("Search"),
+        )
+    }
+
+    @Test
+    fun elementUpdateChannelChoice() {
+        assertTrue(
+            GeminiLiveProtocol.shouldSendElementUpdate(
+                GeminiLiveProtocol.ElementUpdateTrigger.SETUP,
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.shouldSendElementUpdate(
+                GeminiLiveProtocol.ElementUpdateTrigger.AFTER_TOOL,
+            ),
+        )
+        // Screen-change lists idle par band (greeting loop), lekin task
+        // active ho to lazmi: naya dialog/button model ko dikhna chahiye.
+        assertFalse(
+            GeminiLiveProtocol.shouldSendElementUpdate(
+                GeminiLiveProtocol.ElementUpdateTrigger.SCREEN_CHANGE,
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.shouldSendElementUpdate(
+                GeminiLiveProtocol.ElementUpdateTrigger.SCREEN_CHANGE,
+                taskActive = true,
+            ),
+        )
+    }
+
+    @Test
+    fun micGateBlocksEchoDuringPlayback() {
+        val gate = GeminiLiveProtocol.MicGate(tailMs = 300)
+        assertTrue(gate.shouldSendMic(1000))
+        // 1 second of 24kHz PCM16 = 48000 bytes, queued at t=1000.
+        gate.onPlaybackChunk(48000, nowMs = 1000)
+        assertTrue(gate.isGated(1500))
+        assertFalse(gate.shouldSendMic(1999))
+        // Playback ends 2000, tail to 2300.
+        assertTrue(gate.isGated(2200))
+        assertTrue(gate.shouldSendMic(2301))
+        // Chunks arriving faster than realtime extend the gate.
+        gate.onPlaybackChunk(48000, nowMs = 5000)
+        gate.onPlaybackChunk(48000, nowMs = 5100)
+        assertTrue(gate.isGated(6900))
+        assertTrue(gate.shouldSendMic(7301))
+        // Flush (interrupted) opens immediately; disabled gate never blocks.
+        gate.onPlaybackChunk(48000, nowMs = 10000)
+        gate.onPlaybackFlushed()
+        assertTrue(gate.shouldSendMic(10050))
+        gate.enabled = false
+        gate.onPlaybackChunk(48000, nowMs = 20000)
+        assertTrue(gate.shouldSendMic(20100))
+    }
+
+    @Test
+    fun typeTextAutoSubmitDecision() {
+        // Explicit arg wins both ways.
+        assertTrue(GeminiLiveProtocol.shouldAutoSubmit(true, "Message", null))
+        assertFalse(GeminiLiveProtocol.shouldAutoSubmit(false, "Search YouTube", null))
+        // Search field by label/hint or view id auto-submits.
+        assertTrue(GeminiLiveProtocol.shouldAutoSubmit(null, "Search", null))
+        assertTrue(
+            GeminiLiveProtocol.shouldAutoSubmit(
+                null, "", "com.google.android.youtube:id/search_edit_text",
+            ),
+        )
+        assertTrue(GeminiLiveProtocol.shouldAutoSubmit(null, "Talaash karo", null))
+        // Ordinary fields do not submit.
+        assertFalse(GeminiLiveProtocol.shouldAutoSubmit(null, "Message", null))
+        assertFalse(GeminiLiveProtocol.shouldAutoSubmit(null, null, null))
+    }
+
+    @Test
+    fun reconnectPolicy() {
+        assertEquals(1000L, GeminiLiveProtocol.reconnectDelayMs(1, false, null))
+        assertEquals(3000L, GeminiLiveProtocol.reconnectDelayMs(2, false, 1011))
+        assertEquals(null, GeminiLiveProtocol.reconnectDelayMs(3, false, null))
+        assertEquals(null, GeminiLiveProtocol.reconnectDelayMs(1, true, null))
+        // Quota / auth: retrying cannot help.
+        assertEquals(null, GeminiLiveProtocol.reconnectDelayMs(1, false, 429))
+        assertEquals(null, GeminiLiveProtocol.reconnectDelayMs(1, false, 403))
+        assertEquals(null, GeminiLiveProtocol.reconnectDelayMs(1, false, 401))
+    }
+
+    @Test
+    fun fieldTextVerifyClearAndAppend() {
+        // Clear mode: exact intended text only, old irrelevant text is a fail.
+        assertTrue(GeminiLiveProtocol.fieldTextMatches("student", "student", true))
+        assertTrue(GeminiLiveProtocol.fieldTextMatches("student", " Student ", true))
+        assertFalse(
+            GeminiLiveProtocol.fieldTextMatches(
+                "student", "open whatsapp student group", true,
+            ),
+        )
+        assertFalse(GeminiLiveProtocol.fieldTextMatches("student", "", true))
+        assertFalse(GeminiLiveProtocol.fieldTextMatches("student", null, true))
+        // Append mode: field must end with intended text.
+        assertTrue(GeminiLiveProtocol.fieldTextMatches("world", "hello world", false))
+        assertFalse(GeminiLiveProtocol.fieldTextMatches("world", "hello", false))
+        // Retry once on mismatch, never a third attempt.
+        assertTrue(GeminiLiveProtocol.shouldRetryTyping("student", "xyz", true, 1))
+        assertFalse(GeminiLiveProtocol.shouldRetryTyping("student", "xyz", true, 2))
+        assertFalse(GeminiLiveProtocol.shouldRetryTyping("student", "student", true, 1))
+    }
+
+    @Test
+    fun pickInputFieldPrefersSearchThenWidest() {
+        val msg = GeminiLiveProtocol.InputCandidate(
+            1, "Message", "com.whatsapp:id/entry",
+            GeminiLiveProtocol.IntRect(0, 2000, 800, 2150), true, false, true, true,
+        )
+        val search = GeminiLiveProtocol.InputCandidate(
+            2, "Search", "com.whatsapp:id/search_src_text",
+            GeminiLiveProtocol.IntRect(100, 100, 700, 220), true, false, true, true,
+        )
+        val button = GeminiLiveProtocol.InputCandidate(
+            3, "Send", null,
+            GeminiLiveProtocol.IntRect(820, 2000, 1000, 2150), false, false, true, true,
+        )
+        assertEquals(2, GeminiLiveProtocol.pickInputField(listOf(msg, search, button))?.index)
+        assertEquals(1, GeminiLiveProtocol.pickInputField(listOf(msg, button))?.index)
+        assertEquals(null, GeminiLiveProtocol.pickInputField(listOf(button)))
+        // Focused field wins over search.
+        assertEquals(
+            1,
+            GeminiLiveProtocol.pickInputField(
+                listOf(msg.copy(focused = true), search),
+            )?.index,
+        )
+    }
+
+    @Test
+    fun sendCandidateScoring() {
+        val input = GeminiLiveProtocol.IntRect(0, 2000, 800, 2150)
+        val send = GeminiLiveProtocol.SendCandidate(
+            5, "Send", "com.whatsapp:id/send",
+            GeminiLiveProtocol.IntRect(820, 2000, 1000, 2150), true, false,
+        )
+        val mic = GeminiLiveProtocol.SendCandidate(
+            6, "Voice message", "com.whatsapp:id/mic",
+            GeminiLiveProtocol.IntRect(820, 2000, 1000, 2150), true, false,
+        )
+        val attach = GeminiLiveProtocol.SendCandidate(
+            7, "Attach", "com.whatsapp:id/attach",
+            GeminiLiveProtocol.IntRect(650, 2000, 760, 2150), true, false,
+        )
+        val senderName = GeminiLiveProtocol.SendCandidate(
+            8, "Sender name", null,
+            GeminiLiveProtocol.IntRect(0, 300, 600, 400), true, false,
+        )
+        val entry = GeminiLiveProtocol.SendCandidate(
+            9, "Message", "com.whatsapp:id/entry", input, true, true,
+        )
+        assertEquals(
+            5,
+            GeminiLiveProtocol.pickSendCandidate(
+                listOf(mic, attach, senderName, entry, send), input,
+            )?.index,
+        )
+        // Mic alone is never a send button.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.pickSendCandidate(listOf(mic, attach, entry), input),
+        )
+        // Unlabelled icon in the send slot (right of input, same band) qualifies.
+        val icon = GeminiLiveProtocol.SendCandidate(
+            10, "ImageButton", null,
+            GeminiLiveProtocol.IntRect(820, 2010, 990, 2140), true, false,
+        )
+        assertEquals(
+            10,
+            GeminiLiveProtocol.pickSendCandidate(listOf(attach, entry, icon), input)?.index,
+        )
+        // Same icon far from the input does not qualify.
+        val farIcon = icon.copy(
+            rect = GeminiLiveProtocol.IntRect(820, 100, 990, 230),
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.pickSendCandidate(listOf(entry, farIcon), input),
+        )
+    }
+
+    @Test
+    fun extraCapabilityToolsDeclared() {
+        val decls = GeminiLiveProtocol.functionDeclarations()
+        val names = (0 until decls.length()).map { decls.getJSONObject(it).getString("name") }
+        assertTrue(
+            names.containsAll(
+                listOf(
+                    "take_screenshot", "open_notifications", "open_quick_settings",
+                    "press_recents", "press_power", "volume_up", "volume_down",
+                    "volume_mute", "flashlight", "clipboard_set", "clipboard_get",
+                    "paste", "select_all", "copy_selection", "pinch_zoom", "drag",
+                    "drag_element", "open_url", "dial_number", "share_text",
+                    "set_alarm", "set_timer", "wake_screen", "take_photo",
+                    "flip_camera", "wifi_panel", "bluetooth_panel",
+                ),
+            ),
+        )
+        // type_text exposes clear (default true in service dispatch).
+        val typeText = (0 until decls.length())
+            .map { decls.getJSONObject(it) }
+            .first { it.getString("name") == "type_text" }
+        val props = typeText.getJSONObject("parameters").getJSONObject("properties")
+        assertTrue(props.has("clear"))
+        assertTrue(props.has("submit"))
+    }
+
+    @Test
+    fun urlAlarmAndPinchHelpers() {
+        assertEquals("https://youtube.com", GeminiLiveProtocol.normalizeUrl("youtube.com"))
+        assertEquals(
+            "https://example.com/a",
+            GeminiLiveProtocol.normalizeUrl("https://example.com/a"),
+        )
+        assertEquals(null, GeminiLiveProtocol.normalizeUrl("  "))
+        assertEquals(null, GeminiLiveProtocol.normalizeUrl("not a url"))
+        assertTrue(GeminiLiveProtocol.isValidAlarm(7, 30))
+        assertFalse(GeminiLiveProtocol.isValidAlarm(24, 0))
+        assertFalse(GeminiLiveProtocol.isValidAlarm(7, 60))
+        val zoomIn = GeminiLiveProtocol.pinchPoints(500, 1000, true)
+        // Fingers start near, end far apart.
+        assertTrue(zoomIn[2].first < zoomIn[0].first)
+        assertTrue(zoomIn[3].first > zoomIn[1].first)
+        val zoomOut = GeminiLiveProtocol.pinchPoints(500, 1000, false)
+        assertTrue(zoomOut[2].first > zoomOut[0].first)
+        assertTrue(zoomOut[3].first < zoomOut[1].first)
+    }
+
+    @Test
+    fun systemInstructionTeachesExactTypingAndSend() {
+        val text = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(text.contains("sirf 'student'"))
+        assertTrue(text.contains("tap_send"))
+        assertTrue(text.contains("take_screenshot"))
+        assertTrue(text.contains("poori instruction KABHI nahi"))
+        assertTrue(text.contains("TOOL SELECTION"))
+        assertTrue(text.contains("sirf flashlight tool"))
+        assertTrue(text.contains("RAMBLER TYPING"))
+        assertTrue(text.contains("FEW-SHOT"))
+        // Speed rule: tool first, no narration, batch independent calls.
+        assertTrue(text.contains("12) SPEED"))
+        assertTrue(text.contains("PEHLE tool call"))
+        assertTrue(text.contains("batch"))
+        assertTrue(text.contains("TASK CONTINUATION"))
+        assertTrue(text.contains("done(summary)"))
+        assertTrue(text.contains("IMAGE/CHATGPT"))
+    }
+
+    @Test
+    fun shutterCandidateScoring() {
+        val w = 1080; val h = 2400
+        val shutter = GeminiLiveProtocol.CameraCandidate(
+            1, "Take photo", "com.android.camera:id/shutter_button",
+            GeminiLiveProtocol.IntRect(440, 2050, 640, 2250), true, false,
+        )
+        val flip = GeminiLiveProtocol.CameraCandidate(
+            2, "Switch camera", "com.android.camera:id/camera_switch",
+            GeminiLiveProtocol.IntRect(880, 2050, 1020, 2190), true, false,
+        )
+        val gallery = GeminiLiveProtocol.CameraCandidate(
+            3, "Gallery", null,
+            GeminiLiveProtocol.IntRect(60, 2050, 200, 2190), true, false,
+        )
+        // Unlabelled large bottom-center button is the shutter fallback.
+        val unlabelled = GeminiLiveProtocol.CameraCandidate(
+            4, "ImageButton", null,
+            GeminiLiveProtocol.IntRect(440, 2050, 640, 2250), true, false,
+        )
+        assertEquals(
+            1,
+            GeminiLiveProtocol.pickShutter(
+                listOf(flip, gallery, shutter), w, h,
+            )?.index,
+        )
+        assertEquals(
+            4,
+            GeminiLiveProtocol.pickShutter(
+                listOf(flip, gallery, unlabelled), w, h,
+            )?.index,
+        )
+        // Flip/gallery alone never become the shutter.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.pickShutter(listOf(flip, gallery), w, h),
+        )
+    }
+
+    @Test
+    fun flipCandidateScoring() {
+        val w = 1080; val h = 2400
+        val shutter = GeminiLiveProtocol.CameraCandidate(
+            1, "Shutter", null,
+            GeminiLiveProtocol.IntRect(440, 2050, 640, 2250), true, false,
+        )
+        val flip = GeminiLiveProtocol.CameraCandidate(
+            2, "Flip camera", null,
+            GeminiLiveProtocol.IntRect(880, 2050, 1020, 2190), true, false,
+        )
+        val cornerIcon = GeminiLiveProtocol.CameraCandidate(
+            3, "ImageButton", null,
+            GeminiLiveProtocol.IntRect(900, 120, 1020, 240), true, false,
+        )
+        assertEquals(
+            2,
+            GeminiLiveProtocol.pickFlip(
+                listOf(shutter, cornerIcon, flip), w, h,
+            )?.index,
+        )
+        // Corner icon fallback when nothing is labelled.
+        assertEquals(
+            3,
+            GeminiLiveProtocol.pickFlip(
+                listOf(shutter, cornerIcon), w, h,
+            )?.index,
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.pickFlip(listOf(shutter), w, h),
+        )
+    }
+
+    @Test
+    fun modelPresetsAndSetupForBoth() {
+        assertEquals("gemini-live-1", GeminiLiveProtocol.DEFAULT_MODEL)
+        assertEquals(
+            listOf("gemini-live-1", "gemini-4-live", "gemini-3.8-live"),
+            GeminiLiveProtocol.MODEL_PRESETS,
+        )
+        // Same BidiGenerateContent setup shape works for both models.
+        for (model in GeminiLiveProtocol.MODEL_PRESETS) {
+            val setup = JSONObject(
+                GeminiLiveProtocol.setupMessage(model, true),
+            ).getJSONObject("setup")
+            assertEquals("models/$model", setup.getString("model"))
+            assertTrue(setup.has("tools"))
+            assertTrue(setup.has("realtimeInputConfig"))
+        }
+    }
+
+    @Test
+    fun noThinkingConfigAndRecap() {
+        // 0.9.3 regression: thinkingLevel LOW + BLOCKING tools hung setup on
+        // every model. Setup must never carry thinkingConfig.
+        for (model in GeminiLiveProtocol.MODEL_PRESETS) {
+            for (stageSetup in listOf(
+                GeminiLiveProtocol.setupMessage(model, true),
+                GeminiLiveProtocol.setupMessage(model, false),
+                GeminiLiveProtocol.setupMessage(
+                    model, false, withVadConfig = false, minimalTools = true,
+                ),
+            )) {
+                val setup = JSONObject(stageSetup).getJSONObject("setup")
+                assertFalse(
+                    setup.getJSONObject("generationConfig").has("thinkingConfig"),
+                )
+            }
+        }
+        val recap = GeminiLiveProtocol.contextRecap(
+            "com.whatsapp", "student group kholo",
+            listOf("open_app: khula", "type_text: student"),
+            "type_text: field mein ab hai: 'student'",
+        )
+        assertTrue(recap.contains("student group kholo"))
+        assertTrue(recap.contains("greeting repeat mat karo"))
+        assertTrue(recap.contains("com.whatsapp"))
+    }
+
+    @Test
+    fun toolSchemasValidFullAndMinimal() {
+        assertEquals(
+            emptyList<String>(),
+            GeminiLiveProtocol.toolSchemaErrors(
+                GeminiLiveProtocol.functionDeclarations(),
+            ),
+        )
+        val minimal = GeminiLiveProtocol.functionDeclarations(minimal = true)
+        assertEquals(
+            emptyList<String>(),
+            GeminiLiveProtocol.toolSchemaErrors(minimal),
+        )
+        assertEquals(
+            GeminiLiveProtocol.MINIMAL_TOOL_NAMES.size, minimal.length(),
+        )
+        assertTrue(
+            GeminiLiveProtocol.functionDeclarations().length() > minimal.length(),
+        )
+    }
+
+    @Test
+    fun setupStageDegradeOnTimeoutAndFailure() {
+        // Timeout/no-response degrades through all stages, then exhausts.
+        assertEquals(1, GeminiLiveProtocol.nextSetupStage(0, false, null, true))
+        assertEquals(2, GeminiLiveProtocol.nextSetupStage(1, false, null, true))
+        assertEquals(3, GeminiLiveProtocol.nextSetupStage(2, false, null, true))
+        assertEquals(null, GeminiLiveProtocol.nextSetupStage(3, false, null, true))
+        // HTTP 400 and plain close/failure before setupComplete degrade too.
+        assertEquals(1, GeminiLiveProtocol.nextSetupStage(0, false, 400, false))
+        assertEquals(1, GeminiLiveProtocol.nextSetupStage(0, false, null, false))
+        // Auth/quota never degrade; post-setup failures never degrade.
+        assertEquals(null, GeminiLiveProtocol.nextSetupStage(0, false, 401, false))
+        assertEquals(null, GeminiLiveProtocol.nextSetupStage(0, false, 403, false))
+        assertEquals(null, GeminiLiveProtocol.nextSetupStage(0, false, 429, false))
+        assertEquals(null, GeminiLiveProtocol.nextSetupStage(0, true, null, true))
+    }
+
+    @Test
+    fun setupPayloadStagesValidJson() {
+        // Stage 0: compression+resumption+VAD+full tools.
+        val s0 = JSONObject(
+            GeminiLiveProtocol.setupMessage("gemini-4-live", true, "handle123"),
+        ).getJSONObject("setup")
+        assertTrue(s0.has("contextWindowCompression"))
+        assertTrue(s0.has("sessionResumption"))
+        assertTrue(s0.has("realtimeInputConfig"))
+        // Stage 2 bare: no VAD/compression; stage 3 minimal tools.
+        val s3 = JSONObject(
+            GeminiLiveProtocol.setupMessage(
+                "gemini-4-live", false, withVadConfig = false,
+                minimalTools = true,
+            ),
+        ).getJSONObject("setup")
+        assertFalse(s3.has("realtimeInputConfig"))
+        assertFalse(s3.has("contextWindowCompression"))
+        val decls = s3.getJSONArray("tools").getJSONObject(0)
+            .getJSONArray("functionDeclarations")
+        assertEquals(GeminiLiveProtocol.MINIMAL_TOOL_NAMES.size, decls.length())
+    }
+
+    @Test
+    fun watchdogNudgePolicy() {
+        // Idle 1.8s mid-task -> nudge; before threshold -> no.
+        assertFalse(GeminiLiveProtocol.shouldNudge(true, 1000, 0, false, false, false, false))
+        assertTrue(GeminiLiveProtocol.shouldNudge(true, 1200, 0, false, false, false, false))
+        // After open_app first nudge is quicker (1s).
+        assertTrue(GeminiLiveProtocol.shouldNudge(true, 700, 0, true, false, false, false))
+        // No task / speaking / confirm -> never.
+        assertFalse(GeminiLiveProtocol.shouldNudge(false, 60000, 0, false, false, false, false))
+        assertFalse(GeminiLiveProtocol.shouldNudge(true, 60000, 0, false, true, false, false))
+        assertFalse(GeminiLiveProtocol.shouldNudge(true, 60000, 0, false, false, true, false))
+        assertFalse(GeminiLiveProtocol.shouldNudge(true, 60000, 0, false, false, false, true))
+        // Backoff grows and cap is 6 nudges.
+        assertEquals(1200L, GeminiLiveProtocol.nudgeThresholdMs(0, false))
+        assertEquals(700L, GeminiLiveProtocol.nudgeThresholdMs(0, true))
+        assertTrue(
+            GeminiLiveProtocol.nudgeThresholdMs(2, false) >
+                GeminiLiveProtocol.nudgeThresholdMs(1, false),
+        )
+        assertFalse(
+            GeminiLiveProtocol.shouldNudge(
+                true, 60000, GeminiLiveProtocol.MAX_NUDGES_PER_TASK,
+                false, false, false, false,
+            ),
+        )
+    }
+
+    @Test
+    fun stopInstructionAndContinuationMessage() {
+        assertTrue(GeminiLiveProtocol.isStopInstruction("ruk jao"))
+        assertTrue(GeminiLiveProtocol.isStopInstruction("stop karo isay"))
+        assertFalse(GeminiLiveProtocol.isStopInstruction("WhatsApp kholo student group"))
+        val msg = GeminiLiveProtocol.continuationMessage(
+            "ChatGPT mein image banao",
+            listOf("open_app: opened ChatGPT"),
+            "1: Message ChatGPT [input]",
+        )
+        assertTrue(msg.contains("Task jari hai"))
+        assertTrue(msg.contains("ChatGPT mein image banao"))
+        assertTrue(msg.contains("done(summary)"))
+        assertTrue(msg.contains("Message ChatGPT"))
+        val turn = JSONObject(GeminiLiveProtocol.clientContentTurn(msg))
+        assertTrue(
+            turn.getJSONObject("clientContent").getBoolean("turnComplete"),
+        )
+    }
+
+    @Test
+    fun smartFramePolicy() {
+        val smart = GeminiLiveProtocol.FrameMode.SMART
+        // Changed screen, 1s cap respected.
+        assertFalse(GeminiLiveProtocol.shouldSendFrame(smart, true, 500, false, false))
+        assertTrue(GeminiLiveProtocol.shouldSendFrame(smart, true, 1000, false, false, taskActive = true))
+        // Unchanged: only 5s heartbeat.
+        assertFalse(GeminiLiveProtocol.shouldSendFrame(smart, false, 2000, false, false))
+        assertTrue(GeminiLiveProtocol.shouldSendFrame(smart, false, 5000, false, false, taskActive = true))
+        // After tool / explicit check: 400ms debounce.
+        assertTrue(GeminiLiveProtocol.shouldSendFrame(smart, false, 400, true, false, taskActive = true))
+        assertTrue(GeminiLiveProtocol.shouldSendFrame(smart, false, 400, false, true))
+        // Elements-only never sends frames.
+        val el = GeminiLiveProtocol.FrameMode.ELEMENTS_ONLY
+        assertFalse(GeminiLiveProtocol.shouldSendFrame(el, true, 60000, true, true))
+        // FPS1: changed frame each second, heartbeat 2s.
+        val fps = GeminiLiveProtocol.FrameMode.FPS1
+        assertTrue(GeminiLiveProtocol.shouldSendFrame(fps, true, 1000, false, false, taskActive = true))
+        assertFalse(GeminiLiveProtocol.shouldSendFrame(fps, false, 1000, false, false))
+        assertTrue(GeminiLiveProtocol.shouldSendFrame(fps, false, 2000, false, false, taskActive = true))
+        // Mode parse/persist round trip, default smart.
+        assertEquals(GeminiLiveProtocol.FrameMode.AUTO, GeminiLiveProtocol.parseFrameMode(null))
+        assertEquals(fps, GeminiLiveProtocol.parseFrameMode("fps1"))
+        assertEquals(el, GeminiLiveProtocol.parseFrameMode("elements"))
+        assertEquals("smart", GeminiLiveProtocol.frameModeKey(smart))
+    }
+
+    @Test
+    fun actionButtonsSurviveElementCap() {
+        // 60 elements, download button at overlay index 55 (past old cap 40).
+        val many = (1..60).map {
+            GeminiLiveProtocol.ElementSummary(
+                it, if (it == 55) "Download image" else "Chat text $it",
+                "android.view.View", false, it < 50,
+                viewId = if (it == 55) "com.openai.chatgpt:id/download" else null,
+                rect = GeminiLiveProtocol.IntRect(0, it * 30, 900, it * 30 + 28),
+                clickable = it == 55,
+            )
+        }
+        val text = GeminiLiveProtocol.formatElements(many, screenW = 1080, screenH = 2400)
+        assertTrue(text.contains("55: Download image"))
+        // Action label not truncated at 28 chars.
+        val longAction = GeminiLiveProtocol.formatElements(
+            listOf(
+                GeminiLiveProtocol.ElementSummary(
+                    9, "Download the generated image now please",
+                    "android.widget.Button", false, false,
+                    rect = GeminiLiveProtocol.IntRect(900, 1800, 1040, 1940),
+                    clickable = true,
+                ),
+            ),
+            screenW = 1080, screenH = 2400,
+        )
+        assertTrue(longAction.contains("Download the generated image now please"))
+        assertTrue(longAction.contains("@898,779"))
+    }
+
+    @Test
+    fun pickTapPointPrefersIconChildInWideSearchBar() {
+        // Wide search bar container; real search icon at right edge.
+        val bar = GeminiLiveProtocol.IntRect(40, 200, 1040, 340)
+        val children = listOf(
+            GeminiLiveProtocol.TapChild(
+                GeminiLiveProtocol.IntRect(920, 220, 1020, 320), true, "Search",
+            ),
+            GeminiLiveProtocol.TapChild(
+                GeminiLiveProtocol.IntRect(60, 220, 900, 320), true, "Search query",
+            ),
+        )
+        val pt = GeminiLiveProtocol.pickTapPoint(bar, children, 1080, 2400)
+        assertEquals(970, pt.x)
+        assertEquals("icon-child", pt.source)
+        // Normal button: exact center, no child games.
+        val btn = GeminiLiveProtocol.IntRect(400, 1000, 680, 1120)
+        val center = GeminiLiveProtocol.pickTapPoint(btn, emptyList(), 1080, 2400)
+        assertEquals(540, center.x)
+        assertEquals(1060, center.y)
+        assertEquals("center", center.source)
+    }
+
+    @Test
+    fun tapEscalationPointsDistinctAndInside() {
+        val rect = GeminiLiveProtocol.IntRect(100, 200, 500, 400)
+        val best = GeminiLiveProtocol.TapPoint(450, 300, "icon-child")
+        val pts = GeminiLiveProtocol.tapEscalationPoints(rect, best)
+        assertEquals(best, pts.first())
+        assertEquals(pts.size, pts.distinctBy { it.x to it.y }.size)
+        assertTrue(pts.all { it.x in 100..499 && it.y in 200..399 })
+        assertTrue(pts.any { it.source == "center" })
+    }
+
+    @Test
+    fun downloadCandidateScoring() {
+        val dl = GeminiLiveProtocol.DownloadCandidate(
+            55, "Download", "id/download_btn",
+            GeminiLiveProtocol.IntRect(900, 1800, 1020, 1920), true, false,
+        )
+        val share = GeminiLiveProtocol.DownloadCandidate(
+            56, "Share", "id/share_btn",
+            GeminiLiveProtocol.IntRect(760, 1800, 880, 1920), true, false,
+        )
+        val plain = GeminiLiveProtocol.DownloadCandidate(
+            57, "", null,
+            GeminiLiveProtocol.IntRect(620, 1800, 740, 1920), true, false,
+        )
+        assertEquals(
+            55,
+            GeminiLiveProtocol.pickDownloadCandidate(
+                listOf(share, plain, dl), 1080, 2400,
+            )?.index,
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.pickDownloadCandidate(listOf(share, plain), 1080, 2400),
+        )
+    }
+
+    @Test
+    fun coordinateMappingExact() {
+        // tap(x,y) is 0-1000 normalized over the FULL display; frame is the
+        // full display downscaled (no crop), so annotation scaling is exact.
+        assertEquals(0, GeminiLiveProtocol.relativeToPixel(0, 1080))
+        assertEquals(1079, GeminiLiveProtocol.relativeToPixel(1000, 1080))
+        val full = GeminiLiveProtocol.scaleRect(
+            GeminiLiveProtocol.IntRect(0, 0, 1080, 2400), 1080, 2400, 576, 1280,
+        )
+        assertEquals(GeminiLiveProtocol.IntRect(0, 0, 576, 1280), full)
+        // Search icon at right edge maps inside frame, not cropped away.
+        val icon = GeminiLiveProtocol.scaleRect(
+            GeminiLiveProtocol.IntRect(920, 220, 1020, 320), 1080, 2400, 576, 1280,
+        )
+        assertTrue(icon.right in 540..576 && icon.left > 480)
+    }
+
+    @Test
+    fun instructionHasDownloadShareAndFidelity() {
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("download_current_image"))
+        assertTrue(ins.contains("share_latest_image"))
+        assertTrue(ins.contains("Link share karna MANA"))
+        assertTrue(ins.contains("COMMAND FIDELITY"))
+        val names = GeminiLiveProtocol.functionDeclarations()
+            .let { arr -> (0 until arr.length()).map { arr.getJSONObject(it).getString("name") } }
+        assertTrue(names.contains("download_current_image"))
+        assertTrue(names.contains("share_latest_image"))
+        assertTrue(GeminiLiveProtocol.toolSchemaErrors(
+            GeminiLiveProtocol.functionDeclarations(),
+        ).isEmpty())
+    }
+
+    @Test
+    fun calculateExpressions() {
+        assertEquals(4250.0, GeminiLiveProtocol.calculateExpression("1250*3+500")!!, 0.001)
+        assertEquals(-1.0, GeminiLiveProtocol.calculateExpression("(10-12)/2")!!, 0.001)
+        assertEquals(14.0, GeminiLiveProtocol.calculateExpression("2+3*4")!!, 0.001)
+        assertEquals(8.0, GeminiLiveProtocol.calculateExpression("2^3")!!, 0.001)
+        assertEquals(2.5, GeminiLiveProtocol.calculateExpression("10/4")!!, 0.001)
+        assertEquals(null, GeminiLiveProtocol.calculateExpression("abc"))
+        assertEquals(null, GeminiLiveProtocol.calculateExpression("1/0"))
+        assertEquals("4250", GeminiLiveProtocol.formatCalcResult(4250.0))
+        assertEquals("2.5", GeminiLiveProtocol.formatCalcResult(2.5))
+    }
+
+    @Test
+    fun cursorSizeAndNoStatusPill() {
+        // Cursor ke sath chhota processing text hai (Zohaib order
+        // 1.0.8): asal kaam user ke alfaaz mein, aage/peeche nahi.
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertFalse(ins.contains("set_status_text_size"))
+        assertTrue(ins.contains("CURSOR PROCESSING TEXT"))
+        assertTrue(ins.contains("set_processing_text"))
+        assertTrue(ins.contains("show_answer"))
+        val names = GeminiLiveProtocol.functionDeclarations()
+            .let { arr -> (0 until arr.length()).map { arr.getJSONObject(it).getString("name") } }
+        assertFalse(names.contains("set_status_text_size"))
+        assertTrue(names.contains("set_processing_text"))
+        assertTrue(names.contains("adjust_cursor_size"))
+        assertTrue(names.contains("show_answer"))
+        assertEquals(1.25f, GeminiLiveProtocol.cursorScaleFor("bara", 1f), 0.001f)
+        assertEquals(0.7f, GeminiLiveProtocol.cursorScaleFor("chhota", 0.8f), 0.001f)
+    }
+
+    @Test
+    fun adCutDecisionUserChromeVsRedirect() {
+        // User ne Google se website mangi, Chrome khula -> cut NAHI.
+        val userSite = GeminiLiveProtocol.adCutDecision(
+            "com.whatsapp", "com.android.chrome",
+            "Google se website kholo aur song download karo",
+        )
+        assertFalse(userSite.cut)
+        assertTrue(userSite.reason.contains("manga tha"))
+        // Chrome mein search manga -> cut nahi.
+        assertFalse(
+            GeminiLiveProtocol.adCutDecision(
+                "com.google.android.googlequicksearchbox",
+                "com.android.chrome", "Chrome mein lofi search karo",
+            ).cut,
+        )
+        // Google app se result tap, ad signals nahi -> cut nahi.
+        assertFalse(
+            GeminiLiveProtocol.adCutDecision(
+                "com.google.android.googlequicksearchbox",
+                "com.android.chrome", "ye wala result kholo",
+                screenTexts = listOf("Example Site", "Welcome"),
+            ).cut,
+        )
+        // Khud open_url se khola -> cut nahi.
+        assertFalse(
+            GeminiLiveProtocol.adCutDecision(
+                "com.whatsapp", "com.android.chrome", "message bhejo",
+                deliberateBrowser = true,
+            ).cut,
+        )
+        // WhatsApp task mein achanak Chrome + ad signals -> cut.
+        val ad = GeminiLiveProtocol.adCutDecision(
+            "com.whatsapp", "com.android.chrome",
+            "WhatsApp par message bhejo",
+            screenTexts = listOf("Advertisement", "Install now"),
+        )
+        assertTrue(ad.cut)
+        assertTrue(ad.reason.contains("ad/redirect signals"))
+        // Bina mange browser redirect -> cut, wajah log ke liye.
+        val redirect = GeminiLiveProtocol.adCutDecision(
+            "com.whatsapp", "com.android.chrome", "message bhejo",
+        )
+        assertTrue(redirect.cut)
+        assertTrue(redirect.reason.isNotBlank())
+        // Browser intent pehchan.
+        assertTrue(GeminiLiveProtocol.hasBrowserIntent("Google pe search karo"))
+        assertTrue(GeminiLiveProtocol.hasBrowserIntent("site kholo"))
+        assertFalse(GeminiLiveProtocol.hasBrowserIntent("WhatsApp kholo"))
+        assertTrue(
+            GeminiLiveProtocol.hasAdSignals(listOf("Sponsored", "Play now")),
+        )
+        assertFalse(
+            GeminiLiveProtocol.hasAdSignals(listOf("Download", "Home")),
+        )
+    }
+
+    @Test
+    fun exactCapturedPhotoSelection() {
+        val old = GeminiLiveProtocol.ImageRecord(10, "IMG_old.jpg", 1000)
+        val captured = GeminiLiveProtocol.ImageRecord(11, "IMG_new.jpg", 2000)
+        val records = listOf(old, captured)
+        // Kheenchhi hui exact photo hi milegi, purani nahi.
+        assertEquals(
+            captured,
+            GeminiLiveProtocol.pickCapturedImage(10, records),
+        )
+        // Nayi photo na ayi ho to null, purani select mat karo.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.pickCapturedImage(11, records),
+        )
+        assertEquals(
+            captured, GeminiLiveProtocol.newestImageRecord(records),
+        )
+        // Same second mein do photos: bari id nayi hai.
+        val sameSec = GeminiLiveProtocol.ImageRecord(12, "IMG_2.jpg", 2000)
+        assertEquals(
+            sameSec,
+            GeminiLiveProtocol.pickCapturedImage(
+                11, listOf(captured, sameSec),
+            ),
+        )
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("share_latest_image tool wahi exact"))
+        assertTrue(ins.contains("koi aur photo select MAT karo"))
+    }
+
+    @Test
+    fun searchScrollSlowSmallStep() {
+        // Dhundte hue: chhota step (~35%) aur ahista duration.
+        assertTrue(GeminiLiveProtocol.isSearchScroll("dhundo"))
+        assertTrue(GeminiLiveProtocol.isSmallScroll("dhundo"))
+        val search = GeminiLiveProtocol.verticalScrollSpec(
+            "down", "dhundo", 1080, 2400,
+        )
+        assertTrue(search.distancePx in 1200..1450) // overlap 55%
+        assertEquals(
+            GeminiLiveProtocol.SCROLL_SEARCH_DURATION_MS, search.durationMs,
+        )
+        assertTrue(
+            search.durationMs >
+                GeminiLiveProtocol.scrollDurationMs("bara"),
+        )
+        // Aam browsing bara tez fling barkarar.
+        val big = GeminiLiveProtocol.verticalScrollSpec(
+            "down", "bara", 1080, 2400,
+        )
+        assertTrue(big.distancePx >= 2400 * 0.7)
+        assertEquals(
+            GeminiLiveProtocol.SCROLL_BIG_DURATION_MS, big.durationMs,
+        )
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("amount='dhundo'"))
+        assertTrue(ins.contains("target dikhte hi ruk jao"))
+    }
+
+    @Test
+    fun multitaskAndDrawingInstructionAndTools() {
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("MULTITASKING"))
+        assertTrue(ins.contains("LANGUAGE RULE"))
+        assertTrue(ins.contains("split_screen"))
+        assertTrue(ins.contains("calculate(expression)"))
+        assertTrue(ins.contains("ek ek digit/harf tap karna MANA"))
+        assertTrue(ins.contains("draw_text"))
+        assertTrue(ins.contains("clear_drawings"))
+        assertFalse(ins.contains("set_status_text_size"))
+        val names = GeminiLiveProtocol.functionDeclarations()
+            .let { arr -> (0 until arr.length()).map { arr.getJSONObject(it).getString("name") } }
+        listOf(
+            "split_screen", "calculate",
+            "adjust_cursor_size", "draw_text", "draw_circle", "draw_arrow",
+            "draw_line", "clear_drawings", "save_annotated_screenshot",
+        ).forEach { assertTrue(names.contains(it)) }
+        assertTrue(GeminiLiveProtocol.toolSchemaErrors(
+            GeminiLiveProtocol.functionDeclarations(),
+        ).isEmpty())
+        // Drawing coordinates use same 0-1000 mapping as tap.
+        assertEquals(540, GeminiLiveProtocol.relativeToPixel(500, 1080))
+        assertEquals(720, GeminiLiveProtocol.relativeToPixel(300, 2400))
+    }
+
+    @Test
+    fun micRingBufferKeepsLast3Seconds() {
+        val buf = GeminiLiveProtocol.MicRingBuffer(capacityBytes = 3200)
+        buf.add(ByteArray(1600) { 1 })
+        buf.add(ByteArray(1600) { 2 })
+        buf.add(ByteArray(1600) { 3 })
+        assertEquals(100L, buf.bufferedMs())
+        val drained = buf.drain()
+        assertEquals(3200, drained.size)
+        assertEquals(2, drained[0].toInt())
+        assertEquals(3, drained[3199].toInt())
+        assertEquals(0L, buf.bufferedMs())
+    }
+
+    @Test
+    fun pasteEscalationOrderAndVerify() {
+        assertEquals(
+            listOf(
+                "visible-paste-button", "long-press-paste-menu",
+                "clipboard+ACTION_PASTE", "ACTION_SET_TEXT",
+            ),
+            GeminiLiveProtocol.PASTE_CHAIN,
+        )
+        assertTrue(GeminiLiveProtocol.pasteVerified("student", "student"))
+        assertTrue(GeminiLiveProtocol.pasteVerified("1234567890", "x1234567890"))
+        assertFalse(GeminiLiveProtocol.pasteVerified("student", "teacher"))
+        assertFalse(GeminiLiveProtocol.pasteVerified("", "student"))
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("FreePilot Keyboard"))
+        assertTrue(ins.contains("long press karke Paste option"))
+    }
+
+
+    @Test
+    fun overlayFlagsNeverTouchable() {
+        val flags = GeminiLiveProtocol.OVERLAY_FLAGS
+        assertTrue(
+            flags and android.view.WindowManager.LayoutParams
+                .FLAG_NOT_TOUCHABLE != 0,
+        )
+        assertTrue(
+            flags and android.view.WindowManager.LayoutParams
+                .FLAG_NOT_FOCUSABLE != 0,
+        )
+    }
+
+    @Test
+    fun micBargeInOpensGateOnLoudSpeech() {
+        val gate = GeminiLiveProtocol.MicGate()
+        gate.onPlaybackChunk(48000, 1000) // 1s playback
+        assertTrue(gate.isGated(1100))
+        // Quiet echo does not open.
+        assertFalse(gate.onMicEnergyWhileGated(500.0, 1100))
+        assertFalse(gate.onMicEnergyWhileGated(500.0, 1150))
+        assertTrue(gate.isGated(1200))
+        // Loud user speech, 2 chunks, opens.
+        assertFalse(gate.onMicEnergyWhileGated(4000.0, 1250))
+        assertTrue(gate.onMicEnergyWhileGated(4000.0, 1300))
+        assertFalse(gate.isGated(1300))
+        // RMS helper: silence 0, loud samples high.
+        assertEquals(0.0, GeminiLiveProtocol.pcm16Rms(ByteArray(100), 100), 0.1)
+        val loud = ByteArray(100)
+        for (i in loud.indices step 2) {
+            loud[i] = 0xFF.toByte(); loud[i + 1] = 0x3F
+        }
+        assertTrue(GeminiLiveProtocol.pcm16Rms(loud, 100) > 10000)
+    }
+
+    @Test
+    fun horizontalScrollPointsInsideContainer() {
+        val rect = GeminiLiveProtocol.IntRect(0, 100, 1000, 300)
+        val (from, to) = GeminiLiveProtocol.horizontalScrollPoints(
+            rect, "left", 1080, 2400,
+        )
+        assertTrue(from.x > to.x) // finger right-to-left reveals right items
+        assertEquals(200, from.y)
+        assertTrue(from.x in 0..1000 && to.x in 0..1000)
+        val (rf, rt) = GeminiLiveProtocol.horizontalScrollPoints(
+            rect, "right", 1080, 2400,
+        )
+        assertTrue(rf.x < rt.x)
+        val (df, _) = GeminiLiveProtocol.horizontalScrollPoints(
+            null, "left", 1080, 2400,
+        )
+        assertEquals(360, df.y) // top strip default
+        assertEquals(700L, GeminiLiveProtocol.LONG_PRESS_MS)
+        val names = GeminiLiveProtocol.functionDeclarations()
+            .let { arr -> (0 until arr.length()).map { arr.getJSONObject(it).getString("name") } }
+        assertTrue(names.contains("scroll_horizontal"))
+        assertTrue(GeminiLiveProtocol.toolSchemaErrors(
+            GeminiLiveProtocol.functionDeclarations(),
+        ).isEmpty())
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("scroll_horizontal"))
+        assertTrue(ins.contains("Teen dots"))
+        assertTrue(ins.contains("LONG PRESS"))
+    }
+
+    @Test
+    fun sleepModeRemovedAlwaysAwake() {
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        // Sleep/wake feature poori remove: Live ON = kabhi sleep nahi.
+        assertFalse(ins.contains("WAKE/SLEEP"))
+        assertFalse(ins.contains("so jao"))
+        assertFalse(ins.contains("Sote hue"))
+        assertTrue(ins.contains("HAMESHA JAGTA"))
+        assertTrue(ins.contains("kabhi sotay nahi"))
+    }
+
+    @Test
+    fun popupCandidateScoring() {
+        fun cand(
+            index: Int, label: String, rect: GeminiLiveProtocol.IntRect,
+            viewId: String? = null,
+        ) = GeminiLiveProtocol.PopupCandidate(
+            index, label, viewId, rect, clickable = true, editable = false,
+        )
+        val skip = cand(1, "Skip ad", GeminiLiveProtocol.IntRect(850, 2100, 1040, 2200))
+        val install = cand(2, "Install", GeminiLiveProtocol.IntRect(300, 1500, 780, 1650))
+        val open = cand(3, "Open app", GeminiLiveProtocol.IntRect(300, 1700, 780, 1850))
+        val closeX = cand(4, "Close", GeminiLiveProtocol.IntRect(950, 80, 1050, 180))
+        val noThanks = cand(5, "No thanks", GeminiLiveProtocol.IntRect(350, 1800, 730, 1920))
+        val notNow = cand(6, "Not now", GeminiLiveProtocol.IntRect(350, 1800, 730, 1920))
+        val dontAllow = cand(
+            7, "Don't allow", GeminiLiveProtocol.IntRect(350, 1800, 730, 1920),
+        )
+        val allow = cand(8, "Allow", GeminiLiveProtocol.IntRect(350, 1600, 730, 1720))
+        val adBody = cand(9, "Close", GeminiLiveProtocol.IntRect(0, 200, 1080, 2000))
+        // Skip wins; trap buttons never qualify.
+        assertEquals(
+            1,
+            GeminiLiveProtocol.pickPopupCandidate(
+                listOf(install, open, skip, allow), 1080, 2400,
+            )?.index,
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.pickPopupCandidate(
+                listOf(install, open, allow), 1080, 2400,
+            ),
+        )
+        assertEquals(
+            4,
+            GeminiLiveProtocol.pickPopupCandidate(listOf(closeX, install), 1080, 2400)
+                ?.index,
+        )
+        assertEquals(
+            5,
+            GeminiLiveProtocol.pickPopupCandidate(listOf(noThanks, allow), 1080, 2400)
+                ?.index,
+        )
+        assertEquals(
+            6,
+            GeminiLiveProtocol.pickPopupCandidate(listOf(notNow), 1080, 2400)?.index,
+        )
+        assertEquals(
+            7,
+            GeminiLiveProtocol.pickPopupCandidate(
+                listOf(dontAllow, allow), 1080, 2400,
+            )?.index,
+        )
+        // Near-full-screen "Close" is the ad body: tapping opens the site.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.pickPopupCandidate(listOf(adBody), 1080, 2400),
+        )
+        // Countdown parsing.
+        assertEquals(
+            5, GeminiLiveProtocol.parseAdCountdownSeconds(listOf("Skip in 5")),
+        )
+        assertEquals(
+            12,
+            GeminiLiveProtocol.parseAdCountdownSeconds(
+                listOf("Ad will end in 12"),
+            ),
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.parseAdCountdownSeconds(listOf("WhatsApp", "Chats")),
+        )
+        // Tools + training.
+        val names = GeminiLiveProtocol.functionDeclarations()
+            .let { arr ->
+                (0 until arr.length()).map { arr.getJSONObject(it).getString("name") }
+            }
+        assertTrue(names.contains("dismiss_popup"))
+        assertTrue(names.contains("wait_for_download"))
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("ADS/POPUP SKIP"))
+        assertTrue(ins.contains("dismiss_popup"))
+        assertTrue(ins.contains("nayi site"))
+        assertTrue(ins.contains("press_back"))
+        assertTrue(
+            GeminiLiveProtocol.continuationMessage("video chalao", emptyList(), "")
+                .contains("dismiss_popup"),
+        )
+    }
+
+    @Test
+    fun unexpectedNavigationRecoveryRule() {
+        // Ad redirect: task app WhatsApp, browser khul gaya -> recover.
+        assertTrue(
+            GeminiLiveProtocol.isUnexpectedNavigation(
+                "com.whatsapp", "com.android.chrome",
+                "WhatsApp kholo student group kholo",
+            ),
+        )
+        // Task khud browser/site ka hai -> recover nahi.
+        assertFalse(
+            GeminiLiveProtocol.isUnexpectedNavigation(
+                "com.whatsapp", "com.android.chrome",
+                "Chrome mein website kholo example.com",
+            ),
+        )
+        // Wahi app, ya dusri aam app, ya maloom nahi -> recover nahi.
+        assertFalse(
+            GeminiLiveProtocol.isUnexpectedNavigation(
+                "com.whatsapp", "com.whatsapp", "message bhejo",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.isUnexpectedNavigation(
+                "com.whatsapp", "com.google.android.youtube", "video chalao",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.isUnexpectedNavigation(
+                null, "com.android.chrome", "message bhejo",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.isUnexpectedNavigation(
+                "com.android.chrome", "org.mozilla.firefox", "site parho",
+            ),
+        )
+    }
+
+    @Test
+    fun downloadWaitPolicy() {
+        fun obs(
+            active: Int = 0, failed: Int = 0, percent: Int? = null,
+            pending: Boolean = false, verified: Boolean = false,
+        ) = GeminiLiveProtocol.DownloadObservation(
+            active, failed, percent, pending, verified,
+        )
+        val timeout = 180_000L
+        // Running download: wait, tap karke khush nahi.
+        assertEquals(
+            GeminiLiveProtocol.DownloadDecision.KEEP_WAITING,
+            GeminiLiveProtocol.downloadDecision(
+                obs(active = 1, percent = 40), true, 10_000, timeout,
+            ),
+        )
+        assertEquals(
+            GeminiLiveProtocol.DownloadDecision.KEEP_WAITING,
+            GeminiLiveProtocol.downloadDecision(
+                obs(pending = true), true, 10_000, timeout,
+            ),
+        )
+        // Verified file hi success hai.
+        assertEquals(
+            GeminiLiveProtocol.DownloadDecision.COMPLETE,
+            GeminiLiveProtocol.downloadDecision(
+                obs(verified = true), true, 30_000, timeout,
+            ),
+        )
+        // Shuru mein kuch nazar na aye to grace, phir bhi complete nahi.
+        assertEquals(
+            GeminiLiveProtocol.DownloadDecision.KEEP_WAITING,
+            GeminiLiveProtocol.downloadDecision(
+                obs(), false, 3_000, timeout,
+            ),
+        )
+        // Timeout par complete ka jhoot nahi.
+        assertEquals(
+            GeminiLiveProtocol.DownloadDecision.TIMED_OUT,
+            GeminiLiveProtocol.downloadDecision(
+                obs(active = 1, percent = 90), true, timeout, timeout,
+            ),
+        )
+        // Fail alag se.
+        assertEquals(
+            GeminiLiveProtocol.DownloadDecision.FAILED,
+            GeminiLiveProtocol.downloadDecision(
+                obs(failed = 1), true, 20_000, timeout,
+            ),
+        )
+        assertEquals(
+            "Download ho raha hai 40%",
+            GeminiLiveProtocol.downloadProgressStatus(40),
+        )
+        assertTrue(
+            GeminiLiveProtocol.downloadProgressStatus(null)
+                .contains("wait"),
+        )
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("DOWNLOAD SABAR"))
+        assertTrue(ins.contains("wait_for_download"))
+        assertTrue(ins.contains("tap karke khush mat ho"))
+        assertTrue(ins.contains("result screen par verify"))
+        assertTrue(
+            GeminiLiveProtocol.continuationMessage(
+                "video download karo", emptyList(), "",
+            ).contains("wait_for_download"),
+        )
+    }
+
+    @Test
+    fun permissionStatusParsingAndNoAppKeyboard() {
+        val pkg = "com.mobilerun.portal"
+        val cls = "com.mobilerun.portal.service.MobilerunAccessibilityService"
+        // Full component form.
+        assertTrue(
+            GeminiLiveProtocol.isAccessibilityServiceEnabled(
+                "$pkg/$cls", pkg, cls,
+            ),
+        )
+        // Short form pkg/.Class, dusri services ke sath.
+        assertTrue(
+            GeminiLiveProtocol.isAccessibilityServiceEnabled(
+                "com.other/com.other.Svc:$pkg/.service.MobilerunAccessibilityService",
+                pkg, cls,
+            ),
+        )
+        // OFF cases: khali, null, sirf dusri app, ghalat class.
+        assertFalse(
+            GeminiLiveProtocol.isAccessibilityServiceEnabled("", pkg, cls),
+        )
+        assertFalse(
+            GeminiLiveProtocol.isAccessibilityServiceEnabled(null, pkg, cls),
+        )
+        assertFalse(
+            GeminiLiveProtocol.isAccessibilityServiceEnabled(
+                "com.other/com.other.Svc", pkg, cls,
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.isAccessibilityServiceEnabled(
+                "$pkg/.service.SomeOtherService", pkg, cls,
+            ),
+        )
+        // FreePilot Keyboard wapas (1.0.6): training mein apna
+        // keyboard + voice switch lazmi hai.
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("FreePilot Keyboard"))
+        assertTrue(ins.contains("switch_keyboard"))
+        assertFalse(ins.contains("app ka apna keyboard hai hi nahi"))
+    }
+
+    @Test
+    fun appCacheResolutionAndAliases() {
+        val apps = listOf(
+            GeminiLiveProtocol.CachedApp("WhatsApp", "com.whatsapp"),
+            GeminiLiveProtocol.CachedApp("YouTube", "com.google.android.youtube"),
+            GeminiLiveProtocol.CachedApp(
+                "YouTube Music", "com.google.android.apps.youtube.music",
+            ),
+            GeminiLiveProtocol.CachedApp("Facebook", "com.facebook.katana"),
+            GeminiLiveProtocol.CachedApp("Instagram", "com.instagram.android"),
+            GeminiLiveProtocol.CachedApp("Google Photos", "com.google.android.apps.photos"),
+            GeminiLiveProtocol.CachedApp("ChatGPT", "com.openai.chatgpt"),
+            GeminiLiveProtocol.CachedApp("Files by Google", "com.google.android.apps.nbu.files"),
+        )
+        assertEquals(
+            "com.whatsapp",
+            GeminiLiveProtocol.resolveApp("WhatsApp", apps)?.packageName,
+        )
+        assertEquals(
+            "com.google.android.apps.youtube.music",
+            GeminiLiveProtocol.resolveApp("YT Music", apps)?.packageName,
+        )
+        assertEquals(
+            "com.facebook.katana",
+            GeminiLiveProtocol.resolveApp("FB", apps)?.packageName,
+        )
+        assertEquals(
+            "com.instagram.android",
+            GeminiLiveProtocol.resolveApp("ig", apps)?.packageName,
+        )
+        assertEquals(
+            "com.google.android.apps.photos",
+            GeminiLiveProtocol.resolveApp("Gallery", apps)?.packageName,
+        )
+        assertEquals(
+            "com.openai.chatgpt",
+            GeminiLiveProtocol.resolveApp("chatgpt", apps)?.packageName,
+        )
+        assertEquals(
+            null, GeminiLiveProtocol.resolveApp("NoSuchApp", apps),
+        )
+        assertEquals(null, GeminiLiveProtocol.resolveApp("", apps))
+        val compact = GeminiLiveProtocol.compactAppList(apps, maxApps = 3)
+        assertEquals("WhatsApp, YouTube, YouTube Music", compact)
+    }
+
+    @Test
+    fun appFuzzyMatchingYouTubeGoldAndAGInsta() {
+        // Exact YouTube/Instagram nahi, matching naam wali apps hain.
+        val apps = listOf(
+            GeminiLiveProtocol.CachedApp("AGInsta", "com.ag.insta"),
+            GeminiLiveProtocol.CachedApp("Threads", "com.instagram.barcelona"),
+            GeminiLiveProtocol.CachedApp("YouTube Gold", "app.yt.gold"),
+            GeminiLiveProtocol.CachedApp(
+                "YouTube Music", "com.google.android.apps.youtube.music",
+            ),
+            GeminiLiveProtocol.CachedApp("WhatsApp", "com.whatsapp"),
+        )
+        assertEquals(
+            "app.yt.gold",
+            GeminiLiveProtocol.resolveApp("YouTube", apps)?.packageName,
+        )
+        assertEquals(
+            "com.ag.insta",
+            GeminiLiveProtocol.resolveApp("AG Insta", apps)?.packageName,
+        )
+        assertEquals(
+            "com.ag.insta",
+            GeminiLiveProtocol.resolveApp("Instagram", apps)?.packageName,
+        )
+        assertEquals(
+            "com.ag.insta",
+            GeminiLiveProtocol.resolveApp("Insta", apps)?.packageName,
+        )
+        assertEquals(
+            "com.google.android.apps.youtube.music",
+            GeminiLiveProtocol.resolveApp("YT Music", apps)?.packageName,
+        )
+        assertEquals(
+            null, GeminiLiveProtocol.resolveApp("NoSuchAppXYZ", apps),
+        )
+        assertTrue(
+            GeminiLiveProtocol.nearbyAppNames("YouTub", apps)
+                .any { it.contains("YouTube") },
+        )
+        // Saari apps model ko: 300 cap, 218 kat-ti nahi.
+        val many = (1..218).map {
+            GeminiLiveProtocol.CachedApp("App$it", "com.example.$it")
+        }
+        assertTrue(
+            GeminiLiveProtocol.compactAppList(many).contains("App218"),
+        )
+    }
+
+    @Test
+    fun touchOverlayAlphaAndSpeedConfig() {
+        // Obscured-touch: overlay alpha 0.8 se zyada nahi hona chahiye,
+        // warna Android 12+ user touches drop kar deta hai.
+        assertTrue(GeminiLiveProtocol.OVERLAY_ALPHA <= 0.8f)
+        val flags = GeminiLiveProtocol.OVERLAY_FLAGS
+        assertTrue(
+            flags and android.view.WindowManager.LayoutParams
+                .FLAG_NOT_TOUCHABLE != 0,
+        )
+        assertTrue(
+            flags and android.view.WindowManager.LayoutParams
+                .FLAG_NOT_FOCUSABLE != 0,
+        )
+        // Speed polls tez hain lekin verification wale waits maujood hain.
+        assertTrue(GeminiLiveProtocol.FRAME_POLL_MS <= 150)
+        assertTrue(GeminiLiveProtocol.WATCHDOG_POLL_MS <= 300)
+        assertTrue(GeminiLiveProtocol.FRAME_POLL_MS <= 30)
+        assertTrue(GeminiLiveProtocol.WATCHDOG_POLL_MS <= 100)
+        assertTrue(GeminiLiveProtocol.TOOL_SETTLE_MS <= 20)
+        assertTrue(GeminiLiveProtocol.SCROLL_SEARCH_DURATION_MS == 300L)
+        assertTrue(GeminiLiveProtocol.TOOL_SETTLE_MS <= 80)
+        assertTrue(GeminiLiveProtocol.SCREEN_CHANGE_POLL_MS <= 50)
+        assertTrue(GeminiLiveProtocol.OPEN_APP_POLL_MS <= 50)
+        // Human touch, speed compromise baghair.
+        assertTrue(GeminiLiveProtocol.TAP_DURATION_MS in 80..120)
+        assertTrue(GeminiLiveProtocol.CAMERA_TAP_DURATION_MS in 120..150)
+        assertTrue(GeminiLiveProtocol.TAP_DRIFT_PX in 2..4)
+    }
+
+    @Test
+    fun ownAppGuardDoneHonestyAndErrorText() {
+        val own = "com.mobilerun.portal"
+        // Camera task mein apni app kholna block.
+        assertTrue(
+            GeminiLiveProtocol.shouldBlockOwnApp(
+                own, own,
+                "Camera open karo aur selfie camera aur mere sir ke upar hand bana do",
+            ),
+        )
+        // User specifically apni app kahe to allow.
+        assertFalse(
+            GeminiLiveProtocol.shouldBlockOwnApp(
+                own, own, "FreePilot Live app kholo",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.shouldBlockOwnApp(
+                "com.whatsapp", own, "WhatsApp kholo",
+            ),
+        )
+        // Done honesty: action task, koi successful action nahi -> reject.
+        assertTrue(
+            GeminiLiveProtocol.shouldRejectDone(
+                "Camera open karo selfie flip karo", 0,
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.shouldRejectDone(
+                "Camera open karo selfie flip karo", 2,
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.shouldRejectDone("Tumhara naam kya hai", 0),
+        )
+        // Error kabhi null nahi.
+        assertEquals(
+            "NullPointerException",
+            GeminiLiveProtocol.errorText(NullPointerException()),
+        )
+        assertEquals(
+            "asal wajah",
+            GeminiLiveProtocol.errorText(IllegalStateException("asal wajah")),
+        )
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("APNI APP"))
+        assertTrue(ins.contains("flip_camera LAZMI"))
+        assertTrue(ins.contains("hand bana do"))
+    }
+
+    @Test
+    fun flipCandidateScoringBroad() {
+        fun cand(
+            index: Int, label: String, rect: GeminiLiveProtocol.IntRect,
+            viewId: String? = null,
+        ) = GeminiLiveProtocol.CameraCandidate(
+            index, label, viewId, rect, clickable = true, editable = false,
+        )
+        val selfie = cand(
+            1, "Selfie camera", GeminiLiveProtocol.IntRect(900, 2050, 1020, 2170),
+        )
+        val switchId = cand(
+            2, "ImageButton", GeminiLiveProtocol.IntRect(60, 2050, 180, 2170),
+            viewId = "com.camera:id/switch_camera",
+        )
+        val bottomIcon = cand(
+            3, "ImageButton", GeminiLiveProtocol.IntRect(900, 2050, 1020, 2170),
+        )
+        val gallery = cand(
+            4, "Gallery thumbnail", GeminiLiveProtocol.IntRect(60, 2050, 180, 2170),
+        )
+        val shutter = cand(
+            5, "Capture", GeminiLiveProtocol.IntRect(440, 2000, 640, 2200),
+        )
+        val ranked = GeminiLiveProtocol.flipCandidatesRanked(
+            listOf(gallery, shutter, bottomIcon, switchId, selfie),
+            1080, 2400,
+        )
+        // Selfie/switch label wale pehle, gallery/shutter kabhi nahi.
+        assertEquals(1, ranked.first().index)
+        assertTrue(ranked.any { it.index == 2 })
+        assertTrue(ranked.any { it.index == 3 })
+        assertFalse(ranked.any { it.index == 4 })
+        assertFalse(ranked.any { it.index == 5 })
+        assertEquals(
+            1,
+            GeminiLiveProtocol.pickFlip(
+                listOf(gallery, selfie), 1080, 2400,
+            )?.index,
+        )
+    }
+
+    @Test
+    fun settingsIntentMappingAndExpertPlaybook() {
+        assertEquals(
+            "android.intent.action.SET_WALLPAPER",
+            GeminiLiveProtocol.settingsActionFor("wallpaper"),
+        )
+        assertEquals(
+            "android.settings.SOUND_SETTINGS",
+            GeminiLiveProtocol.settingsActionFor("ringtone"),
+        )
+        assertEquals(
+            "android.settings.DISPLAY_SETTINGS",
+            GeminiLiveProtocol.settingsActionFor("dark mode"),
+        )
+        assertEquals(
+            "android.settings.SETTINGS",
+            GeminiLiveProtocol.settingsActionFor("kuch bhi"),
+        )
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("MOBILE EXPERT"))
+        assertTrue(ins.contains("open_settings"))
+        assertTrue(ins.contains("One UI"))
+        assertTrue(ins.contains("HyperOS"))
+        assertTrue(ins.contains("Factory reset"))
+        val names = GeminiLiveProtocol.functionDeclarations()
+            .let { arr -> (0 until arr.length()).map { arr.getJSONObject(it).getString("name") } }
+        assertTrue(names.contains("open_settings"))
+        assertTrue(GeminiLiveProtocol.toolSchemaErrors(
+            GeminiLiveProtocol.functionDeclarations(),
+        ).isEmpty())
+    }
+
+    @Test
+    fun emailFieldPurposeGuardAndVerify() {
+        val to = GeminiLiveProtocol.classifyField(
+            "To", null, "com.google.android.gm:id/to", 33,
+        )
+        val subject = GeminiLiveProtocol.classifyField(
+            null, "Subject", "com.google.android.gm:id/subject", 1,
+        )
+        val body = GeminiLiveProtocol.classifyField(
+            null, "Compose email", "com.google.android.gm:id/body", 1,
+        )
+        assertEquals(GeminiLiveProtocol.FieldPurpose.TO, to)
+        assertEquals(GeminiLiveProtocol.FieldPurpose.SUBJECT, subject)
+        assertEquals(GeminiLiveProtocol.FieldPurpose.BODY, body)
+        // Address body mein / content To mein = GALAT FIELD.
+        assertTrue(
+            GeminiLiveProtocol.fieldMismatch(
+                "zohaib@example.com", body,
+            )!!.contains("GALAT FIELD"),
+        )
+        assertTrue(
+            GeminiLiveProtocol.fieldMismatch(
+                "Assalamualaikum, kal meeting hai aur report bhi " +
+                    "bhej raha hun, tafseel ye hai ke kaam ho gaya",
+                to,
+            )!!.contains("GALAT FIELD"),
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.fieldMismatch("zohaib@example.com", to),
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.fieldMismatch("Kal meeting hai", body),
+        )
+        // Swapped fields detect.
+        val swapped = listOf(
+            GeminiLiveProtocol.EmailFieldSnapshot(
+                to, "Assalamualaikum kal meeting hai tafseel ke sath",
+            ),
+            GeminiLiveProtocol.EmailFieldSnapshot(
+                subject, "Meeting",
+            ),
+            GeminiLiveProtocol.EmailFieldSnapshot(
+                body, "zohaib@example.com",
+            ),
+        )
+        assertTrue(GeminiLiveProtocol.isEmailCompose(swapped))
+        assertTrue(
+            GeminiLiveProtocol.emailFieldIssues(swapped)
+                .any { it.contains("SWAPPED") },
+        )
+        val good = listOf(
+            GeminiLiveProtocol.EmailFieldSnapshot(
+                to, "zohaib@example.com",
+            ),
+            GeminiLiveProtocol.EmailFieldSnapshot(subject, "Meeting"),
+            GeminiLiveProtocol.EmailFieldSnapshot(
+                body, "Kal meeting hai",
+            ),
+        )
+        assertTrue(GeminiLiveProtocol.emailFieldIssues(good).isEmpty())
+        // Element list mein purpose saaf ata hai.
+        val text = GeminiLiveProtocol.formatElements(
+            listOf(
+                GeminiLiveProtocol.ElementSummary(
+                    1, "To", "EditText", true, false,
+                    viewId = "x:id/to", hint = "Recipients",
+                ),
+                GeminiLiveProtocol.ElementSummary(
+                    2, "", "EditText", true, false,
+                    viewId = "x:id/body", hint = "Compose email",
+                ),
+            ),
+        )
+        assertTrue(text.contains("[input:TO]"))
+        assertTrue(text.contains("[input:BODY]"))
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("verify_fields"))
+        assertTrue(ins.contains("GALAT FIELD"))
+        val names = GeminiLiveProtocol.functionDeclarations()
+            .let { arr ->
+                (0 until arr.length()).map {
+                    arr.getJSONObject(it).getString("name")
+                }
+            }
+        assertTrue(names.contains("verify_fields"))
+        assertTrue(names.contains("set_brightness"))
+    }
+
+    @Test
+    fun appExactMatchInstagramThreadsChromeCamera() {
+        val apps = listOf(
+            GeminiLiveProtocol.CachedApp(
+                "Threads", "com.instagram.barcelona",
+            ),
+            GeminiLiveProtocol.CachedApp(
+                "Instagram", "com.instagram.android",
+            ),
+            GeminiLiveProtocol.CachedApp(
+                "Chrome Beta", "com.chrome.beta",
+            ),
+            GeminiLiveProtocol.CachedApp(
+                "Chrome", "com.android.chrome",
+            ),
+            GeminiLiveProtocol.CachedApp(
+                "Camera", "com.motorola.camera3",
+            ),
+            GeminiLiveProtocol.CachedApp(
+                "GCam", "com.google.android.GoogleCamera",
+            ),
+        )
+        assertEquals(
+            "com.instagram.android",
+            GeminiLiveProtocol.resolveApp("Instagram", apps)?.packageName,
+        )
+        assertEquals(
+            "com.instagram.android",
+            GeminiLiveProtocol.resolveApp("IG", apps)?.packageName,
+        )
+        assertEquals(
+            "com.instagram.barcelona",
+            GeminiLiveProtocol.resolveApp("Threads", apps)?.packageName,
+        )
+        assertEquals(
+            "com.android.chrome",
+            GeminiLiveProtocol.resolveApp("Chrome", apps)?.packageName,
+        )
+        assertEquals(
+            "com.chrome.beta",
+            GeminiLiveProtocol.resolveApp("Chrome Beta", apps)?.packageName,
+        )
+        assertEquals(
+            "com.motorola.camera3",
+            GeminiLiveProtocol.resolveApp("Camera", apps)?.packageName,
+        )
+        assertEquals(
+            "com.google.android.GoogleCamera",
+            GeminiLiveProtocol.resolveApp("GCam", apps)?.packageName,
+        )
+        // Sirf Threads installed ho to Instagram maangne par wahi nahi milega.
+        val onlyThreads = listOf(apps[0])
+        assertEquals(
+            null,
+            GeminiLiveProtocol.resolveApp("Instagram", onlyThreads),
+        )
+    }
+
+    @Test
+    fun pasteSemanticsBrightnessChecklistCorrection() {
+        assertEquals(
+            GeminiLiveProtocol.PasteSource.SPOKEN_WORDS,
+            GeminiLiveProtocol.decidePasteSource(
+                "ye words likho", "ye likho paste karo ye words likho",
+            ),
+        )
+        assertEquals(
+            GeminiLiveProtocol.PasteSource.CLIPBOARD,
+            GeminiLiveProtocol.decidePasteSource(
+                "", "jo copy hai wo paste karo",
+            ),
+        )
+        assertEquals(
+            GeminiLiveProtocol.PasteSource.CLIPBOARD,
+            GeminiLiveProtocol.decidePasteSource("", "paste karo"),
+        )
+        assertEquals(255, GeminiLiveProtocol.brightnessPercentToSystem(100))
+        assertEquals(100, GeminiLiveProtocol.brightnessSystemToPercent(255))
+        assertEquals(
+            75,
+            GeminiLiveProtocol.targetBrightnessPercent(null, "barhao", 50),
+        )
+        assertEquals(
+            25,
+            GeminiLiveProtocol.targetBrightnessPercent(null, "ghatao", 50),
+        )
+        assertEquals(
+            80,
+            GeminiLiveProtocol.targetBrightnessPercent(80, "", 50),
+        )
+        val point = GeminiLiveProtocol.brightnessSliderPoint(
+            GeminiLiveProtocol.IntRect(100, 500, 900, 560), 50,
+        )
+        assertEquals(500, point.x)
+        val checklist = GeminiLiveProtocol.splitTaskChecklist(
+            "WhatsApp kholo, student group kholo aur message bhejo " +
+                "phir YouTube par lofi chalao",
+        )
+        assertTrue(checklist.size >= 3)
+        val cont = GeminiLiveProtocol.continuationMessage(
+            "WhatsApp kholo, message bhejo aur phir photo download karo",
+            emptyList(), "",
+        )
+        assertTrue(cont.contains("checklist"))
+        assertTrue(
+            GeminiLiveProtocol.isCorrectionInstruction(
+                "nahi, ye galat kar rahe ho is tarah karo",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.isCorrectionInstruction(
+                "WhatsApp kholo aur message bhejo",
+            ),
+        )
+        val update = GeminiLiveProtocol.correctionTaskUpdate(
+            "email bhejo", "nahi address upar likho",
+        )
+        assertTrue(update.contains("first priority"))
+        assertTrue(update.contains("repeat mat karo"))
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("CORRECTION FIRST PRIORITY"))
+        assertTrue(ins.contains("split_screen tool LAZMI"))
+        assertTrue(ins.contains("background"))
+        assertTrue(ins.contains("set_brightness"))
+        assertTrue(ins.contains("PASTE SOURCE"))
+    }
+
+    @Test
+    fun motoFlipAndAdNavPolicy() {
+        assertTrue(
+            GeminiLiveProtocol.isMotoCameraPackage(
+                "com.motorola.camera3",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.isMotoCameraPackage(
+                "com.google.android.GoogleCamera",
+            ),
+        )
+        fun cand(
+            index: Int, label: String,
+            rect: GeminiLiveProtocol.IntRect,
+            viewId: String? = null, pkg: String? = "com.motorola.camera3",
+            clickable: Boolean = true,
+        ) = GeminiLiveProtocol.CameraCandidate(
+            index, label, viewId, rect, clickable, false, pkg,
+        )
+        val motoFlip = cand(
+            1, "", GeminiLiveProtocol.IntRect(920, 2050, 1040, 2170),
+            viewId = "com.motorola.camera3:id/camera_switch",
+            clickable = false,
+        )
+        val modePhoto = cand(
+            2, "Photo", GeminiLiveProtocol.IntRect(430, 1900, 650, 2000),
+        )
+        val gallery = cand(
+            3, "Gallery", GeminiLiveProtocol.IntRect(60, 2050, 180, 2170),
+        )
+        val ranked = GeminiLiveProtocol.flipCandidatesRanked(
+            listOf(modePhoto, gallery, motoFlip), 1080, 2400,
+        )
+        assertEquals(1, ranked.first().index)
+        assertFalse(ranked.any { it.index == 2 })
+        // Ad redirect: browser + Play Store, user browser task na ho to.
+        assertTrue(
+            GeminiLiveProtocol.isUnexpectedNavigation(
+                "com.whatsapp", "com.android.chrome",
+                "WhatsApp par message bhejo",
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.isUnexpectedNavigation(
+                "com.whatsapp", "com.android.vending",
+                "WhatsApp par message bhejo",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.isUnexpectedNavigation(
+                "com.whatsapp", "com.android.chrome",
+                "Chrome mein website kholo example.com",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.isUnexpectedNavigation(
+                "com.whatsapp", "com.android.vending",
+                "Play Store se app install karo",
+            ),
+        )
+    }
+
+    @Test
+    fun languageLatestUtteranceAndHearingHints() {
+        assertTrue(
+            GeminiLiveProtocol.latestLanguageNote(
+                "WhatsApp kholo aur student group mein message bhejo",
+            ).contains("Roman Urdu"),
+        )
+        assertTrue(
+            GeminiLiveProtocol.latestLanguageNote(
+                "Now open YouTube and play lofi music please",
+            ).contains("English"),
+        )
+        assertTrue(
+            GeminiLiveProtocol.latestLanguageNote(
+                "اب والیوم بڑھا دو",
+            ).contains("Urdu/Arabic"),
+        )
+        val hints = GeminiLiveProtocol.hearingHintsContext(
+            listOf("WhatsApp", "Instagram", "Threads"),
+        )
+        assertTrue(hints.contains("student group"))
+        assertTrue(hints.contains("guess submit mat karo"))
+        assertTrue(hints.contains("akhri baat wali language"))
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("LANGUAGE = AKHRI BAAT WALI"))
+        assertTrue(ins.contains("Purani language par atke rehna MANA"))
+        // Koi fixed languageCode lock nahi: setup auto language hai.
+        val setup = GeminiLiveProtocol.setupMessage("gemini-4-live", true)
+        assertFalse(setup.contains("languageCode"))
+        val cont = GeminiLiveProtocol.continuationMessage(
+            "Now open YouTube and play lofi", emptyList(), "",
+        )
+        assertTrue(cont.contains("reply in English"))
+    }
+
+    @Test
+    fun ramblerGradeUnderstandingTraining() {
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("RAMBLER-GRADE SAMAJH"))
+        assertTrue(ins.contains("PixelBoard Rambler"))
+        assertTrue(ins.contains("dusra wala"))
+        assertTrue(ins.contains("Punjabi"))
+        assertTrue(ins.contains("matlab kabhi badlo mat"))
+        assertTrue(ins.contains("guess karke submit mat karo"))
+    }
+
+    private fun el(
+        index: Int, label: String, cx: Int, cy: Int,
+        clickable: Boolean = true, viewId: String? = null,
+    ) = GeminiLiveProtocol.ElementSummary(
+        index = index, label = label, className = "android.widget.Button",
+        editable = false, scrollable = false, viewId = viewId,
+        rect = GeminiLiveProtocol.IntRect(cx - 60, cy - 30, cx + 60, cy + 30),
+        clickable = clickable,
+    )
+
+    @Test
+    fun screenDiffDetectsNewCenterDialog() {
+        // WhatsApp: select+send ke baad center mein naya option aya.
+        val prev = listOf(
+            el(1, "Photo", 200, 400), el(2, "Send", 950, 2100),
+        )
+        val curr = listOf(
+            el(1, "Photo", 200, 400), el(5, "Send to Ahmed", 540, 1200),
+            el(6, "Add caption", 540, 1400),
+        )
+        val diff = GeminiLiveProtocol.diffElements(prev, curr, 1080, 2400)
+        assertEquals(listOf(5, 6), diff.newElements.map { it.index })
+        assertEquals(listOf("Send"), diff.goneLabels)
+        assertEquals(5, diff.centerDialog?.index)
+        val note = GeminiLiveProtocol.screenChangeNote(diff, 1080, 2400)!!
+        assertTrue(note.contains("CENTER MEIN NAYA OPTION/DIALOG AYA"))
+        assertTrue(note.contains("'Send to Ahmed' index 5"))
+        assertTrue(note.contains("SCREEN PAR NAYA OPTION AYA"))
+        assertTrue(note.contains("wait mat karo"))
+        val wrapped = GeminiLiveProtocol.toolResultWithScreen(
+            "tapped", note, "5: Send to Ahmed @500,500",
+        )
+        assertTrue(wrapped.contains("--- SCREEN CHANGE ---"))
+        assertTrue(wrapped.contains("--- NAYI SCREEN ---"))
+    }
+
+    @Test
+    fun screenDiffNoChangeNoNoteAndEdgeButtonNotDialog() {
+        val prev = listOf(el(1, "Search", 900, 200))
+        val same = GeminiLiveProtocol.diffElements(prev, prev, 1080, 2400)
+        assertTrue(same.newElements.isEmpty())
+        assertEquals(null, GeminiLiveProtocol.screenChangeNote(same, 1080, 2400))
+        // Kinare par aya naya button dialog nahi, lekin naya option hai.
+        val curr = prev + el(9, "Download", 980, 300)
+        val diff = GeminiLiveProtocol.diffElements(prev, curr, 1080, 2400)
+        assertEquals(null, diff.centerDialog)
+        val note = GeminiLiveProtocol.screenChangeNote(diff, 1080, 2400)!!
+        assertTrue(note.contains("'Download' index 9"))
+        assertFalse(note.contains("CENTER MEIN"))
+    }
+
+    @Test
+    fun screenPushDebouncePolicy() {
+        assertFalse(GeminiLiveProtocol.shouldPushScreenChange(false, true, 5000))
+        assertFalse(GeminiLiveProtocol.shouldPushScreenChange(true, false, 5000))
+        assertFalse(GeminiLiveProtocol.shouldPushScreenChange(true, true, 30))
+        assertTrue(GeminiLiveProtocol.shouldPushScreenChange(true, true, 60))
+        assertEquals(40L, GeminiLiveProtocol.SCREEN_PUSH_DEBOUNCE_MS)
+    }
+
+    @Test
+    fun fastScrollSpec() {
+        val big = GeminiLiveProtocol.verticalScrollSpec(
+            "down", "bara", 1080, 2400,
+        )
+        assertEquals(170L, big.durationMs)
+        assertTrue(big.distancePx >= 2400 * 70 / 100)
+        assertTrue(big.from.y > big.to.y) // finger up = content down-scroll
+        val small = GeminiLiveProtocol.verticalScrollSpec(
+            "down", "chhota", 1080, 2400,
+        )
+        assertEquals(140L, small.durationMs)
+        assertTrue(small.distancePx < big.distancePx)
+        val up = GeminiLiveProtocol.verticalScrollSpec("up", null, 1080, 2400)
+        assertTrue(up.from.y < up.to.y)
+        assertEquals(170L, up.durationMs) // default bara
+        // Container ke andar hi rahe.
+        val rect = GeminiLiveProtocol.IntRect(0, 1000, 1080, 1600)
+        val inside = GeminiLiveProtocol.verticalScrollSpec(
+            "down", "bara", 1080, 2400, rect,
+        )
+        assertTrue(inside.from.y in 1000..1600 && inside.to.y in 1000..1600)
+        // Horizontal bara zyada door jata hai chhota se.
+        val (bf, bt) = GeminiLiveProtocol.horizontalScrollPoints(
+            null, "left", 1080, 2400, "bara",
+        )
+        val (sf, st) = GeminiLiveProtocol.horizontalScrollPoints(
+            null, "left", 1080, 2400, "chhota",
+        )
+        assertTrue(bf.x - bt.x > sf.x - st.x)
+        // Tool declaration mein amount hai.
+        val decls = GeminiLiveProtocol.functionDeclarations()
+        val scroll = (0 until decls.length()).map { decls.getJSONObject(it) }
+            .first { it.getString("name") == "scroll" }
+        assertTrue(
+            scroll.getJSONObject("parameters").getJSONObject("properties")
+                .has("amount"),
+        )
+    }
+
+    @Test
+    fun watchdogAndFrameFastAfterScreenChange() {
+        // Naya option aya, model chup: 800ms par nudge.
+        assertFalse(
+            GeminiLiveProtocol.shouldNudge(
+                true, 500, 0, false, false, false, false,
+                screenChanged = true,
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.shouldNudge(
+                true, 600, 0, false, false, false, false,
+                screenChanged = true,
+            ),
+        )
+        assertEquals(
+            600L, GeminiLiveProtocol.nudgeThresholdMs(3, false, true),
+        )
+        // Task ke doran changed frame 400ms, idle 1000ms.
+        val smart = GeminiLiveProtocol.FrameMode.SMART
+        assertTrue(
+            GeminiLiveProtocol.shouldSendFrame(
+                smart, true, 400, false, false, taskActive = true,
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.shouldSendFrame(
+                smart, true, 400, false, false, taskActive = false,
+            ),
+        )
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("SCREEN CHANGE AWARENESS"))
+        assertTrue(ins.contains("CENTER MEIN NAYA OPTION"))
+        assertTrue(ins.contains("WhatsApp send flow"))
+        assertTrue(ins.contains("amount='bara'"))
+    }
+
+    @Test
+    fun checkpointAndAdLoopDetection() {
+        // Link paste + search checkpoints bante hain, fail par nahi.
+        assertEquals(
+            "link paste ho gaya",
+            GeminiLiveProtocol.checkpointForTool(
+                "paste", "{text=https://example.com/v}", "paste ho gaya",
+            ),
+        )
+        assertEquals(
+            "search submit (enter) ho gaya",
+            GeminiLiveProtocol.checkpointForTool(
+                "press_enter", "{}", "enter pressed via ime",
+            ),
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.checkpointForTool(
+                "paste", "{text=https://x}", "paste fail",
+            ),
+        )
+        var cps = GeminiLiveProtocol.updateCheckpoints(
+            emptyList(), "link paste ho gaya",
+        )
+        cps = GeminiLiveProtocol.updateCheckpoints(
+            cps, "search submit (enter) ho gaya",
+        )
+        cps = GeminiLiveProtocol.updateCheckpoints(cps, "link paste ho gaya")
+        assertEquals(2, cps.size) // dedupe
+        val recap = GeminiLiveProtocol.checkpointRecap(cps)
+        assertTrue(recap.contains("HO CHUKA"))
+        assertTrue(recap.contains("dobara NAHI"))
+        // Ad recovery message: ek back, wahin se resume, repeat mana.
+        val msg = GeminiLiveProtocol.adRecoveryMessage(
+            "com.android.chrome", cps, 1,
+        )
+        assertTrue(msg.contains("AD CUT"))
+        assertTrue(msg.contains("EK back"))
+        assertTrue(msg.contains("WAHIN se"))
+        assertTrue(msg.contains("HO CHUKA"))
+        assertFalse(msg.contains("AD TRAP"))
+        val msg2 = GeminiLiveProtocol.adRecoveryMessage(
+            "com.android.chrome", cps, 2,
+        )
+        assertTrue(msg2.contains("AD TRAP LOOP"))
+        assertTrue(msg2.contains("press_enter"))
+        // Loop detection: wahi step ad ke baad repeat.
+        val sig = GeminiLiveProtocol.toolSignature(
+            "paste", "{text=https://example.com/v}",
+        )
+        assertTrue(
+            GeminiLiveProtocol.detectStepLoop(
+                listOf(sig, "tap_element:search", sig), 1,
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.detectStepLoop(listOf(sig, sig), 0),
+        )
+        assertFalse(
+            GeminiLiveProtocol.detectStepLoop(
+                listOf(sig, "press_enter:"), 2,
+            ),
+        )
+        // Watchdog recap mein checkpoint ata hai.
+        val cont = GeminiLiveProtocol.continuationMessage(
+            "link download karo", emptyList(), "", cps,
+        )
+        assertTrue(cont.contains("HO CHUKA"))
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("AD LOOP / CHECKPOINT RESUME"))
+        assertTrue(ins.contains("press_enter PEHLE"))
+        assertTrue(ins.contains("start se dobara karna MANA"))
+    }
+
+    @Test
+    fun oneShotRepeatGuard() {
+        val ins = "photo kheincho aur Chrome website pe jao"
+        assertFalse(
+            GeminiLiveProtocol.shouldBlockRepeat("take_photo", 0, 0, ins),
+        )
+        assertTrue(
+            GeminiLiveProtocol.shouldBlockRepeat("take_photo", 1, 1, ins),
+        )
+        assertTrue(
+            GeminiLiveProtocol.shouldBlockRepeat("tap_send", 1, 1, ins),
+        )
+        // Multiple manga ho to ijazat.
+        assertFalse(
+            GeminiLiveProtocol.shouldBlockRepeat(
+                "take_photo", 1, 1, "2 photo kheincho",
+            ),
+        )
+        // Aam tool same signature 3 dafa ke baad block.
+        assertFalse(
+            GeminiLiveProtocol.shouldBlockRepeat("scroll", 5, 2, ins),
+        )
+        assertTrue(
+            GeminiLiveProtocol.shouldBlockRepeat("scroll", 5, 3, ins),
+        )
+        val msg = GeminiLiveProtocol.repeatBlockMessage(
+            "take_photo", listOf("photo le li gayi"), ins,
+        )
+        assertTrue(msg.contains("YE HO CHUKA HAI"))
+        assertTrue(msg.contains("Chrome"))
+        val text = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(text.contains("ONE-SHOT, REPEAT MANA"))
+        assertTrue(text.contains("gallery/thumbnail button"))
+    }
+
+    @Test
+    fun flipGalleryExclusionStrict() {
+        fun cand(
+            index: Int, label: String, rect: GeminiLiveProtocol.IntRect,
+            viewId: String? = null, cls: String = "android.widget.ImageButton",
+        ) = GeminiLiveProtocol.CameraCandidate(
+            index, label, viewId, rect, true, false,
+            "com.motorola.camera3", cls,
+        )
+        // Flip left labeled, gallery right thumbnail: flip hi chuna jaye.
+        val flip = cand(
+            1, "Switch camera",
+            GeminiLiveProtocol.IntRect(60, 2050, 180, 2170),
+        )
+        val gallery = cand(
+            2, "Gallery thumbnail",
+            GeminiLiveProtocol.IntRect(900, 2050, 1020, 2170),
+        )
+        val preview = cand(
+            3, "Photo preview",
+            GeminiLiveProtocol.IntRect(900, 2050, 1020, 2170),
+        )
+        val ranked = GeminiLiveProtocol.flipCandidatesRanked(
+            listOf(gallery, preview, flip), 1080, 2400,
+        )
+        assertEquals(listOf(1), ranked.map { it.index })
+        // Bina label dono kinare icon (flip+gallery pair): andaza tap nahi.
+        val leftIcon = cand(
+            4, "", GeminiLiveProtocol.IntRect(60, 2050, 180, 2170),
+        )
+        val rightIcon = cand(
+            5, "", GeminiLiveProtocol.IntRect(900, 2050, 1020, 2170),
+        )
+        assertTrue(
+            GeminiLiveProtocol.flipCandidatesRanked(
+                listOf(leftIcon, rightIcon), 1080, 2400,
+            ).isEmpty(),
+        )
+        // Thumbnail jaisi ImageView bottom par flip nahi.
+        val thumb = cand(
+            6, "", GeminiLiveProtocol.IntRect(900, 2050, 1020, 2170),
+            cls = "android.widget.ImageView",
+        )
+        assertEquals(
+            null, GeminiLiveProtocol.scoreFlip(thumb, 1080, 2400),
+        )
+    }
+
+    @Test
+    fun learnedMemoryStoreRecallForget() {
+        var mem = GeminiLiveProtocol.upsertMemory(
+            emptyList(), "Song Download",
+            "example site se, link paste, press_enter, download button",
+            1000L,
+        )!!
+        assertEquals(1, mem.size)
+        assertEquals("song download", mem[0].key)
+        mem = GeminiLiveProtocol.upsertMemory(
+            mem, "song download", "nayi site se download", 2000L,
+        )!!
+        assertEquals(1, mem.size)
+        assertEquals(2, mem[0].successCount)
+        val found = GeminiLiveProtocol.recallMemories(
+            mem, "song download karna hai",
+        )
+        assertEquals(1, found.size)
+        assertTrue(
+            GeminiLiveProtocol.recallMemories(mem, "wallpaper").isEmpty(),
+        )
+        // Private data kabhi save nahi.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.upsertMemory(
+                mem, "login", "password hai mera", 3000L,
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.containsPrivateData("otp 123456"),
+        )
+        // Encode/decode round trip (export/import JSON).
+        val json = GeminiLiveProtocol.encodeMemories(mem)
+        val back = GeminiLiveProtocol.decodeMemories(json)
+        assertEquals(mem, back)
+        assertTrue(GeminiLiveProtocol.decodeMemories("garbage").isEmpty())
+        // Forget.
+        assertTrue(
+            GeminiLiveProtocol.forgetMemory(mem, "Song Download").isEmpty(),
+        )
+        // Cap 100 + prune: 105 entries daalo, 100 rehni chahiye.
+        var many = emptyList<GeminiLiveProtocol.LearnedMemory>()
+        for (i in 1..105) {
+            many = GeminiLiveProtocol.upsertMemory(
+                many, "task $i", "site $i se kaam", i.toLong(),
+            )!!
+        }
+        assertEquals(GeminiLiveProtocol.MAX_MEMORIES, many.size)
+        assertEquals(100, GeminiLiveProtocol.MAX_MEMORIES)
+        val ctx = GeminiLiveProtocol.compactMemoryContext(many)
+        assertTrue(ctx.contains("seekhi hui memory"))
+        assertTrue(ctx.lines().size <= 11) // top 10 + header
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("LEARNED MEMORY"))
+        assertTrue(ins.contains("save_memory"))
+        val names = GeminiLiveProtocol.functionDeclarations()
+            .let { arr ->
+                (0 until arr.length()).map {
+                    arr.getJSONObject(it).getString("name")
+                }
+            }
+        assertTrue(
+            names.containsAll(
+                listOf("save_memory", "recall_memory", "forget_memory"),
+            ),
+        )
+    }
+
+    @Test
+    fun bottomNavMapping() {
+        assertEquals(
+            "hero",
+            GeminiLiveProtocol.navSection(GeminiLiveProtocol.NavTab.HOME),
+        )
+        assertEquals(
+            "log",
+            GeminiLiveProtocol.navSection(GeminiLiveProtocol.NavTab.TASKS),
+        )
+        assertEquals(
+            "log",
+            GeminiLiveProtocol.navSection(
+                GeminiLiveProtocol.NavTab.HISTORY,
+            ),
+        )
+        assertEquals(
+            "settings",
+            GeminiLiveProtocol.navSection(GeminiLiveProtocol.NavTab.MORE),
+        )
+    }
+
+    @Test
+    fun memoryMarkdownFormatRoundtrip() {
+        val mem = listOf(
+            GeminiLiveProtocol.LearnedMemory(
+                "song-download",
+                "site.com | link paste>enter>download wait", 3, 1000L,
+            ),
+            GeminiLiveProtocol.LearnedMemory(
+                "wallpaper", "settings>wallpaper>choose", 1, 2000L,
+            ),
+        )
+        val md = GeminiLiveProtocol.memoriesToMarkdown(mem)
+        assertTrue(md.startsWith("# FreePilot Live Memory"))
+        assertTrue(md.contains("- song-download | site.com"))
+        assertTrue(md.contains("ok3"))
+        val fromMd = GeminiLiveProtocol.parseMemoryImport(md)
+        assertEquals(2, fromMd.size)
+        assertEquals(3, fromMd[0].successCount)
+        // JSON import bhi, dono mila hua bhi.
+        val json = GeminiLiveProtocol.encodeMemories(mem)
+        assertEquals(2, GeminiLiveProtocol.parseMemoryImport(json).size)
+        val both = GeminiLiveProtocol.parseMemoryImport(
+            md + "\n\n<!-- JSON backup -->\n" + json,
+        )
+        assertEquals(2, both.size) // dedupe key par
+        // Short line context kam tokens.
+        val line = GeminiLiveProtocol.memoryLine(mem[0])
+        assertTrue(line.length < 90)
+        // Detail cap 160.
+        val long = GeminiLiveProtocol.upsertMemory(
+            emptyList(), "x", "a".repeat(500), 1L,
+        )!!
+        assertTrue(long[0].detail.length <= 160)
+    }
+
+    @Test
+    fun readScreenToolAndTraining() {
+        val names = GeminiLiveProtocol.functionDeclarations()
+            .let { arr ->
+                (0 until arr.length()).map {
+                    arr.getJSONObject(it).getString("name")
+                }
+            }
+        assertTrue(names.contains("read_screen"))
+        assertTrue(
+            GeminiLiveProtocol.toolSchemaErrors(
+                GeminiLiveProtocol.functionDeclarations(),
+            ).isEmpty(),
+        )
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("SCREEN ANALYZE + CROSS-APP"))
+        assertTrue(ins.contains("read_screen"))
+        assertTrue(ins.contains("YouTube"))
+        assertTrue(ins.contains("guess kabhi nahi"))
+    }
+
+    @Test
+    fun answerBoxFormattingAndTools() {
+        val formatted = GeminiLiveProtocol.formatAnswer(
+            "Song", "- Title: ABC\n* Artist: XYZ\n1. Play karo",
+        )
+        assertTrue(formatted.startsWith("Song\n"))
+        assertTrue(formatted.contains("• Title: ABC"))
+        assertTrue(formatted.contains("• Artist: XYZ"))
+        assertTrue(formatted.contains("1. Play karo"))
+        assertEquals(
+            "jawab",
+            GeminiLiveProtocol.formatAnswer("", "jawab"),
+        )
+        assertTrue(
+            GeminiLiveProtocol.answerFileName("Song Info!", 123L)
+                .startsWith("freepilot-song-info-123"),
+        )
+        val names = GeminiLiveProtocol.functionDeclarations()
+            .let { arr ->
+                (0 until arr.length()).map {
+                    arr.getJSONObject(it).getString("name")
+                }
+            }
+        assertTrue(
+            names.containsAll(
+                listOf("show_answer", "save_answer", "share_answer"),
+            ),
+        )
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("ANSWER BOX"))
+        assertTrue(ins.contains("save_answer"))
+        assertTrue(ins.contains("email kar do"))
+        assertTrue(ins.contains("NARRATION SIRF END PAR"))
+        assertTrue(ins.contains("ROKO + NAYA KAAM"))
+        assertTrue(ins.contains("sirf END par ek chhoti line"))
+        assertFalse(ins.contains("2-3 dafa"))
+        assertTrue(ins.contains("search kar raha hun"))
+    }
+
+    @Test
+    fun doneOnceThenSilenceNoIdleFrames() {
+        val smart = GeminiLiveProtocol.FrameMode.SMART
+        val fps = GeminiLiveProtocol.FrameMode.FPS1
+        // Done ke baad idle: heartbeat frame bhi nahi, changed bhi nahi,
+        // after-tool bhi nahi. Yahi har 5s 'music chala diya' bulwata tha.
+        assertFalse(
+            GeminiLiveProtocol.shouldSendFrame(
+                smart, false, 60000, false, false, taskActive = false,
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.shouldSendFrame(
+                smart, true, 60000, false, false, taskActive = false,
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.shouldSendFrame(
+                smart, true, 60000, true, false, taskActive = false,
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.shouldSendFrame(
+                fps, true, 60000, false, false, taskActive = false,
+            ),
+        )
+        // Explicit check par idle mein bhi frame jayega.
+        assertTrue(
+            GeminiLiveProtocol.shouldSendFrame(
+                smart, false, 400, false, true, taskActive = false,
+            ),
+        )
+        // Watchdog done ke baad (taskActive=false) kabhi nahi.
+        assertFalse(
+            GeminiLiveProtocol.shouldNudge(
+                false, 60000, 0, false, false, false, false,
+                screenChanged = true,
+            ),
+        )
+        // Duplicate completion jumla roko, user bolay to nahi.
+        assertTrue(
+            GeminiLiveProtocol.isDuplicateSpeech(
+                "Music chala diya hai.", "music chala diya hai",
+                5000, userSpokeSince = false,
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.isDuplicateSpeech(
+                "Music chala diya hai", "Music chala diya hai bhai",
+                5000, userSpokeSince = false,
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.isDuplicateSpeech(
+                "Music chala diya hai", "Music chala diya hai",
+                5000, userSpokeSince = true,
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.isDuplicateSpeech(
+                "Music chala diya hai", "Volume barha diya hai",
+                5000, userSpokeSince = false,
+            ),
+        )
+        // Foran (500ms) wala repeat bhi duplicate hai (1.0.8).
+        assertTrue(
+            GeminiLiveProtocol.isDuplicateSpeech(
+                "Music chala diya hai", "Music chala diya hai",
+                500, userSpokeSince = false,
+            ),
+        )
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("DONE EK DAFA, PHIR KHAMOSHI"))
+        assertTrue(ins.contains("har chand second baad repeat karna MANA"))
+        assertTrue(ins.contains("music/video chal raha ho"))
+    }
+
+    @Test
+    fun cameraTagsAndFrontBackState() {
+        fun el(
+            index: Int, label: String, viewId: String? = null,
+        ) = GeminiLiveProtocol.ElementSummary(
+            index, label, "android.widget.ImageButton", false, false,
+            viewId = viewId,
+            rect = GeminiLiveProtocol.IntRect(0, 2000, 160, 2160),
+            clickable = true,
+        )
+        val flipToFront = el(3, "Switch to front camera")
+        val shutter = el(4, "Take photo")
+        val gallery = el(5, "Gallery thumbnail")
+        assertEquals("[FLIP]", GeminiLiveProtocol.cameraTag(flipToFront))
+        assertEquals("[SHUTTER]", GeminiLiveProtocol.cameraTag(shutter))
+        assertEquals("[GALLERY]", GeminiLiveProtocol.cameraTag(gallery))
+        // Switch TO front = abhi BACK hai.
+        assertEquals(
+            GeminiLiveProtocol.CameraFacing.BACK,
+            GeminiLiveProtocol.cameraState(
+                listOf(flipToFront, shutter, gallery),
+            ).facing,
+        )
+        // Switch TO back = abhi FRONT hai.
+        assertEquals(
+            GeminiLiveProtocol.CameraFacing.FRONT,
+            GeminiLiveProtocol.cameraState(
+                listOf(el(3, "Switch to back camera")),
+            ).facing,
+        )
+        assertEquals(
+            GeminiLiveProtocol.CameraFacing.UNKNOWN,
+            GeminiLiveProtocol.cameraState(listOf(shutter)).facing,
+        )
+        // Flip ke baad facing ulta, label na mile tab bhi.
+        assertEquals(
+            GeminiLiveProtocol.CameraFacing.FRONT,
+            GeminiLiveProtocol.facingAfterFlip(
+                GeminiLiveProtocol.CameraFacing.BACK, listOf(shutter),
+            ).facing,
+        )
+        // Element list mein tag + Camera state line.
+        val text = GeminiLiveProtocol.formatElements(
+            listOf(flipToFront, shutter, gallery),
+            screenW = 1080, screenH = 2400,
+        )
+        assertTrue(text.contains("[FLIP]"))
+        assertTrue(text.contains("[SHUTTER]"))
+        assertTrue(text.contains("[GALLERY]"))
+        assertTrue(text.contains("Camera state: BACK"))
+        assertTrue(text.contains("[FLIP] button index 3"))
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("CAMERA FRONT/BACK PEHCHAN"))
+        assertTrue(ins.contains("do gol teer"))
+        assertTrue(ins.contains("pehle se FRONT ho to flip MAT karo"))
+        assertTrue(ins.contains("SELFIE BOLA JAYE TO FRONT CAMERA LAZMI KHOLO"))
+        assertTrue(ins.contains("khud se announce mat karo"))
+        assertTrue(ins.contains("TAB hi batao"))
+    }
+    @Test
+    fun stopAndNewTaskExtractsNewTask() {
+        assertEquals(
+            "WhatsApp kholo aur student group kholo",
+            GeminiLiveProtocol.extractNewTaskAfterStop(
+                "Is kaam ko rok do aur WhatsApp kholo aur student group kholo",
+            ),
+        )
+        assertEquals(
+            "YouTube par music chalao",
+            GeminiLiveProtocol.extractNewTaskAfterStop(
+                "Stop karo, YouTube par music chalao",
+            ),
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.extractNewTaskAfterStop("Ruk jao"),
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.extractNewTaskAfterStop(
+                "WhatsApp kholo",
+            ),
+        )
+    }
+
+    @Test
+    fun repetitionRootCauseOwnScreenQaWatchdogCenterAndVpnDone() {
+        val own = "com.mobilerun.portal"
+        // Apni app foreground: screen push/frame/diff suppress.
+        assertTrue(
+            GeminiLiveProtocol.shouldSuppressOwnScreen(
+                own, own, "Max VPN connect karo aur whoer.net search karo",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.shouldSuppressOwnScreen(
+                "nexa.vpn", own, "Max VPN connect karo",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.shouldSuppressOwnScreen(
+                own, own, "FreePilot Live app kholo",
+            ),
+        )
+        // Sawal-jawab action task nahi, watchdog kabhi nahi jagayega.
+        assertFalse(GeminiLiveProtocol.isActionTask("Awaaz aa rahi hai meri?"))
+        assertFalse(GeminiLiveProtocol.isActionTask("Tumhara naam kya hai"))
+        assertTrue(
+            GeminiLiveProtocol.isActionTask(
+                "Max VPN connect karo aur search karo what is my location whoer.net",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.shouldNudge(
+                true, 60000, 0, false, false, false, false,
+                screenChanged = true, actionTask = false,
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.shouldNudge(
+                true, 60000, 0, false, false, false, false,
+                screenChanged = true, actionTask = true,
+            ),
+        )
+        // Log line / lamba text / scroll container center dialog nahi.
+        val prev = listOf(el(1, "Search", 900, 200))
+        val logLine = GeminiLiveProtocol.ElementSummary(
+            index = 3,
+            label = "Selected model: gemini-4-live | Live hamesha jagta rahega",
+            className = "android.widget.TextView",
+            editable = false, scrollable = true,
+            rect = GeminiLiveProtocol.IntRect(40, 900, 1040, 1100),
+            clickable = true,
+        )
+        val diffLog = GeminiLiveProtocol.diffElements(
+            prev, prev + logLine, 1080, 2400,
+        )
+        assertEquals(null, diffLog.centerDialog)
+        assertEquals(
+            null,
+            GeminiLiveProtocol.screenChangeNote(diffLog, 1080, 2400),
+        )
+        // Asal chhota center button ab bhi dialog hai.
+        val diffBtn = GeminiLiveProtocol.diffElements(
+            prev, prev + el(5, "Send to Ahmed", 540, 1200), 1080, 2400,
+        )
+        assertEquals(5, diffBtn.centerDialog?.index)
+        // VPN done checklist: sirf app khulna kaafi nahi.
+        val task = "Max VPN connect karo aur search karo " +
+            "what is my location whoer.net website"
+        assertEquals(
+            listOf("VPN connect verify", "whoer.net par location search"),
+            GeminiLiveProtocol.missingDoneMilestones(
+                task, listOf("app khul gayi"), listOf("open_app: opened NEXA VPN"),
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.missingDoneMilestones(
+                task,
+                listOf(
+                    "vpn connect button press ho gaya",
+                    "whoer location search khul gaya",
+                ),
+                emptyList(),
+            ).isEmpty(),
+        )
+        // Verify-fail open_app checkpoint nahi banega.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.checkpointForTool(
+                "open_app", "NEXA VPN",
+                "OPEN VERIFY NAHI HUA: NEXA VPN manga tha",
+            ),
+        )
+        assertEquals(
+            "vpn connect button press ho gaya",
+            GeminiLiveProtocol.checkpointForTool(
+                "tap_element", "index=4",
+                "TAP KAAM KIYA: element 4 'Connect' tapped",
+            ),
+        )
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("APNI SCREEN IGNORE"))
+        assertTrue(ins.contains("VPN recipe"))
+        assertTrue(ins.contains("whoer.net"))
+    }
+
+
+    @Test
+    fun browserFormCaptchaSkill() {
+        fun el(
+            index: Int,
+            label: String,
+            className: String = "android.view.View",
+            editable: Boolean = false,
+            checkable: Boolean = false,
+            checked: Boolean = false,
+            viewId: String? = null,
+        ) = GeminiLiveProtocol.ElementSummary(
+            index = index, label = label, className = className,
+            editable = editable, scrollable = false, viewId = viewId,
+            clickable = true, checkable = checkable, checked = checked,
+        )
+        // Captcha types.
+        assertEquals(
+            GeminiLiveProtocol.CaptchaKind.CHECKBOX,
+            GeminiLiveProtocol.detectCaptcha(
+                listOf(el(1, "I'm not a robot", checkable = true)),
+            ),
+        )
+        assertEquals(
+            GeminiLiveProtocol.CaptchaKind.IMAGE_GRID,
+            GeminiLiveProtocol.detectCaptcha(
+                listOf(
+                    el(1, "Select all images with traffic lights"),
+                    el(2, "Verify"),
+                ),
+            ),
+        )
+        assertEquals(
+            GeminiLiveProtocol.CaptchaKind.TEXT,
+            GeminiLiveProtocol.detectCaptcha(
+                listOf(el(1, "Captcha: enter the text shown")),
+            ),
+        )
+        assertEquals(
+            GeminiLiveProtocol.CaptchaKind.SLIDER,
+            GeminiLiveProtocol.detectCaptcha(
+                listOf(el(1, "Slide to complete the puzzle captcha")),
+            ),
+        )
+        assertEquals(
+            GeminiLiveProtocol.CaptchaKind.MATH,
+            GeminiLiveProtocol.detectCaptcha(listOf(el(1, "3 + 4 = ?"))),
+        )
+        assertEquals(
+            GeminiLiveProtocol.CaptchaKind.NONE,
+            GeminiLiveProtocol.detectCaptcha(listOf(el(1, "Home"))),
+        )
+        // 2 koshish ke baad user handoff.
+        assertTrue(
+            GeminiLiveProtocol.captchaNextStep(
+                GeminiLiveProtocol.CaptchaKind.IMAGE_GRID, 3,
+            ).contains("user ko bolo"),
+        )
+        // Loading + form tags.
+        assertTrue(
+            GeminiLiveProtocol.pageLoading(
+                listOf(
+                    el(1, "", className = "android.widget.ProgressBar"),
+                ),
+            ),
+        )
+        assertEquals(
+            "[checkbox:checked]",
+            GeminiLiveProtocol.webElementTag(
+                el(
+                    1, "Accept terms",
+                    className = "android.widget.CheckBox",
+                    checkable = true, checked = true,
+                ),
+            ),
+        )
+        assertEquals(
+            "[checkbox:unchecked]",
+            GeminiLiveProtocol.webElementTag(
+                el(
+                    1, "Newsletter",
+                    className = "android.widget.CheckBox",
+                    checkable = true,
+                ),
+            ),
+        )
+        assertEquals(
+            "[DROPDOWN]",
+            GeminiLiveProtocol.webElementTag(el(1, "Country dropdown")),
+        )
+        assertEquals(
+            "[FILE-UPLOAD]",
+            GeminiLiveProtocol.webElementTag(el(1, "Choose file")),
+        )
+        assertEquals(
+            "[input:PASSWORD-user-khud]",
+            GeminiLiveProtocol.webElementTag(
+                el(1, "Password", editable = true),
+            ),
+        )
+        assertEquals(
+            "[input:OTP-user-se-poochho]",
+            GeminiLiveProtocol.webElementTag(
+                el(1, "Verification code", editable = true),
+            ),
+        )
+        // Element list mein tag dikhta hai.
+        val list = GeminiLiveProtocol.formatElements(
+            listOf(
+                el(
+                    7, "Accept terms",
+                    className = "android.widget.CheckBox",
+                    checkable = true, checked = true,
+                ),
+            ),
+            screenW = 1080, screenH = 2400,
+        )
+        assertTrue(list.contains("[checkbox:checked]"))
+        // Option matching: exact jeet-ta hai, partial galat nahi.
+        val options = listOf(
+            el(1, "Pakistan"), el(2, "Pakistan (PK)"), el(3, "India"),
+        )
+        assertEquals(
+            1,
+            GeminiLiveProtocol.findOption(options, "Pakistan")?.index,
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.findOption(options, "Canada"),
+        )
+        assertEquals(
+            100,
+            GeminiLiveProtocol.optionMatchScore("Report.pdf", "report.pdf"),
+        )
+        // Browser menu keywords.
+        assertTrue(
+            GeminiLiveProtocol.browserMenuKeywords("desktop_site")
+                .contains("desktop site"),
+        )
+        assertTrue(
+            GeminiLiveProtocol.browserMenuKeywords("find_in_page")
+                .contains("find in page"),
+        )
+        // Naye tools declarations mein hain, minimal mein nahi.
+        val names = (0 until GeminiLiveProtocol.functionDeclarations()
+            .length()).map {
+            GeminiLiveProtocol.functionDeclarations()
+                .getJSONObject(it).getString("name")
+        }
+        assertTrue(
+            names.containsAll(
+                listOf(
+                    "wait_for_load", "select_option", "find_on_page",
+                    "browser_menu", "check_captcha", "upload_file",
+                ),
+            ),
+        )
+        // Training sections.
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("BROWSER SKILL"))
+        assertTrue(ins.contains("wait_for_load"))
+        assertTrue(ins.contains("desktop_site"))
+        assertTrue(ins.contains("FORM FILLING"))
+        assertTrue(ins.contains("select_option"))
+        assertTrue(ins.contains("AdMob ya AdSense"))
+        assertTrue(ins.contains("CAPTCHA"))
+        assertTrue(ins.contains("check_captcha"))
+        assertTrue(ins.contains("Do koshish fail"))
+        // Checkpoint: timeout success nahi.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.checkpointForTool(
+                "wait_for_load", "", "LOAD TIMEOUT: page load ho raha",
+            ),
+        )
+        assertEquals(
+            "option select ho gaya",
+            GeminiLiveProtocol.checkpointForTool(
+                "select_option", "Pakistan", "OPTION SELECT HO GAYA",
+            ),
+        )
+    }
+
+
+    @Test
+    fun pasteClearAndMemoryAutoSave() {
+        // Default replace, append sirf user kahe to.
+        assertFalse(
+            GeminiLiveProtocol.wantsAppend(
+                "ChatGPT mein ye prompt paste karo",
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.wantsAppend(
+                "jo likha hai uske aage ye jod do",
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.wantsAppend("iske baad likho hello"),
+        )
+        // Purana mila hua text pass nahi hoga.
+        assertTrue(
+            GeminiLiveProtocol.fieldHasOnlyNewText(
+                "naya prompt", "naya prompt",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.fieldHasOnlyNewText(
+                "naya prompt", "purana prompt naya prompt",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.fieldHasOnlyNewText(
+                "naya prompt", "naya prompt purana",
+            ),
+        )
+        // Memory auto-save record: site key, steps detail.
+        val rec = GeminiLiveProtocol.autoMemoryForTask(
+            "whoer.net par location search karo",
+            listOf("link/site khul gayi"),
+            listOf("open_url: whoer", "read_screen: location"),
+            "location mil gayi",
+        )
+        assertEquals("whoer.net", rec?.key)
+        assertTrue(rec!!.detail.contains("link/site khul gayi"))
+        // Sawal-jawab auto-save nahi.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.autoMemoryForTask(
+                "awaaz aa rahi hai meri", emptyList(), emptyList(), "ji",
+            ),
+        )
+        // Private data auto-save nahi.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.autoMemoryForTask(
+                "password likh kar login karo",
+                listOf("text type ho gaya"), emptyList(), "ho gaya",
+            ),
+        )
+        // Duplicate same key update, do entries nahi.
+        val once = GeminiLiveProtocol.upsertMemory(
+            emptyList(), rec.key, rec.detail, 1000L,
+        )!!
+        val twice = GeminiLiveProtocol.upsertMemory(
+            once, rec.key, rec.detail, 2000L,
+        )!!
+        assertEquals(1, twice.size)
+        assertEquals(2, twice[0].successCount)
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("LEARNED MEMORY AUTO-SAVE"))
+        assertTrue(ins.contains("purana text hamesha clear"))
+    }
+
+    @Test
+    fun keyboardSwitchVoicePehchan() {
+        assertEquals(
+            GeminiLiveProtocol.KeyboardTarget.USER,
+            GeminiLiveProtocol.keyboardSwitchTarget(
+                "mera keyboard switch kar do",
+            ),
+        )
+        assertEquals(
+            GeminiLiveProtocol.KeyboardTarget.USER,
+            GeminiLiveProtocol.keyboardSwitchTarget("mera keyboard lao"),
+        )
+        assertEquals(
+            GeminiLiveProtocol.KeyboardTarget.AGENT,
+            GeminiLiveProtocol.keyboardSwitchTarget(
+                "tumhara keyboard lao",
+            ),
+        )
+        assertEquals(
+            GeminiLiveProtocol.KeyboardTarget.AGENT,
+            GeminiLiveProtocol.keyboardSwitchTarget(
+                "freepilot keyboard select karo",
+            ),
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.keyboardSwitchTarget(
+                "youtube par music chalao",
+            ),
+        )
+        val decl = GeminiLiveProtocol.functionDeclarations()
+            .toString()
+        assertTrue(decl.contains("switch_keyboard"))
+        assertTrue(
+            GeminiLiveProtocol.SYSTEM_INSTRUCTION
+                .contains("APNA KEYBOARD"),
+        )
+    }
+
+    @Test
+    fun screenShiftGuardKeyboardKhulnePar() {
+        fun rect(y: Int) =
+            GeminiLiveProtocol.IntRect(0, y, 500, y + 80)
+        val sent = (1..6).associate { it to ("el$it" to rect(it * 150)) }
+        // Wahi jagah: shift nahi.
+        assertEquals(
+            false,
+            GeminiLiveProtocol.screenShiftedSinceSent(sent, sent),
+        )
+        // Keyboard khula, sab upar shift: stale coordinate.
+        val shifted = (1..6).associate {
+            it to ("el$it" to rect(it * 150 - 400))
+        }
+        assertEquals(
+            true,
+            GeminiLiveProtocol.screenShiftedSinceSent(sent, shifted),
+        )
+        // Ek element hila: shift nahi.
+        val oneMoved = sent.toMutableMap()
+        oneMoved[3] = "el3" to rect(0)
+        assertEquals(
+            false,
+            GeminiLiveProtocol.screenShiftedSinceSent(sent, oneMoved),
+        )
+    }
+
+    @Test
+    fun overlapScrollAurButtonMap() {
+        // dhundo = 55% step, overlap barkarar, miss nahi.
+        assertEquals(0.55, GeminiLiveProtocol.scrollStepFraction("dhundo"), 0.001)
+        assertEquals(0.75, GeminiLiveProtocol.scrollStepFraction("bara"), 0.001)
+        val spec = GeminiLiveProtocol.verticalScrollSpec(
+            "down", "dhundo", 1080, 2340, null,
+        )
+        assertTrue(spec.distancePx in 1200..1350)
+        fun e(label: String, idx: Int, step: Int) =
+            GeminiLiveProtocol.ButtonMapEntry(
+                label, idx,
+                GeminiLiveProtocol.IntRect(0, idx * 100, 400, idx * 100 + 80),
+                step,
+            )
+        var map = GeminiLiveProtocol.mergeButtonMap(
+            emptyList(), listOf(e("Download", 3, 0), e("Play", 5, 0)),
+        )
+        map = GeminiLiveProtocol.mergeButtonMap(
+            map, listOf(e("Play", 7, 1), e("Share", 9, 1)),
+        )
+        // Dedupe label se, taaza index/step.
+        assertEquals(3, map.size)
+        assertEquals(7, map.first { it.label == "Play" }.index)
+        val summary = GeminiLiveProtocol.buttonMapSummary(map)
+        assertTrue(summary.contains("BUTTON MAP"))
+        assertTrue(summary.contains("'Download' index 3"))
+        assertTrue(
+            GeminiLiveProtocol.SYSTEM_INSTRUCTION
+                .contains("OVERLAP SCROLL"),
+        )
+    }
+
+    @Test
+    fun brainTrainingModelSwitchFrameAuto() {
+        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
+        assertTrue(ins.contains("APP LIST KNOWLEDGE"))
+        assertTrue(ins.contains("DOWNLOAD KAHAN JATA HAI"))
+        assertTrue(ins.contains("WHATSAPP ATTACH"))
+        assertTrue(ins.contains("HAR AAM KAAM BRAIN"))
+        assertTrue(ins.contains("DONE IMAANDARI"))
+        assertEquals("gemini-3.8-live",
+            GeminiLiveProtocol.alternateModel("gemini-4-live"))
+        assertEquals("gemini-4-live",
+            GeminiLiveProtocol.alternateModel("gemini-3.8-live"))
+        assertTrue(GeminiLiveProtocol.shouldSwitchModel(3, 0, 0))
+        assertTrue(GeminiLiveProtocol.shouldSwitchModel(0, 2, 1))
+        assertFalse(GeminiLiveProtocol.shouldSwitchModel(3, 0, 2))
+        assertFalse(GeminiLiveProtocol.shouldSwitchModel(1, 0, 0))
+        // Frame AUTO default.
+        assertEquals(GeminiLiveProtocol.FrameMode.AUTO,
+            GeminiLiveProtocol.parseFrameMode(null))
+        assertEquals(GeminiLiveProtocol.FrameMode.AUTO,
+            GeminiLiveProtocol.parseFrameMode("auto"))
+        assertTrue(GeminiLiveProtocol.shouldSendFrame(
+            GeminiLiveProtocol.FrameMode.AUTO, screenChanged = true,
+            msSinceLastFrame = 300, afterTool = false,
+            explicitCheck = false, taskActive = true))
+        assertFalse(GeminiLiveProtocol.shouldSendFrame(
+            GeminiLiveProtocol.FrameMode.AUTO, screenChanged = true,
+            msSinceLastFrame = 10000, afterTool = false,
+            explicitCheck = false, taskActive = false))
+        // Done honesty: download adhoora to milestone missing.
+        assertTrue(GeminiLiveProtocol.missingDoneMilestones(
+            "ye file download karo", emptyList(), emptyList(),
+        ).isNotEmpty())
+        assertTrue(GeminiLiveProtocol.missingDoneMilestones(
+            "ye file download karo",
+            listOf("download complete ho gaya"), emptyList(),
+        ).isEmpty())
+    }
+
+    @Test
+    fun phoneticAppMatchingIconEyecon() {
+        val apps = listOf(
+            GeminiLiveProtocol.CachedApp("Eyecon", "com.eyecon"),
+            GeminiLiveProtocol.CachedApp("WhatsApp", "com.whatsapp"),
+            GeminiLiveProtocol.CachedApp("Chrome", "com.android.chrome"),
+            GeminiLiveProtocol.CachedApp("Gallery", "com.gallery"),
+            GeminiLiveProtocol.CachedApp("Camera", "com.camera"),
+            GeminiLiveProtocol.CachedApp("Telegram", "org.telegram.messenger"),
+            GeminiLiveProtocol.CachedApp("Easypaisa", "com.easypaisa"),
+            GeminiLiveProtocol.CachedApp("JazzCash", "com.jazzcash"),
+            GeminiLiveProtocol.CachedApp("CapCut", "com.capcut"),
+            GeminiLiveProtocol.CachedApp("TikTok", "com.zhiliaoapp.musically"),
+        )
+        // Icon ki awaz = Eyecon ho sakta hai.
+        assertEquals("com.eyecon",
+            GeminiLiveProtocol.resolveApp("icon", apps)?.packageName)
+        assertEquals("com.eyecon",
+            GeminiLiveProtocol.resolveApp("eyecon", apps)?.packageName)
+        assertEquals("com.whatsapp",
+            GeminiLiveProtocol.resolveApp("whats app", apps)?.packageName)
+        assertEquals("com.android.chrome",
+            GeminiLiveProtocol.resolveApp("krom", apps)?.packageName)
+        assertEquals("com.gallery",
+            GeminiLiveProtocol.resolveApp("gallary", apps)?.packageName)
+        assertEquals("com.camera",
+            GeminiLiveProtocol.resolveApp("kemra", apps)?.packageName)
+        assertEquals("org.telegram.messenger",
+            GeminiLiveProtocol.resolveApp("teligram", apps)?.packageName)
+        assertEquals("com.easypaisa",
+            GeminiLiveProtocol.resolveApp("easy paisa", apps)?.packageName)
+        assertEquals("com.jazzcash",
+            GeminiLiveProtocol.resolveApp("jaz cash", apps)?.packageName)
+        assertEquals("com.capcut",
+            GeminiLiveProtocol.resolveApp("cap cut", apps)?.packageName)
+        assertEquals("com.zhiliaoapp.musically",
+            GeminiLiveProtocol.resolveApp("tick tock", apps)?.packageName)
+        assertEquals(
+            GeminiLiveProtocol.phoneticKey("icon"),
+            GeminiLiveProtocol.phoneticKey("Eyecon"),
+        )
+        assertTrue(GeminiLiveProtocol.phoneticVariants("Eyecon")
+            .contains("icon"))
+        val hints = GeminiLiveProtocol.hearingHintsContext(
+            listOf("Eyecon", "WhatsApp"),
+        )
+        assertTrue(hints.contains("icon=Eyecon"))
+    }
+
+    @Test
+    fun cursorProcessingTextRules() {
+        assertEquals("Video downloading...",
+            GeminiLiveProtocol.processingTextFor(
+                "ye video download karo", "wait_for_download"))
+        assertEquals("Sending on WhatsApp...",
+            GeminiLiveProtocol.processingTextFor(
+                "WhatsApp par photo bhej do", "tap_send"))
+        assertEquals("Song searching...",
+            GeminiLiveProtocol.processingTextFor(
+                "song search karke chalao"))
+        assertEquals("Video downloading...",
+            GeminiLiveProtocol.sanitizeProcessingText(
+                "Video downloading"))
+        // Aage/peeche/tap wali baat kabhi nahi.
+        assertEquals(null, GeminiLiveProtocol.sanitizeProcessingText(
+            "Aage ja raha hun..."))
+        assertEquals(null, GeminiLiveProtocol.sanitizeProcessingText(
+            "Peeche ja raha hun"))
+        assertEquals(null, GeminiLiveProtocol.sanitizeProcessingText(
+            "Tap kar raha hun..."))
+        // Repetition: foran wala repeat bhi duplicate.
+        assertTrue(GeminiLiveProtocol.isDuplicateSpeech(
+            "music chala diya hai", "music chala diya hai",
+            800, userSpokeSince = false))
+        assertTrue(GeminiLiveProtocol.isDuplicateSpeech(
+            "Ji bilkul aapki awaaz saaf aa rahi hai",
+            "Ji bilkul awaaz saaf aa rahi hai",
+            3000, userSpokeSince = false))
+        assertFalse(GeminiLiveProtocol.isDuplicateSpeech(
+            "music chala diya hai", "music chala diya hai",
+            800, userSpokeSince = true))
+        // Speed fastest cuts.
+        assertTrue(GeminiLiveProtocol.FRAME_POLL_MS <= 15)
+        assertTrue(GeminiLiveProtocol.TOOL_SETTLE_MS <= 10)
+        assertTrue(GeminiLiveProtocol.WATCHDOG_POLL_MS <= 80)
+        assertTrue(GeminiLiveProtocol.SCREEN_PUSH_DEBOUNCE_MS <= 40)
+        // Kam bolna training mein hai.
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
+            .contains("KAM BOLO"))
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
+            .contains("Video downloading..."))
+    }
+
+    @Test
+    fun audioCleanerBackgroundDabataAwazNormalize() {
+        fun pcm(amplitude: Int, samples: Int = 800): ByteArray {
+            val b = ByteArray(samples * 2)
+            for (i in 0 until samples) {
+                val v = if (i % 2 == 0) amplitude else -amplitude
+                b[i * 2] = (v and 0xFF).toByte()
+                b[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
+            }
+            return b
+        }
+        val cleaner = GeminiLiveProtocol.AudioCleaner()
+        // Background shor (halka) dab jaye.
+        val bg = pcm(200)
+        val bgOut = cleaner.process(bg, bg.size)
+        assertTrue(GeminiLiveProtocol.pcm16Rms(bgOut, bgOut.size) <
+            GeminiLiveProtocol.pcm16Rms(bg, bg.size) * 0.5)
+        // User ki halki awaz normalize ho kar tez ho.
+        var speechOut = ByteArray(0)
+        repeat(5) {
+            val sp = pcm(2000)
+            speechOut = cleaner.process(sp, sp.size)
+        }
+        assertTrue(GeminiLiveProtocol.pcm16Rms(speechOut, speechOut.size) > 3000)
+        // Bohat tez awaz soft clip, phatay nahi (32767 se neechay).
+        val loud = pcm(30000)
+        val loudOut = cleaner.process(loud, loud.size)
+        assertTrue(GeminiLiveProtocol.pcm16Rms(loudOut, loudOut.size) <= 32767)
+    }
+
+    @Test
+    fun micGateSpeakerReferenceBargeIn() {
+        val gate = GeminiLiveProtocol.MicGate()
+        // Model tez bol raha hai: speaker echo (halki) barge-in nahi.
+        gate.onPlaybackChunk(48000, 1000, playbackRms = 8000.0)
+        assertTrue(gate.bargeInThreshold() > 6000)
+        assertFalse(gate.onMicEnergyWhileGated(4000.0, 1100))
+        assertFalse(gate.onMicEnergyWhileGated(4000.0, 1150))
+        // User tez bolay to gate khul jaye.
+        assertFalse(gate.onMicEnergyWhileGated(9000.0, 1200))
+        assertTrue(gate.onMicEnergyWhileGated(9000.0, 1250))
+        // Playback na ho to purana threshold.
+        val gate2 = GeminiLiveProtocol.MicGate()
+        gate2.onPlaybackChunk(48000, 1000)
+        assertEquals(2500.0, gate2.bargeInThreshold(), 0.1)
+    }
+
+    @Test
+    fun autoFrameQualityDetailSaafActionHalki() {
+        val auto = GeminiLiveProtocol.FrameMode.AUTO
+        // Detail task / explicit / chhotay elements: bari saaf frame.
+        assertEquals(768 to 72, GeminiLiveProtocol.frameQuality(
+            auto, explicitCheck = true, afterTool = false,
+            screenChanged = false, smallElementRatio = 0.0,
+            detailTask = false))
+        assertEquals(768 to 72, GeminiLiveProtocol.frameQuality(
+            auto, false, false, true, 0.6, false))
+        assertTrue(GeminiLiveProtocol.isDetailTask(
+            "screen par likha text parho"))
+        assertTrue(GeminiLiveProtocol.isDetailTask(
+            "download button dhundo"))
+        assertFalse(GeminiLiveProtocol.isDetailTask("WhatsApp kholo"))
+        // Aam action darmiyani, heartbeat halki.
+        assertEquals(640 to 55, GeminiLiveProtocol.frameQuality(
+            auto, false, true, false, 0.1, false))
+        assertEquals(512 to 40, GeminiLiveProtocol.frameQuality(
+            auto, false, false, false, 0.1, false))
+        // AUTO ke ilawa mode fixed.
+        assertEquals(512 to 40, GeminiLiveProtocol.frameQuality(
+            GeminiLiveProtocol.FrameMode.SMART, true, true, true, 0.9, true))
+    }
+
+    @Test
+    fun unityToolUniToolHearingAurDuplicateFragment() {
+        val apps = listOf(
+            GeminiLiveProtocol.CachedApp("UniTool", "com.unitool"),
+            GeminiLiveProtocol.CachedApp("Eyecon", "com.eyecon"),
+        )
+        assertEquals("UniTool",
+            GeminiLiveProtocol.resolveApp("Unity Tool", apps)?.label)
+        assertEquals("UniTool",
+            GeminiLiveProtocol.resolveApp("unity", apps)?.label)
+        assertTrue(GeminiLiveProtocol.hearingHintsContext(
+            listOf("UniTool")).contains("unity"))
+        // Eyecon barkarar.
+        assertEquals("Eyecon",
+            GeminiLiveProtocol.resolveApp("icon", apps)?.label)
+        // Duplicate fragment false positive nahi.
+        assertFalse(GeminiLiveProtocol.isDuplicateSpeech(
+            "I am just a phone agent and I can help you with tasks",
+            "I'm just a", 1000, userSpokeSince = false))
+        // Asal repeat ab bhi duplicate.
+        assertTrue(GeminiLiveProtocol.isDuplicateSpeech(
+            "music chala diya hai", "music chala diya hai",
+            5000, userSpokeSince = false))
+        // Aloha browser pehchana jata hai, Chrome ki jagah adopt nahi.
+        assertTrue("com.aloha.browser" in
+            GeminiLiveProtocol.BROWSER_PACKAGES)
+        assertFalse(GeminiLiveProtocol.adCutDecision(
+            "com.android.chrome", "com.aloha.browser",
+            "chrome mein website kholo").cut)
+        // Setup trim: pehle 64KB tha, ab kam.
+        val setup = GeminiLiveProtocol.setupMessage("gemini-4-live", true)
+        assertTrue("setup size ${setup.length}",
+            setup.length < 60000)
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
+            .contains("POORI SCREEN + SAHI APP VERIFY"))
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
+            .contains("random search bar"))
+    }
+
+    @org.junit.Test
+    fun buttonStrategyMarksDedupeIconVerify() {
+        fun el(i: Int, label: String, l: Int, t: Int, r: Int, b: Int,
+               viewId: String? = null, clickable: Boolean = true) =
+            GeminiLiveProtocol.ElementSummary(
+                i, label, "android.widget.ImageButton", false, false,
+                viewId, GeminiLiveProtocol.IntRect(l, t, r, b), clickable)
+        // Duplicate parent/child ek hi jagah ek hi label: ek bache.
+        val dup = GeminiLiveProtocol.dedupeElements(listOf(
+            el(1, "Search", 900, 100, 1080, 280),
+            el(2, "Search", 910, 110, 1070, 270),
+            el(3, "Send", 900, 2000, 1080, 2180),
+        ))
+        assertEquals(2, dup.size)
+        // Icon matlab tag.
+        assertEquals("search", GeminiLiveProtocol.iconMeaning("", "id/search_button"))
+        assertEquals("send", GeminiLiveProtocol.iconMeaning("Send message", null))
+        assertEquals("menu", GeminiLiveProtocol.iconMeaning("More options", null))
+        assertTrue(GeminiLiveProtocol.formatElements(dup, screenW = 1080, screenH = 2340)
+            .contains("[icon:search]"))
+        // Marks = list top, number match.
+        val many = (1..60).map { el(it, "Button $it", 0, it * 30, 200, it * 30 + 25) }
+        val marks = GeminiLiveProtocol.marksIndices(many)
+        assertEquals(40, marks.size)
+        val listed = GeminiLiveProtocol.formatElements(many, screenW = 1080, screenH = 2340)
+        marks.forEach { assertTrue(listed.contains("\n$it:")) }
+        // Expect verify: galat button match nahi, sahi candidate milta hai.
+        val search = el(5, "", 900, 100, 1080, 280, "id/search_icon")
+        val send = el(6, "Send", 900, 2000, 1080, 2180)
+        assertTrue(GeminiLiveProtocol.candidateMatches("search", search))
+        assertFalse(GeminiLiveProtocol.candidateMatches("search", send))
+        assertEquals(listOf(5), GeminiLiveProtocol
+            .candidateSuggestions("search", listOf(search, send)).map { it.index })
+        // Training core tareeqa + zoom tool maujood.
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION.contains("BUTTON CHUNNA"))
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION.contains("zoom_crop"))
+        assertTrue(GeminiLiveProtocol.functionDeclarations().toString()
+            .contains("zoom_crop"))
+        assertTrue(GeminiLiveProtocol.functionDeclarations().toString()
+            .contains("expect"))
+    }
+
+    @Test
+    fun drawIntentRouting() {
+        // Screen par likhna draw hai, calculator kabhi nahi.
+        val a = GeminiLiveProtocol.detectDrawIntent("screen par 6 likho")
+        assertEquals("6", a?.text)
+        assertEquals("plain", a?.style)
+        val b = GeminiLiveProtocol.detectDrawIntent("write hello on screen")
+        assertEquals("hello", b?.text)
+        val c = GeminiLiveProtocol.detectDrawIntent("3D mein Zohaib likho")
+        assertEquals("zohaib", c?.text)
+        assertEquals("3d", c?.style)
+        val d = GeminiLiveProtocol.detectDrawIntent("box mein likho kaam ho gaya")
+        assertEquals("box", d?.style)
+        assertTrue(d!!.text.contains("kaam"))
+        val e = GeminiLiveProtocol.detectDrawIntent(
+            "mere sir ke upar 6 likho screen par")
+        assertEquals("6", e?.text)
+        assertEquals(200, e?.y)
+        // Aam likhna draw nahi (WhatsApp message).
+        assertEquals(null, GeminiLiveProtocol.detectDrawIntent(
+            "WhatsApp par hello likho"))
+        // Hisaab alag hai.
+        assertTrue(GeminiLiveProtocol.isCalcIntent("25 plus 30 hisaab karo"))
+        assertFalse(GeminiLiveProtocol.isCalcIntent("screen par 6 likho"))
+        // Draw intent par calculator/type/app roke, camera jaiz.
+        val speech = "screen par 6 likho"
+        assertTrue(GeminiLiveProtocol.drawIntentBlocksTool(speech, "calculate"))
+        assertTrue(GeminiLiveProtocol.drawIntentBlocksTool(speech, "type_text"))
+        assertTrue(GeminiLiveProtocol.drawIntentBlocksTool(
+            speech, "open_app", "Calculator"))
+        assertFalse(GeminiLiveProtocol.drawIntentBlocksTool(
+            speech, "open_app", "Camera"))
+        assertFalse(GeminiLiveProtocol.drawIntentBlocksTool(speech, "draw_text"))
+        // Training + tool mein box style maujood.
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION.contains("style=box"))
+        assertTrue(GeminiLiveProtocol.functionDeclarations().toString()
+            .contains("plain/3d/box"))
+    }
+
+    @Test
+    fun candidateScoringAndExpect() {
+        fun el(i: Int, label: String, viewId: String? = null) =
+            GeminiLiveProtocol.ElementSummary(
+                i, label, "android.widget.ImageButton", false, false,
+                viewId, GeminiLiveProtocol.IntRect(0, i * 100, 180, i * 100 + 90),
+                true)
+        val els = listOf(
+            el(1, "Gallery thumbnail"),
+            el(2, "", "id/download_button"),
+            el(3, "Share"),
+        )
+        val best = GeminiLiveProtocol.bestCandidates("download", els)
+        assertEquals(2, best.first().first.index)
+        assertTrue(best.first().second > 0)
+        assertEquals(0, GeminiLiveProtocol.candidateScore("download", els[0]))
+        // expect tap_element mein lazmi required hai.
+        val decl = GeminiLiveProtocol.functionDeclarations().toString()
+        assertTrue(decl.contains("expect LAZMI") || decl.contains("LAZMI"))
+    }
+
+    @Test
+    fun silentModeDefaultAndVoiceSwitch() {
+        // Default silent: TEXT modality, output transcription nahi.
+        val silent = GeminiLiveProtocol.setupMessage(
+            GeminiLiveProtocol.DEFAULT_MODEL, true)
+        assertTrue(silent.contains("\"TEXT\""))
+        assertFalse(silent.contains("outputAudioTranscription"))
+        val audio = GeminiLiveProtocol.setupMessage(
+            GeminiLiveProtocol.DEFAULT_MODEL, true, silentMode = false)
+        assertTrue(audio.contains("\"AUDIO\""))
+        assertTrue(audio.contains("outputAudioTranscription"))
+        // Voice commands.
+        assertEquals(true, GeminiLiveProtocol.silentModeCommand(
+            "bolna band kar do"))
+        assertEquals(true, GeminiLiveProtocol.silentModeCommand(
+            "silent mode on karo"))
+        assertEquals(false, GeminiLiveProtocol.silentModeCommand(
+            "awaz on karo"))
+        assertEquals(false, GeminiLiveProtocol.silentModeCommand(
+            "ab bolo"))
+        assertEquals(null, GeminiLiveProtocol.silentModeCommand(
+            "YouTube kholo"))
+    }
+
+    @Test
+    fun compoundStreamingFirstClause() {
+        assertEquals("YouTube kholo",
+            GeminiLiveProtocol.firstTaskClause(
+                "YouTube kholo phir song search karo"))
+        assertEquals("WhatsApp kholo",
+            GeminiLiveProtocol.firstTaskClause(
+                "WhatsApp kholo. Student group mein message bhejo"))
+        assertEquals(null, GeminiLiveProtocol.firstTaskClause(
+            "YouTube kholo"))
+    }
+
+    @Test
+    fun knowledgeChunksRelevant() {
+        assertTrue(GeminiLiveProtocol.selectKnowledge(
+            "WhatsApp par photo bhejo").contains("KB WHATSAPP"))
+        assertTrue(GeminiLiveProtocol.selectKnowledge(
+            "painting app mein drawing banao").contains("KB PAINTING"))
+        assertTrue(GeminiLiveProtocol.selectKnowledge(
+            "website par OTP aya hai").contains("KB OTP"))
+        assertEquals("", GeminiLiveProtocol.selectKnowledge("hello"))
+        // Training sections painting/keyboard/OTP maujood.
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION.contains("PAINTING"))
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION.contains("OTP GMAIL"))
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION.contains(
+            "HAR KEYBOARD"))
+    }
+
+    @Test
+    fun songKeDoranCleanerAwazNahiDabata() {
+        fun pcm(amplitude: Int): ByteArray {
+            val b = ByteArray(1600)
+            for (i in b.indices step 2) {
+                val v = if ((i / 2) % 2 == 0) amplitude else -amplitude
+                b[i] = (v and 0xFF).toByte()
+                b[i + 1] = ((v shr 8) and 0xFF).toByte()
+            }
+            return b
+        }
+        val cleaner = GeminiLiveProtocol.AudioCleaner()
+        // Song jaisi lagataar awaz floor ko upar le jati thi.
+        repeat(60) { cleaner.process(pcm(3000), 1600) }
+        val floorBefore = cleaner.noiseFloor
+        val outMusic = cleaner.process(pcm(3500), 1600, musicActive = true)
+        // Music par floor nahi seekhta, awaz dabti nahi (boost hoti hai).
+        assertEquals(floorBefore, cleaner.noiseFloor, 0.001)
+        assertTrue(GeminiLiveProtocol.pcm16Rms(outMusic, outMusic.size) >= 3500.0)
+    }
+
+    @Test
+    fun silentAudioMuteSetupAurInkaarGuard() {
+        val setup = JSONObject(
+            GeminiLiveProtocol.setupMessage("gemini-live-1", true),
+        ).getJSONObject("setup")
+        assertEquals(
+            "AUDIO",
+            setup.getJSONObject("generationConfig")
+                .getJSONArray("responseModalities").getString(0),
+        )
+        assertTrue(setup.has("outputAudioTranscription"))
+        val ins = setup.getJSONObject("systemInstruction")
+            .getJSONArray("parts").getJSONObject(0).getString("text")
+        assertTrue(ins.contains("SILENT MODE ON"))
+        assertTrue(ins.contains("INKAAR KABHI NAHI"))
+        // Awaz on mode mein silent instruction nahi.
+        val loud = JSONObject(
+            GeminiLiveProtocol.setupMessage(
+                "gemini-live-1", true, silentMode = false,
+            ),
+        ).getJSONObject("setup").getJSONObject("systemInstruction")
+            .getJSONArray("parts").getJSONObject(0).getString("text")
+        assertFalse(loud.contains("SILENT MODE ON"))
+        // Setup size 60KB se kam.
+        assertTrue(
+            GeminiLiveProtocol.setupMessage("gemini-live-1", true)
+                .toByteArray().size < 60000,
+        )
+    }
+
+    @Test
+    fun packageCaseInsensitiveAurRefusal() {
+        assertTrue(GeminiLiveProtocol.samePackage(
+            "com.Android.Chrome", "com.android.chrome"))
+        assertTrue(GeminiLiveProtocol.samePackage(
+            "com.Gold.Android.Youtube", "com.gold.android.youtube"))
+        assertTrue(GeminiLiveProtocol.isBrowserPackage("com.Android.Chrome"))
+        assertFalse(GeminiLiveProtocol.adCutDecision(
+            "com.gold.android.youtube", "com.Gold.Android.Youtube",
+            "youtube par gana chalao",
+        ).cut)
+        assertTrue(GeminiLiveProtocol.refusalDetected(
+            "I have copied the link but I cannot download it directly. " +
+                "You can paste the link into an online video downloader"))
+        assertFalse(GeminiLiveProtocol.refusalDetected(
+            "Video downloading hai, wait karo"))
+        assertTrue(GeminiLiveProtocol.selectKnowledge(
+            "youtube video download karo").contains("DOWNLOAD PLAYBOOK"))
+    }
+}

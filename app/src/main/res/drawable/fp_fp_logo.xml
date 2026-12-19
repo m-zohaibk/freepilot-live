@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FP gradient logo mark (header), same teal->blue language as icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp" android:height="64dp"
+    android:viewportWidth="64" android:viewportHeight="64">
+    <path android:fillColor="#00BFA6"
+        android:pathData="M8,54 L8,10 L34,10 L34,18 L17,18 L17,27 L30,27 L30,35 L17,35 L17,54 Z" />
+    <path android:fillColor="#00C2FF" android:fillType="evenOdd"
+        android:pathData="M30,54 L30,14 L44,14 C52,14 57,19 57,26 C57,33 52,38 44,38 L38,38 L38,54 Z
+            M38,21 L38,31 L44,31 C47.5,31 49.5,29 49.5,26 C49.5,23 47.5,21 44,21 Z" />
+    <path android:fillColor="#00E5FF"
+        android:pathData="M54,40 L55.4,45.6 L61,47 L55.4,48.4 L54,54 L52.6,48.4 L47,47 L52.6,45.6 Z" />
+</vector>

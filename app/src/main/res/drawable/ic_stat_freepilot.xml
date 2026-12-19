@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Notification small icon: white arrow + spark silhouette on transparent. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M30,18 L30,78 L46,64 L56,90 L68,84 L58,60 L84,60 Z
+            M45,42 m-5,0 a5,6.2 0 1,0 10,0 a5,6.2 0 1,0 -10,0
+            M61,42 m-5,0 a5,6.2 0 1,0 10,0 a5,6.2 0 1,0 -10,0
+            M84,12 L86.8,21.2 L96,24 L86.8,26.8 L84,36 L81.2,26.8 L72,24 L81.2,21.2 Z" />
+</vector>

@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Stylized robot mascot (vector): headset, glowing arc eyes, raised hand
+  holding a mic orb. Simplified from the design reference; no raster.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="180dp" android:height="180dp"
+    android:viewportWidth="200" android:viewportHeight="200">
+    <!-- glow halo -->
+    <path android:fillColor="#332A1B8F"
+        android:pathData="M100,8 m-78,0 a78,78 0 1,0 156,0 a78,78 0 1,0 -156,0" />
+    <!-- body -->
+    <path android:fillColor="#E6F4F1"
+        android:pathData="M62,196 L68,142 C70,128 82,120 100,120 C118,120 130,128 132,142 L138,196 Z" />
+    <path android:fillColor="#BFEFFF"
+        android:pathData="M62,196 L68,142 C70,128 82,120 100,120 L100,196 Z" />
+    <!-- FP on chest -->
+    <path android:fillColor="#00BFA6"
+        android:pathData="M86,168 L86,140 L104,140 L104,146 L92,146 L92,152 L101,152 L101,158 L92,158 L92,168 Z" />
+    <path android:fillColor="#00C2FF" android:fillType="evenOdd"
+        android:pathData="M102,168 L102,143 L112,143 C118,143 121,146.5 121,151 C121,155.5 118,159 112,159 L107,159 L107,168 Z
+            M107,148 L107,154 L112,154 C114.5,154 115.8,152.8 115.8,151 C115.8,149.2 114.5,148 112,148 Z" />
+    <!-- left arm down -->
+    <path android:fillColor="#E6F4F1"
+        android:pathData="M68,140 C52,148 44,164 46,182 L60,186 C60,172 64,160 72,152 Z" />
+    <!-- right arm raised to mic orb -->
+    <path android:fillColor="#E6F4F1"
+        android:pathData="M130,138 C146,128 156,116 160,100 L172,106 C166,126 152,142 136,152 Z" />
+    <path android:fillColor="#E6F4F1"
+        android:pathData="M166,92 m-9,0 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0" />
+    <!-- headset band -->
+    <path android:fillColor="#00000000" android:strokeWidth="9"
+        android:strokeColor="#0E4D5C" android:strokeLineCap="round"
+        android:pathData="M48,78 C48,34 72,16 100,16 C128,16 152,34 152,78" />
+    <!-- head shell -->
+    <path android:fillColor="#EFFAF7"
+        android:pathData="M100,22 C134,22 154,44 154,76 C154,108 132,126 100,126 C68,126 46,108 46,76 C46,44 66,22 100,22 Z" />
+    <!-- face screen -->
+    <path android:fillColor="#05141A"
+        android:pathData="M100,36 C126,36 142,52 142,76 C142,100 124,114 100,114 C76,114 58,100 58,76 C58,52 74,36 100,36 Z" />
+    <!-- glowing arc eyes + smile -->
+    <path android:fillColor="#00000000" android:strokeWidth="6"
+        android:strokeColor="#00E5FF" android:strokeLineCap="round"
+        android:pathData="M70,78 C74,68 86,68 90,78" />
+    <path android:fillColor="#00000000" android:strokeWidth="6"
+        android:strokeColor="#00E5FF" android:strokeLineCap="round"
+        android:pathData="M110,78 C114,68 126,68 130,78" />
+    <path android:fillColor="#00000000" android:strokeWidth="5"
+        android:strokeColor="#00E5FF" android:strokeLineCap="round"
+        android:pathData="M90,94 C95,100 105,100 110,94" />
+    <!-- ear cups -->
+    <path android:fillColor="#0B2E35"
+        android:pathData="M44,62 m-13,0 a13,20 0 1,0 26,0 a13,20 0 1,0 -26,0" />
+    <path android:fillColor="#00C2FF"
+        android:pathData="M44,62 m-6,0 a6,12 0 1,0 12,0 a6,12 0 1,0 -12,0" />
+    <path android:fillColor="#0B2E35"
+        android:pathData="M156,62 m-13,0 a13,20 0 1,0 26,0 a13,20 0 1,0 -26,0" />
+    <path android:fillColor="#00C2FF"
+        android:pathData="M156,62 m-6,0 a6,12 0 1,0 12,0 a6,12 0 1,0 -12,0" />
+    <!-- mic orb in raised hand -->
+    <path android:fillColor="#1B2A6B" android:strokeWidth="3"
+        android:strokeColor="#00E5FF"
+        android:pathData="M166,66 m-24,0 a24,24 0 1,0 48,0 a24,24 0 1,0 -48,0" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M166,50 m-6,0 a6,6 0 1,1 12,0 l0,12 a6,6 0 1,1 -12,0 Z" />
+    <path android:fillColor="#00000000" android:strokeWidth="3.5"
+        android:strokeColor="#FFFFFF" android:strokeLineCap="round"
+        android:pathData="M154,64 C154,74 160,79 166,79 C172,79 178,74 178,64 M166,79 L166,86 M158,86 L174,86" />
+</vector>
