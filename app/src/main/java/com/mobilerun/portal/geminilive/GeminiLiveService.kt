@@ -256,11 +256,19 @@ class GeminiLiveService : Service() {
     @Volatile private var capturedImage:
         GeminiLiveProtocol.ImageRecord? = null
     @Volatile private var capturedImageAtMs = 0L
+    // Chrome/browser se download hui exact file (share aage wahi jaye).
+    @Volatile private var downloadedFileUri: Uri? = null
+    @Volatile private var downloadedFileName: String = ""
+    @Volatile private var downloadedFileMime: String = "*/*"
+    @Volatile private var downloadedFileAtMs = 0L
     @Volatile private var correctionInterruptUntilMs = 0L
     @Volatile private var pendingCorrection: String = ""
     // Installed launchable apps cache (UI mein show nahi, sirf fast open).
     @Volatile private var appCache: List<GeminiLiveProtocol.CachedApp> =
         emptyList()
+    // Pehli load par phonetic index tayyar, UI mein list nahi dikhti.
+    @Volatile private var appIndex:
+        Map<String, GeminiLiveProtocol.CachedApp> = emptyMap()
     private var packageReceiver: BroadcastReceiver? = null
     @Volatile private var userTouchPauseUntilMs = 0L
     @Volatile private var lastAgentGestureMs = 0L
@@ -2527,6 +2535,18 @@ class GeminiLiveService : Service() {
                 "x=${intent?.x} y=${intent?.y} size=${intent?.size}. " +
                 "Calculator/type/app kabhi nahi is kaam mein."
         }
+        // Media chal raha ho to type/tap repeat roko (MX/any player).
+        run {
+            val am = getSystemService(Context.AUDIO_SERVICE)
+                as? AudioManager
+            GeminiLiveProtocol.mediaRepeatBlock(
+                taskInstruction, name, am?.isMusicActive == true,
+                successfulActionsThisTask,
+            )?.let { block ->
+                GeminiLiveLog.log("Media repeat guard: $name roka")
+                return block
+            }
+        }
         foregroundGuard(name)?.let { return it }
         val service = MobilerunAccessibilityService.getInstance()
         return try {
@@ -2690,7 +2710,14 @@ class GeminiLiveService : Service() {
                     args.optString("name_hint"),
                 )
                 "download_current_image" -> downloadCurrentImage()
-                "share_latest_image" -> shareLatestImage()
+                "share_latest_image" -> shareLatestImage(
+                    args.optString("app"), args.optString("to"),
+                    args.optString("text"),
+                )
+                "attach_exact_image" -> shareLatestImage(
+                    args.optString("app"), args.optString("to"),
+                    args.optString("prompt"),
+                )
                 "take_photo" -> takePhoto()
                 "flip_camera" -> flipCamera()
                 "split_screen" -> splitScreen()
@@ -2708,6 +2735,7 @@ class GeminiLiveService : Service() {
                 "forget_memory" -> forgetMemoryTool(args.optString("key"))
                 "adjust_cursor_size" -> adjustCursorSize(args.optString("direction"))
                 "draw_text" -> drawText(args)
+                "player_speed" -> playerSpeed(args.optString("value", "2"))
                 "draw_circle" -> drawCircle(args)
                 "draw_arrow" -> drawArrowLine(args, arrow = true)
                 "draw_line" -> drawArrowLine(args, arrow = false)
@@ -3994,6 +4022,15 @@ class GeminiLiveService : Service() {
      * cursor + verified-tap logic. No confirmation: Zohaib ordered direct send.
      */
     private fun tapSend(): String {
+        // Galat chat par send roko: user ka bola number screen par
+        // dikhna lazmi, warna random kisi aur ko chala jayega.
+        GeminiLiveProtocol.recipientBlockReason(
+            taskInstruction.ifBlank { lastUserInstruction },
+            allElementTexts(),
+        )?.let { reason ->
+            GeminiLiveLog.log("Tap send ROKA recipient guard: $reason")
+            return "SEND ROK DIYA: $reason"
+        }
         // Email compose ho to send se pehle fields verify + auto-fix;
         // galat fields par send bilkul nahi.
         val fieldPairs = runCatching { emailFieldNodes() }
@@ -4573,6 +4610,16 @@ class GeminiLiveService : Service() {
     }
 
     private fun openUrl(raw: String): String {
+        // 'open this' app hai, website nahi: domain na ho aur app
+        // list mein naam ho to app hi kholo, browser nahi.
+        if (GeminiLiveProtocol.openRouteFor(
+                raw, taskInstruction,
+            ) == GeminiLiveProtocol.OpenRoute.APP &&
+            GeminiLiveProtocol.resolveApp(raw, appCache) != null
+        ) {
+            GeminiLiveLog.log("Open route: '$raw' app list se khol raha hun")
+            return openApp(raw)
+        }
         val url = GeminiLiveProtocol.normalizeUrl(raw)
             ?: return "url samajh nahi aya: '$raw'"
         return try {
@@ -4581,12 +4628,19 @@ class GeminiLiveService : Service() {
             // Chrome installed ho to site Chrome mein hi kholo:
             // default browser (Aloha waghera) khulne se task app
             // confusion hota tha.
-            if (packageManager.getLaunchIntentForPackage(
-                    "com.android.chrome",
-                ) != null
-            ) {
-                viewIntent.setPackage("com.android.chrome")
-                expectedPackage = "com.android.chrome"
+            // Ad-block browser pehle (Brave waghera), user Chrome
+            // bole to Chrome hi exact command jeetegi.
+            val browsers = GeminiLiveProtocol.ADBLOCK_BROWSERS +
+                "com.android.chrome"
+            val installedBrowsers = browsers.filter {
+                packageManager.getLaunchIntentForPackage(it) != null
+            }
+            GeminiLiveProtocol.preferredBrowserPackage(
+                installedBrowsers, taskInstruction,
+            )?.let { browserPkg ->
+                viewIntent.setPackage(browserPkg)
+                expectedPackage = browserPkg
+                GeminiLiveLog.log("Browser priority: $browserPkg")
             }
             startActivity(viewIntent)
             // Khud kholi hui site hai, ad redirect samajh kar mat kaato.
@@ -4594,7 +4648,9 @@ class GeminiLiveService : Service() {
             // ad samajh kar kaat deta tha; ab deliberate flag + adopt.
             deliberateBrowserUntilMs =
                 System.currentTimeMillis() + 20_000
-            if (expectedPackage != "com.android.chrome") {
+            if (expectedPackage == null ||
+                !GeminiLiveProtocol.isBrowserPackage(expectedPackage)
+            ) {
                 expectedPackage = null
             }
             adState = adState.copy(
@@ -4629,6 +4685,12 @@ class GeminiLiveService : Service() {
 
     private fun shareText(text: String): String {
         if (text.isEmpty()) return "empty text"
+        GeminiLiveProtocol.linkShareBlockReason(
+            taskInstruction.ifBlank { lastUserInstruction }, text,
+        )?.let { reason ->
+            GeminiLiveLog.log("Share text ROKA link guard")
+            return reason
+        }
         return try {
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
@@ -5212,7 +5274,19 @@ class GeminiLiveService : Service() {
 
     /** File picker mein exact file chuno, galat file kabhi nahi. */
     private fun uploadFile(name: String): String {
-        val wanted = name.trim()
+        var wanted = name.trim()
+        // Exact wahi file jo capture/download ki: naam na diya ho ya
+        // 'latest/exact' bola ho to yaad wali file ka naam lazmi.
+        if (wanted.isEmpty() || wanted.lowercase() in
+            setOf("latest", "exact", "photo", "image", "file")
+        ) {
+            wanted = downloadedFileName.ifBlank {
+                capturedImage?.name ?: ""
+            }
+            if (wanted.isNotBlank()) {
+                GeminiLiveLog.log("Upload exact file naam: $wanted")
+            }
+        }
         if (wanted.isEmpty()) return "file naam khali hai"
         // Exact naam lazmi: partial match par galat file uth sakti hai.
         var target = findByLabel(wanted, minScore = 80)
@@ -5709,6 +5783,8 @@ class GeminiLiveService : Service() {
         val addedSec: Long,
         val size: Long,
         val pending: Boolean,
+        val uri: Uri? = null,
+        val mime: String = "*/*",
     )
 
     /** Newest files across Downloads/Images/Video/Audio (best effort). */
@@ -5730,12 +5806,16 @@ class GeminiLiveService : Service() {
                         MediaStore.MediaColumns.DATE_ADDED,
                         MediaStore.MediaColumns.SIZE,
                         MediaStore.MediaColumns.IS_PENDING,
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.MIME_TYPE,
                     )
                 } else {
                     arrayOf(
                         MediaStore.MediaColumns.DISPLAY_NAME,
                         MediaStore.MediaColumns.DATE_ADDED,
                         MediaStore.MediaColumns.SIZE,
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.MIME_TYPE,
                     )
                 }
                 contentResolver.query(
@@ -5752,6 +5832,20 @@ class GeminiLiveService : Service() {
                                 size = cursor.getLong(2),
                                 pending = Build.VERSION.SDK_INT >= 29 &&
                                     cursor.getInt(3) != 0,
+                                uri = android.content.ContentUris
+                                    .withAppendedId(
+                                        uri,
+                                        cursor.getLong(
+                                            if (Build.VERSION.SDK_INT >= 29) {
+                                                4
+                                            } else {
+                                                3
+                                            },
+                                        ),
+                                    ),
+                                mime = cursor.getString(
+                                    if (Build.VERSION.SDK_INT >= 29) 5 else 4,
+                                ) ?: "*/*",
                             ),
                         )
                     }
@@ -5918,6 +6012,16 @@ class GeminiLiveService : Service() {
             when (decision) {
                 GeminiLiveProtocol.DownloadDecision.COMPLETE -> {
                     val f = verified
+                    if (f?.uri != null) {
+                        downloadedFileUri = f.uri
+                        downloadedFileName = f.name
+                        downloadedFileMime = f.mime
+                        downloadedFileAtMs = System.currentTimeMillis()
+                        GeminiLiveLog.log(
+                            "Exact downloaded file yaad: ${f.name} " +
+                                "mime=${f.mime}",
+                        )
+                    }
                     GeminiLiveLog.log(
                         "Tool wait_for_download: COMPLETE file=${f?.name} " +
                             "size=${f?.size} elapsed=${elapsed / 1000}s",
@@ -6095,25 +6199,103 @@ class GeminiLiveService : Service() {
      * Share the exact captured/downloaded image FILE via ACTION_SEND
      * chooser. Never a link, never a random gallery pick.
      */
-    private fun shareLatestImage(): String {
-        val (uri, name) = latestImageUri()
-            ?: return "SHARE FAIL: gallery mein koi image nahi mili. " +
-                "Pehle photo lo ya download_current_image se download karo."
+    /**
+     * Exact file share/attach: app+to diya ho to DIRECT usi app/usi
+     * banday ko (WhatsApp exact number jid, Gmail exact email, Gemini
+     * image+prompt attach), chooser se random contact kabhi nahi.
+     * File wahi jo capture/download ki (downloaded file nayi ho to
+     * wahi, warna exact photo). Link kabhi nahi.
+     */
+    private fun shareLatestImage(
+        app: String = "", to: String = "", text: String = "",
+    ): String {
+        val useDownloaded = downloadedFileUri != null &&
+            downloadedFileAtMs >= capturedImageAtMs
+        val uri: Uri
+        val name: String
+        val mime: String
+        if (useDownloaded) {
+            uri = downloadedFileUri!!
+            name = downloadedFileName
+            mime = downloadedFileMime
+        } else {
+            val pair = latestImageUri()
+                ?: return "SHARE FAIL: gallery mein koi image nahi mili. " +
+                    "Pehle photo lo ya download_current_image se " +
+                    "download karo."
+            uri = pair.first
+            name = pair.second
+            mime = "image/*"
+        }
+        val pkg = GeminiLiveProtocol.shareTargetPackage(app)
         return try {
             val send = Intent(Intent.ACTION_SEND).apply {
-                type = "image/*"
+                type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
+                if (text.isNotBlank()) putExtra(Intent.EXTRA_TEXT, text)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            startActivity(
-                Intent.createChooser(send, "Image share karo")
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-            GeminiLiveLog.log("Tool share_latest_image: sheet khuli, file=$name")
-            "IMAGE SHARE SHEET KHUL GAYI (exact file: $name, link nahi, " +
-                "koi aur photo nahi). Ab sahi app/contact chuno jo user " +
-                "ne kaha tha, phir send tap karo. Gallery se dobara " +
-                "photo select mat karo."
+            if (pkg != null &&
+                packageManager.getLaunchIntentForPackage(pkg) != null
+            ) {
+                send.setPackage(pkg)
+                expectedPackage = pkg
+                // WhatsApp exact number: jid se seedha usi chat mein,
+                // random contact select honay ka sawal hi nahi.
+                if (pkg == "com.whatsapp") {
+                    val number = to.ifBlank {
+                        GeminiLiveProtocol.extractPhoneDigits(
+                            taskInstruction,
+                        ).firstOrNull() ?: ""
+                    }
+                    GeminiLiveProtocol.whatsappJid(number)?.let { jid ->
+                        send.putExtra("jid", jid)
+                        GeminiLiveLog.log(
+                            "Share direct WhatsApp exact jid number=" +
+                                number.takeLast(4).padStart(
+                                    number.length, '*',
+                                ),
+                        )
+                    }
+                }
+                if (pkg == "com.google.android.gm" &&
+                    to.contains("@")
+                ) {
+                    send.putExtra(Intent.EXTRA_EMAIL, arrayOf(to.trim()))
+                }
+                startActivity(
+                    send.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                GeminiLiveLog.log(
+                    "Tool share/attach direct: app=$app pkg=$pkg " +
+                        "file=$name to=${to.take(24)}",
+                )
+                "EXACT FILE $app MEIN ATTACH HO GAYI (file: $name" +
+                    (if (to.isNotBlank()) ", to: $to" else "") +
+                    (if (text.isNotBlank()) {
+                        ", prompt/caption sath hai"
+                    } else {
+                        ""
+                    }) +
+                    "). Screen par file attach dikhna verify karo, " +
+                    "recipient wahi hai jo user ne bola tha, phir " +
+                    "tap_send karo. Sirf prompt paste mat karo, image " +
+                    "attach lazmi hai. Result/download aye to " +
+                    "download_current_image ya wait_for_download se " +
+                    "verify karo, link share mat karo."
+            } else {
+                startActivity(
+                    Intent.createChooser(send, "Image share karo")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                GeminiLiveLog.log(
+                    "Tool share_latest_image: sheet khuli, file=$name",
+                )
+                "IMAGE SHARE SHEET KHUL GAYI (exact file: $name, link " +
+                    "nahi, koi aur photo nahi). Ab sahi app/contact " +
+                    "chuno jo user ne kaha tha, phir send tap karo. " +
+                    "Gallery se dobara photo select mat karo."
+            }
         } catch (e: Exception) {
             "share fail: ${GeminiLiveProtocol.errorText(e)}"
         }
@@ -6171,6 +6353,7 @@ class GeminiLiveService : Service() {
                 text, x, y, size,
                 DrawingOverlay.parseColor(args.optString("color")),
                 style, font, rotation,
+                args.optString("animation", "none").lowercase(),
             ),
         )
         // Draw verify: window laga + item count, taake "likh diya"
@@ -6195,6 +6378,71 @@ class GeminiLiveService : Service() {
                 "(windowShown=$shown items=$count). Overlay permission " +
                 "check karo, dobara draw_text try karo."
         }
+    }
+
+    /**
+     * Player controls 2-3s mein gayab: reveal + gear tap ATOMIC ek
+     * batch mein, frame/model wait nahi. Gear na mile to known
+     * top-right jagah, phir Playback speed, exact value verify.
+     */
+    private fun playerSpeed(value: String): String {
+        repeat(3) { attempt ->
+            // Reveal: video center tap, foran gear dhundo/tap.
+            gestureTapAt(screenW / 2, screenH / 3, "Player reveal")
+            Thread.sleep(250)
+            val snap = captureSnapshot()
+            val gear = snap.firstOrNull {
+                val l = it.label.lowercase()
+                val v = it.node.nodeInfo.viewIdResourceName
+                    ?.lowercase() ?: ""
+                "settings" in l || "gear" in l || "more options" in l ||
+                    "settings" in v || "overflow" in v
+            }
+            if (gear != null) {
+                val r = effectiveRect(gear)
+                gestureTapAt(r.centerX(), r.centerY(), "Player gear")
+            } else {
+                // Known jagah: player top-right gear area.
+                gestureTapAt(
+                    (screenW * 0.92).toInt(), (screenH * 0.10).toInt(),
+                    "Player gear known",
+                )
+            }
+            Thread.sleep(600)
+            // Menu: Playback speed row.
+            var menu = captureSnapshot()
+            val speedRow = menu.firstOrNull {
+                "playback speed" in it.label.lowercase() ||
+                    it.label.lowercase().startsWith("speed")
+            }
+            if (speedRow != null) {
+                val r = effectiveRect(speedRow)
+                gestureTapAt(r.centerX(), r.centerY(), "Playback speed")
+                Thread.sleep(600)
+                menu = captureSnapshot()
+            }
+            val pick = menu.firstOrNull {
+                GeminiLiveProtocol.speedLabelMatches(it.label, value)
+            }
+            if (pick != null) {
+                val r = effectiveRect(pick)
+                gestureTapAt(r.centerX(), r.centerY(), "Speed $value")
+                Thread.sleep(500)
+                GeminiLiveLog.log(
+                    "Player speed: value=$value attempt=${attempt + 1} " +
+                        "label='${pick.label}'",
+                )
+                return "VIDEO SPEED $value set ho gayi (menu mein " +
+                    "'${pick.label}' exact tap, verify screen dekho). " +
+                    "Done bolo, controls ko dobara mat chhedo."
+            }
+            GeminiLiveLog.log(
+                "Player speed attempt ${attempt + 1}: menu/speed " +
+                    "nahi mila, dobara reveal+gear",
+            )
+        }
+        return "PLAYER SPEED NAHI HUI: 3 dafa reveal+gear try kiya, " +
+            "speed menu nahi khula. Screen dekh kar batao, done mat bolo."
     }
 
     private fun drawCircle(args: JSONObject): String {
@@ -6683,9 +6931,12 @@ class GeminiLiveService : Service() {
         }.getOrDefault(emptyList())
         if (apps.isNotEmpty()) {
             appCache = apps
+            appIndex = GeminiLiveProtocol.buildAppIndex(apps)
             GeminiLiveLog.log(
-                "App cache tayyar: ${apps.size} apps " +
-                    "(${System.currentTimeMillis() - started}ms, background)",
+                "App cache tayyar: ${apps.size} apps, phonetic index " +
+                    "${appIndex.size} keys " +
+                    "(${System.currentTimeMillis() - started}ms, " +
+                    "background, UI mein list nahi)",
             )
         }
         return appCache
@@ -6715,9 +6966,17 @@ class GeminiLiveService : Service() {
 
     private fun openApp(name: String): String {
         if (name.isBlank()) return "app name khali hai"
+        // 'open website'/domain bola ho to browser hi jayega.
+        if (GeminiLiveProtocol.openRouteFor(
+                name, taskInstruction,
+            ) == GeminiLiveProtocol.OpenRoute.WEBSITE
+        ) {
+            GeminiLiveLog.log("Open route: '$name' website, browser")
+            return openUrl(name)
+        }
         val started = System.currentTimeMillis()
         var cacheHit = true
-        var match = GeminiLiveProtocol.resolveApp(name, appCache)
+        var match = GeminiLiveProtocol.resolveAppFast(name, appCache, appIndex)
         if (match == null) {
             // Cache miss: ek dafa fresh scan karke cache update + resolve.
             cacheHit = false

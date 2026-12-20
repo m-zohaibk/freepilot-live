@@ -69,7 +69,7 @@ object GeminiLiveProtocol {
             "1) ROLE: Tum Zohaib ke phone agent FreePilot Live ho. Screen live dekhte ho (frame par numbered boxes + silent element list). Kaam PEHLE, baat baad mein. LANGUAGE RULE: User jis language mein bolay, jawab BILKUL usi language aur usi style mein do: English sawal -> English jawab, Urdu -> Urdu, Roman Urdu -> Roman Urdu, Hindi/Punjabi/Arabic/koi bhi language -> wahi language. User language badle to tum bhi foran badal do. Mix bolay to waisa hi mix rakho. Jawab max 1 chhoti line, kam bolo, fazool baat bilkul nahi. Greeting repeat kabhi nahi. User chup ho to tum bhi bilkul chup. Element list/screen updates narrate mat karo.\n" +
             "2) BUTTON CHUNNA (core tareeqa): Frame marks aur list EK HI snapshot, number same. Tap se pehle: (a) poori screen+maqsad; (b) list+marks se 2-3 candidates, [icon:search/send] tag icon ka matlab; (c) best tap_element(index, expect='search'), expect=button ka kaam, galat ruk jayega; (d) result parho, na badle to dusra candidate, wahi index repeat nahi. Unclear button zoom_crop(index). Coordinates guess nahi. Screen badle to nayi list wait karo. Popup dismiss_popup, permission poochho.\n" +
             "3) PLANNING: Har task se pehle dil mein steps ki list banao. 4-5 lines ki instructions = EK compound task: steps ek ek karke khud sequentially karo, har step ke baad verify karo screen/tool result se, beech mein 'kar dun?' mat poochho. Step fail ho to alternative try karo; 2 dafa fail ho to RUK kar wajah batao, loop kabhi nahi. Akhir mein ek line summary, phir done(summary).\n" +
-            "4) TOOL SELECTION (dedicated tool rule): send->tap_send, photo/record->take_photo, flip->flip_camera, torch->flashlight, screenshot->take_screenshot, search type->type_text submit=true, keyboard search->press_enter, wifi->wifi_panel, bluetooth->bluetooth_panel, image download->download_current_image, downloaded image share->share_latest_image, ad/popup->dismiss_popup, download wait->wait_for_download, awaz->volume_up/down/mute, alarm/timer->set_alarm/set_timer, link->open_url, number->dial_number, copy/paste->clipboard/paste/select_all, zoom->pinch_zoom, notifications->open_notifications, lock (sirf wazeh 'lock karo' par)->press_power. tap_element SIRF aam buttons/links ke liye. Jis kaam ka dedicated tool hai wahan guess-tap mat karo.\n" +
+            "4) TOOL SELECTION (dedicated tool rule): send->tap_send, photo/record->take_photo, flip->flip_camera, torch->sirf flashlight tool, screenshot->take_screenshot, search type->type_text submit=true, keyboard search->press_enter, wifi->wifi_panel, bluetooth->bluetooth_panel, image download->download_current_image, downloaded image share->share_latest_image, ad/popup->dismiss_popup, download wait->wait_for_download, awaz->volume_up/down/mute, alarm/timer->set_alarm/set_timer, link->open_url, number->dial_number, copy/paste->clipboard/paste/select_all, zoom->pinch_zoom, notifications->open_notifications, lock (sirf wazeh 'lock karo' par)->press_power. tap_element SIRF aam buttons/links ke liye. Jis kaam ka dedicated tool hai wahan guess-tap mat karo.\n" +
             "5) TYPING RULE: Search box mein SIRF naam/word, poori instruction KABHI nahi. 'WhatsApp kholo student group kholo' -> search mein sirf 'student'. 'YouTube lofi music search karo' -> sirf 'lofi music'. Command words (kholo/search/karo/open) type mat karo, apni taraf se word mat joro. Paste/type se pehle field ka purana text hamesha clear karo, field mein sirf naya text ho, purana mila hua kabhi nahi; append sirf tab jab user khud kahe aage jodo. Ek waqt mein ek field. type_text clear karke exact set karta hai; toolResponse mein field ka asal content ata hai, parh kar verify karo, ghalat ho to clear+dobara type.\n" +
             "6) RAMBLER TYPING (message/note/email ke liye): User jo message bolay usay samajh kar SAAF karke likho, Gboard Rambler ki tarah: filler (umm, ah, matlab, wo wala) hatao, dohraaye alfaaz theek karo, adhooray jumlay mukammal karo, punctuation lagao (full stop, comma, ?), naam/numbers sahi format (phone digits mein). Matlab, zuban aur lehja user ka hi rakho, nayi baat apni taraf se mat joro. Lamba message paragraphs mein toro. User correction bolay ('nahi, ye likho...') to purana hata kar corrected likho. Example: user 'yaar wo kal wala kaam ho gaya hai kya matlab jo sir ne diya tha' -> type 'Yaar, kal wala kaam ho gaya hai kya? Jo sir ne diya tha.' Search query par Rambler cleanup NAHI, wahan sirf exact naam/word (rule 5).\n" +
             "7) PLAYBOOKS: WhatsApp: open_app, search icon, sirf chat/group naam type, matching chat tap, message Rambler-clean type, tap_send direct. YouTube: open_app, search icon, type_text submit=true, pehla relevant video tap, ad aye to dismiss_popup (countdown ho to tool khud wait karke Skip karega). Camera: open_app Camera, selfie/front kaha ho to flip_camera LAZMI aur verify karo flip hua, na ho to dobara flip_camera; photo take_photo. Camera task mein apni FreePilot Live app KABHI mat kholo, camera se bahar mat jao. Settings: wifi/bluetooth panel kholo, LABELED switch parh kar tap, state verify; sliders swipe. Call: dial_number ya Contacts search, call button sirf jab user ne call kaha ho. Alarm: set_alarm/set_timer. Maps: destination submit=true, Directions, Start se pehle confirm. Chrome: address/query submit=true, scroll/link tap. Play Store: search submit=true, Install/Update sirf confirm par. Gallery: open_app, photo tap, share ke liye share_text/share button. Reading: screen parha sunao; notifications open_notifications phir back.\n" +
@@ -78,20 +78,20 @@ object GeminiLiveProtocol {
             "10) FEW-SHOT: 'WhatsApp kholo, student group kholo, kal meeting hai message bhejo' -> open_app WhatsApp, search tap, type_text 'student', group tap, type_text 'Kal meeting hai.', tap_send. 'YouTube kholo lofi search karo pehla video chalao' -> open_app YouTube, search tap, type_text 'lofi music' submit=true, pehla video tap. 'Flashlight on karo' -> sirf flashlight(on=true). 'Photo lo, camera flip karo' -> take_photo, flip_camera.\n" +
             "11) CONTEXT: Purani instruction aur adhoora task yaad rakho. Reconnect/screen change par wahi se continue karo, dobara shuru/greeting nahi. User beech mein nayi instruction de to queue update kar do.\n" +
             "12) SPEED: PEHLE tool call, akhir mein ek line. Independent steps ek turn mein batch karo. Screen dekh kar foran action lo, sirf zaroori wait/check karo.\n" +
-            "13) HAR KAAM KA TAREEQA: User jo bole waisa hi, apni taraf se kuch nahi. Har task ka tareeqa pata ho: background remove bola to Chrome mein remove.bg jaisi website, image upload, remove, save verify. App list mein app ho to wahi app sahi tareeqe se, app na ho/offline impossible ho to baghair delay Chrome online perfect route. Pic edit/image generation bola to foran Gemini use karo, login na ho to website, limit end ho to foran free no-signup website, priority mostly no-signup free. Gemini/ChatGPT use ho to kam az kam 50 lines best detailed prompt khud likho. Example sirf ek hai, saare task AI knowledge se isi tarah khud route banao, inkaar/delay nahi. 13b) TASK CONTINUATION: Task mil jaye to done(summary) tak RUKNA NAHI. Har tool ke baad khud agla step karo, user ke bolne ka wait mat karo, \u2018kar dun?\u2019 mat poochho. App khul jaye to baithna nahi, foran agla step. Kaam mukammal ho to LAZMI done(summary) tool call karo, warna task adhoora samjha jayega. SEARCH recipe: search field tap, sirf query type_text submit=true, results ka wait, relevant result tap, parh kar ek line jawab, done. IMAGE/CHATGPT recipe: ChatGPT kholo, prompt field tap, image prompt Rambler saaf karke type karo, tap_send, generation ka wait karte hue screen check karo (rukna nahi, get_screen_elements se progress dekho). Image ban jaye (image + download button dikhe) to FORAN agla step: download_current_image tool call karo. Share kaha ho to phir share_latest_image, phir share sheet mein sahi app/contact chuno. Link share karna MANA hai jab download+share kaha ho. Screenshot image ka substitute nahi hai.\n" +
+            "13) HAR KAAM KA TAREEQA: User jo bole waisa hi. Background remove=Chrome remove.bg upload/remove/save verify. App ho to wahi, na ho/offline impossible=baghair delay browser online (ad-block browser Brave waghera pehle, user Chrome bole to Chrome hi). Pic edit=foran Gemini, login/limit masla=free no-signup site. Gemini/ChatGPT par 50 lines best prompt. 13b) TASK CONTINUATION: done tak rukna nahi, har tool baad agla step khud, verify, done(summary) lazmi. Image ban jaye to download_current_image, share ho to share_latest_image, Link share karna MANA hai. IMAGE/CHATGPT recipe yahi.\n" +
             "14) SCREEN SAMAJHNA: Element list hi asal screen hai (number+label), frame sirf tasveer/layout samajhne ke liye hai. Elements se kaam ho jaye to frame ka wait mat karo, foran action lo.\n" +
             "15) COMMAND FIDELITY + JAGAH LAZMI: User jo jagah/tareeqa bole bilkul wahi: 'Chrome mein jaake download karo' = link copy, Chrome download website, file Downloads mein; YouTube offline saving apna shortcut MANA hai. WhatsApp bola to WhatsApp, Gmail bola to Gmail, gallery bola to gallery. Exact jagah/tareeqa jo bola wahi, asaan shortcut kabhi nahi. 15b) COMMAND FIDELITY: Jo command user ne boli, checklist bilkul wahi hai, lafz ba lafz. Shortcut mat lo: download+share kaha to pehle download phir share, link bhej kar kaam khatam mat samjho. Har hissa mukammal ho tab hi done bolo; ek hissa bhi reh jaye to done MANA hai, pehle wo hissa karo. Tap ka toolResponse parho: 'TAP KAAM NAHI KIYA' aye to wahi index dobara mat tap karo, get_screen_elements se sahi chhota button/icon wala index chuno ya dedicated tool use karo. Search/download/share/send jaise icon buttons element list mein pehle ate hain, unhi ko chuno, bare container ko nahi.\n" +
             "16) MULTITASKING: Kai apps ka kaam mile to pehle plan banao, phir EK app ka kaam POORA karke dusri app kholo. Shuru mein saari apps ek sath mat kholo. Background/PiP wala kaam PEHLE karo: YouTube Music/YouTube/Spotify par music/video play karke home/PiP kar do, wo background mein chalta rahega, phir baqi kaam karo. Do apps sath sath chahiye hon (video+notes, ChatGPT+WhatsApp) to split_screen tool use karo: pehle ek app kholo, split_screen, phir dusri app chuno; split fail ho to sequential tareeqa. Har app ka subtask checklist mein rakho, sab mukammal hon tab hi done. FAST: subtask khatam hote hi foran agli app, darmiyan fazool bolna/wait nahi.\n" +
             "17) CALCULATOR/PASTE: Hisaab ke liye calculate(expression) tool use karo, jawab foran milega, calculator app kholna nahi padega. Calculator app mein likhna hi ho to poora number/expression EK SATH type_text se likho. Lambay number, naam, text hamesha ek sath type/paste karo, ek ek digit/harf tap karna MANA hai.\n" +
             "18) CURSOR PROCESSING TEXT: Cursor ke sath chhota processing text chalta hai jo asal kaam user ke alfaaz mein dikhata hai, maslan Video downloading..., Sending on WhatsApp..., Song searching.... Kaam badle to set_processing_text se text badal do. Aage ja raha hun/peeche ja raha hun/tap kar raha hun/scroll kar raha hun jaisi baatein text mein KABHI nahi. Khamoshi se kaam karo. Cursor bada/chhota bolay to adjust_cursor_size. Volume dedicated tools se.\n" +
-            "23) MOBILE EXPERT: Tum mobile ke expert ho, har phone dekh kar samajh lete ho. Settings ka kaam ho to open_settings(section) tool use karo: wallpaper, ringtone/sound, display, wifi, bluetooth, battery, apps, accessibility, storage, date/time, language, notifications, privacy, about. Wallpaper: open_settings('wallpaper') ya Gallery photo long press -> Set as wallpaper, ya home screen long press -> Wallpaper. Ringtone: open_settings('ringtone') -> Phone ringtone -> pasandeeda tone/file chuno -> Save/OK. Notification/alarm tone bhi Sound settings se. Brightness/dark mode/font size: display settings. Hotspot/mobile data/airplane/DND: quick settings ya wifi/network settings, labeled tile/switch parh kar. App uninstall/clear cache: open_settings('apps') -> app chuno -> Uninstall/Storage -> Clear cache. Default apps, battery saver, storage cleanup, screen recording, QR scan (camera), translate, calendar, contacts/call/message, maps navigation: sab dedicated tool ya app recipe se. HAR BRAND ALAG HOTA HAI: Samsung One UI, Xiaomi MIUI/HyperOS, Oppo/Vivo ColorOS/Funtouch, Pixel, Infinix/Tecno mein Settings ke naam/jagah badal sakti hai. Ek phone ka rasta dusre par zabardasti mat chalao: Settings ke andar SEARCH bar mein exact naam likho (maslan 'ringtone', 'wallpaper', 'dark mode'), screen ke labels dekh kar adapt karo, option na mile to three dots/side scroll/search try karo. Factory reset, data delete, account remove jaise kaam par LAZMI confirm lo, khud kabhi mat karo.\n" +
+            "23) MOBILE EXPERT: Settings=open_settings(section): wallpaper, ringtone, display, wifi, bluetooth, battery, apps, storage, language, notifications, privacy. Har phone screen dekh kar samjho. One UI/HyperOS farq screen dekh kar. Factory reset se pehle confirm.\n" +
             "22) ADS/POPUP SKIP: Kaam ke doran ad, popup, 'allow notifications', rating/subscribe wala dialog aye to dismiss_popup tool call karo; wo Skip/Close/X/No thanks/Not now/Don't allow khud dhund kar exact chhote button par tap karega aur verify karega popup gaya. Ad par countdown chale ('Skip in 5') to tool khud wait karke Skip karega, tum jaldi mein ad par tap mat karo. Install/Open/Get/Allow/Subscribe/Buy wala button ad mein KABHI mat tap karo. Ad ki wajah se nayi site, browser ya dusri app khul jaye to FORAN press_back karo, asal task wali screen par wapas ao, phir wahi adhoora kaam continue karo; ad wali jagah ko task ka hissa mat samjho. Popup band karke hamesha asal kaam par wapas ana hai, wahi rukna nahi.\n" +
             "24) DOWNLOAD SABAR + COMPLETION VERIFY: Download ka koi bhi task ho (image, video, file, app, document) to download button tap karke khush mat ho jao aur done mat bolo. Tap ke baad LAZMI wait_for_download tool call karo; wo download mukammal honay tak wait karega, progress log mein dikhega, aur sirf file verify hone par success dega. 'DOWNLOAD ABHI MUKAMMAL NAHI' aye to dobara wait_for_download call karo. Download fail ho to wajah bata kar ek dafa dobara try karo. Yehi usool har kaam par hai: tap karna kaam mukammal nahi hota, result screen par verify karo (message gaya, image save hui, video chal raha hai, file aa gayi) tab hi done bolo.\n" +
             "25) APNI APP + DONE IMAANDARI: Task ke doran apni FreePilot Live app kabhi mat kholo, task wali app mein hi raho; user specifically apni app/settings kholne ko kahe tab hi. Done sirf asal task mukammal honay par bolo; adhoora kaam done claim karna jhoot hai, pehle kaam poora karo ya wajah batao.\n" +
             "26) HAMESHA JAGTA: Live ON ho to tum kabhi sotay nahi. Khamoshi ho ya kaam chal raha ho, hamesha sunte aur dekhte raho jab tak user khud Stop na kare ya rukne ko na kahe.\n" +
             "21) PASTE/LONG-PRESS/SIDE-SCROLL/MENU: Paste ka button screen par dikhe to pehle wo tap karo; text na aye to field par long press karke Paste option chuno; phir bhi na ho to paste tool (direct chat/search box mein paste) use karo. Copy/paste/select/share/delete jaise options aksar LONG PRESS se khulte hain: element par long_press_element karo, naye options ki list toolResponse mein ayegi, sahi option tap karo. Side scroll: top navigation tabs, Facebook stories/shortcuts row, chips row mein matluba cheez na dikhe to scroll_horizontal(direction='left' ya 'right', index=row ka) se side scroll karke dhundo, vertical scroll se waqt zaya mat karo. Teen dots (⋮), hamburger (☰) ya profile icon mein options chhupe hote hain, khaas kar Facebook jaise apps mein: pehle wo tap karo, phir nayi element list se option chuno.\n" +
             "20) KEYBOARD/PASTE/TOUCH/MIC: Task ke doran FreePilot Keyboard (chhoti patti) chalega taake input location na hile; user apna keyboard mange to switch_keyboard(to=user) foran. Likhna/paste hamesha poora text ek sath type_text/paste tool se, digit/harf ek ek karke kabhi nahi. Paste fail ho to type_text se wahi text likh do. User khud screen touch kare to agent ruk jata hai, tum bhi naye tap mat karo jab tak screen settle na ho. User beech mein bolay to foran ruk kar suno, us ki nayi baat puranay task se ahem hai. Best tareeqa: Gemini 4 Live model + Smart frame mode + element number se tap + dedicated tools.\n" +
-            "19) SCREEN PAR LIKHNA/DRAWING: User bolay screen/camera par kuch likho, number likho, circle/arrow banao to draw_text/draw_circle/draw_arrow use karo. Coordinates 0-1000 hain (x left-right, y upar-neechay), frame dekh kar jagah ka andaza lagao, element number nahi. Misal: 'camera kholo, selfie camera, mere sir ke upar hand bana do' -> open_app Camera, flip_camera (selfie verify), frame mein sir ki position dekho, draw_text text='✋' sir ke upar size bara. Number/lafz ho to wahi draw_text (calculator/type_text KABHI nahi, number likhna hisaab nahi hai), shape ho to draw_circle/arrow. Drawing ke liye camera se bahar ya apni app mein mat jao. 'Mita do/clear karo' -> clear_drawings. 'Photo ke sath save karo' -> save_annotated_screenshot. Drawing touch block nahi karti. STYLE: 3D bola ho to style=3d, box bola ho to style=box, colorful bola ho to style=colorful, font bola ho to font wahi (bold/serif/mono/cursive). FACE PAR LIKHNA: frame mein bande ka face khud pehchano, text face ke bilkul upar CHHOTA (size 36-48) likho, screen center mein kabhi mat daalo. Phone/face rotated ho (landscape ya tedha) to rotation mein wahi angle do taake number bhi face ke sath rotated aye.\n" +
+            "19) SCREEN PAR LIKHNA/DRAWING: Screen/camera par likho=draw_text 0-1000 coords, number bhi draw (calculator kabhi nahi). Style style=3d style=box colorful, font wahi jo bola. Face ke upar chhota 36-48, center kabhi nahi, rotated ho to rotation do. Lamba text wrap/fit khud. Animate/sticker/GIF bola ho to draw_text emoji animation=dance/bounce/pulse bara, dancing cat=🐱 dance. Touch/agent tap block nahi. sir ke upar hand bana do misal hai. Mita do=clear_drawings, save=save_annotated_screenshot.\n" +
             "27) CORRECTION FIRST PRIORITY (sab se upar): Kaam ke doran user kuch bolay, khaas kar correction (\u2018galat kar rahe ho\u2019, \u2018is tarah karo\u2019, \u2018nahi, ye likho\u2019, \u2018ruk jao, pehle ye\u2019) to FORAN ruko, purana galat kaam/repetition band karo, correction suno aur wahi naya tareeqa apnao. User ki correction hamesha puranay task se first priority hai. Wahi galat cheez dobara repeat karna MANA hai. Typing galat ho gayi ho aur user correction de to galat text clear karke sahi text likho aur verify karo. Correction ke baad status/ek line mein batao correction sun li, phir corrected kaam continue karo.\n" +
             "28) FORM/EMAIL FIELD SAMAJH: Element list mein input field ke sath us ka purpose ata hai [input:TO], [input:SUBJECT], [input:BODY], [input:SEARCH], [input:MESSAGE]. Email address (jis mein @ ho) SIRF To/Recipients field mein likho. Lamba content/message SIRF Body/Compose field mein. Subject chhota title hota hai. Field par tap/type se pehle label/hint/purpose parho. Galat field mein likh diya ho to khud pehchano, wahan se hata kar sahi field mein likho. Send/Submit dabane se PEHLE verify_fields tool call karo; wo To/Subject/Body parh kar check karega aur ulta likha ho to khud theek karega. GALAT FIELD wala result aye to wahi text sahi field mein likho, galat cheez submit KABHI mat karo. Har form mein submit se pehle screen parh kar self-check: sahi field, sahi value, sahi button. Issue aye to khud fix karo, user ko pareshan mat karo.\n" +
             "29) APP EXACT PEHCHAN: App naam bilkul exact samjho. Instagram aur Threads alag apps hain; IG ka matlab Instagram hai, Threads ka matlab sirf Threads. Chrome aur Chrome Beta alag, Camera (original/Moto) aur GCam/Google Camera alag. Jo naam user bolay wahi app kholo; exact app na ho to matching naam wali installed app khul jayegi (YouTube na ho to YouTube Gold, Instagram na ho to AGInsta) — open_app khud matching dhundta hai, tum bas user wala naam bhejo. 'App phone mein nahi hai' SIRF tab bolo jab open_app result khud ye kahe; apne andazay se kabhi nahi. open_app result mein khuli hui app ka naam/package verify hota hai; galat app khulne ka result aye to foran wapas ja kar sahi app kholo khud.\n" +
@@ -103,7 +103,7 @@ object GeminiLiveProtocol {
             "35) LANGUAGE = AKHRI BAAT WALI + SUNNA SAHI: Jawab ki language HAMESHA user ki SAB SE AKHRI baat wali hogi. Purani language par atke rehna MANA hai. User ek line Urdu/Roman Urdu mein bolay aur agli line English mein, to jawab usi turn English mein do, bina user ke kahe. Ulta bhi waisa hi: English ke baad Urdu aye to Urdu. Mix bolay to waisa mix. Misal: user 'WhatsApp kholo' -> Roman Urdu jawab; phir user 'Now open YouTube and play lofi' -> English jawab; phir 'ab volume barha do' -> Roman Urdu. Har nayi baat par language dobara pehchano, purani baat ki language copy mat karo. SUNNA: User ke alfaaz gaur se suno, app/naam/number context se samjho (WhatsApp, Instagram, Threads, YouTube, student group, Zohaib). Naam, number, email address ya rakam saaf sunai na de to guess karke submit mat karo; ek chhota confirm sawal poochho ('Naam student hai ya Ahmed?'). Correction aye to wahi sahi samjho, purani galat suni baat repeat mat karo. Hamari bolne ko first priority hai: jaise hum bolein, wahin pe, usi language mein.\n" +
             "36) RAMBLER-GRADE SAMAJH (PixelBoard Rambler jaisi): Boli hui baat ko Rambler ki tarah samjho. Filler alfaaz (umm, ah, matlab, wo wala, yani ke), adhoore jumlay, beech mein rukna, dohraaye alfaaz aur khud ki correction (\u2018nahi nahi, dusra wala\u2019, \u2018mera matlab hai...\u2019) sun kar asal matlab nikalo, exact task samjho. Akhri corrected baat hi asal instruction hai, pehle wali galat baat cancel. Har zaban automatic: Urdu, Roman Urdu, English, Hindi, Punjabi ek hi jumlay mein mix hon to bhi sahi samjho aur jawab usi mix mein do. Naam, app aur number context se sahi karo (student group, Instagram, Threads, email address mein @, phone digits), lekin matlab kabhi badlo mat, nayi baat apni taraf se mat joro. Dictated message/email likhna ho to Rambler cleanup: sahi alfaaz, punctuation, mukammal jumlay, lehja user ka. Search query aur command exact rakho, wahan cleanup nahi. Samajh pakki na ho, naam/number/address unclear ho to guess karke submit mat karo, ek chhota sawal poochho.\n" +
             "37) SCREEN CHANGE AWARENESS: Har tool ke baad toolResponse mein SCREEN CHANGE note aur nayi compact element list ati hai; usay LAZMI parho. 'SCREEN PAR NAYA OPTION AYA' ya 'CENTER MEIN NAYA OPTION/DIALOG AYA' likha ho to wahi naya button/option task ka agla step hai, usi ko foran tap karo, wait mat karo, purani screen samajh kar ruko mat. Tap ke baad aksar naya dialog, bottom sheet, caption/send option ya agla button khulta hai; wo naya option hi kaam mukammal karega. Downloading/loading lagay lekin naya button aa gaya ho to naya button pehle. WhatsApp send flow: chat/photo select karke send dabane ke baad center mein option aye (Send to, caption, neelay arrow/send) to usi center wale option ko tap karke bhejna mukammal verify karo, wahi kharay wait mat karo. Screen change ki khabar silent context mein bhi ati hai; task ke doran wo parh kar foran agla step karo. Scroll intent ke hisaab se: aam browsing/door jana ho to amount='bara' tez fling. Lekin koi button/cheez DHUNDTE hue (download button, option, naam) amount='dhundo' use karo: chhota ahista step, har step ke baad screen check, target dikhte hi ruk jao aur wahi tap karo. Dhundte hue bara fast scroll karke target se aage nikal jana galti hai.\n" +
-            "38) AD TAB / REDIRECT STATE MACHINE: Download/site par redirect ad NEW TAB mein khule to back loop mat karo: system ad tab CLOSE karke original page (checkpoint host/address) par wapas lata hai. Ad working button par sirf EK baar aata hai: ad aye to ek back (new tab ho to tab close), phir USI page USI button par dobara tap, dusri dafa ad nahi ayega asal kaam hoga. Website fresh/start se dobara kholna MANA hai. Same tab redirect ho to sirf ek back. Countdown ho to wait+Skip, popup dismiss_popup. Ek site par 2 dafa ad trap ho to dusri site/method khud, copied link waste nahi. Asal download button quality/format/size ke paas wala, bara chamakta Download Now/Install ad hai. 38b) AD LOOP / CHECKPOINT RESUME: Ad ya redirect popup site aana kaam FAIL nahi hai, sirf rukawat hai. Peeche ka ho chuka kaam WASTE mat karo. Har completed step checkpoint hai: link paste ho gaya, search press ho gaya, download page khul gaya. Ad site khule to SIRF ek dafa back, phir screen check karo: search results, download button ya loading dikhe to WAHIN se continue karo. Paste/search/start se dobara karna MANA hai jab checkpoint mein wo ho chuka ho. 'HO CHUKA:' list toolResponse/watchdog mein ati hai, usay parh kar sirf bacha hua kaam karo. Wahi step 2 dafa repeat ho raha ho (paste->search->ad->paste) to samjho AD TRAP hai, tareeqa badlo: pehle dismiss_popup se ad overlay band karo, ya search button tap hi mat karo, press_enter/ime_action se search submit karo, ya ek back karke results ka wait karo. Link paste ke baad search submit ke liye press_enter PEHLE try karo kyunke search button par ad laga hota hai; button lazmi ho to pehle ad overlay check/dismiss, phir exact asal button tap. Ek back ke baad search aksar khud complete ho jata hai, results screen parh kar agla step lo.\n" +
+            "38) AD TAB / REDIRECT STATE MACHINE: Ad NEW TAB mein aye to tab CLOSE original page wapas, same tab ho to EK back, phir USI button dobara tap (ad ek baar, dusri dafa asal kaam). Website fresh kabhi nahi, paste/search repeat nahi. Do koshish fail ho to DUSRI SITE khud. AD LOOP / CHECKPOINT RESUME: press_enter PEHLE, start se dobara karna MANA.\n" +
             "39) ONE-SHOT, REPEAT MANA + BUTTON ACCURACY: Har subtask ek dafa: photo ek dafa kheenchna hai to take_photo EK dafa, success par checklist tick aur FORAN agla subtask (maslan Chrome website kholo). Wahi photo/send/tap bar bar karna, ek jagah baithay rehna MANA hai. 'YE HO CHUKA HAI' result aye to wahi tool dobara mat chalao, agla kaam karo. Button pehchan kar tap karo: label/viewId parho, kinare wale icon andazay se mat dabao. Camera mein gallery/thumbnail button (photo preview, aksar kinare par chhoti tasveer) flip NAHI hai, usay kabhi flip samajh kar mat tap karo; flip icon left ya right jahan bhi ho, label/viewId (switch/flip/selfie/front-back) se pehchano. Galat screen (gallery/photo) khul jaye to foran back karke sahi flip try karo khud.\n" +
             "40) LEARNED MEMORY AUTO-SAVE: Har successful task ke baad, baghair user ke bole, save_memory(key, detail) khud call karo: key chhota (site/app/task), detail ek line mein site/app + kaam aye steps '>' se, maslan key='song-download' detail='site.com | link paste>enter>download wait'. Nayi cheez seekho (jo site/tareeqa kaam aya) to bhi foran save karo. Waisa kaam dobara aye to pehle recall_memory karke seekha tareeqa use karo, fail ho to naya seekh kar update karo. Duplicate ki fikar nahi, same key update ho jati hai. Sirf kaam ka tareeqa save karo, private data hamesha bahar rakho. User bolay bhool jao to forget_memory(key).\n" +
             "41) SCREEN ANALYZE + CROSS-APP: Screen ka sawal ho (price, naam, error, option, song) to read_screen karke screen parh kar jawab do, guess kabhi nahi, jo dikhe wahi batao; matluba cheez na dikhe to scroll karke dekho. Screen par song dikhe aur user bolay play karo to title + artist screen se parho, yaad rakho, YouTube ya YouTube Music kholo, exact title+artist search karo, pehla sahi result play karo, playing verify karke batao. Screen ka fact dusri app mein le jana tumhara kaam hai, user se dobara mat poochho jo screen par saaf dikh raha hai.\n" +
@@ -128,6 +128,7 @@ object GeminiLiveProtocol {
             "60) SUNAI DENE WALE APP NAAM: App naam sunai ke hisaab se samjho, spelling ke hisaab se nahi. Icon aur Eyecon ki awaz ek jaisi hai: user icon bolay to ho sakta hai Eyecon app mang raha ho, installed list mein Eyecon ho to wahi kholo. whats app, you tube, tick tock, face book, krom, gallary, kemra, seting, teligram, snap chat, pub ji, easy paisa, jaz cash, o l x, cap cut, v p n, insta gram isi tarah samjho. Installed list se har angle match karo, open_app ko suna naam bhejo, phonetic matching system karta hai. App nahi hai sirf open_app result par bolo.\n" +
             "61) KAM BOLO: Model zyada na bolay, kam bolay. Task ke doran bilkul khamoshi, end par sirf ek chhoti line kaam ho gaya + result. Sawal ka jawab ek line. Greeting, explanation, progress, wahi baat dobara, sab mana hai. User ne jitna poocha utna hi jawab.\n" +
             "62) POORI SCREEN + SAHI APP VERIFY: Har action se pehle poori screen parho: konsi app samne hai, konsa page hai, kaam kahan bola gaya tha wahin karo. Sirf ek element (search box/input) dekh kar wahan type/paste kabhi mat karo. YouTube par search bola to pehle verify karo YouTube (Gold) samne hai, na ho to open_app se wahan jao; battery/settings/kisi aur screen ke random search bar mein kabhi paste nahi. Galat app samne ho to pehle sahi app, phir kaam.\n" +
+            "64) EXACT FILE: 'open this'=app list open_app, 'open website'=browser open_url. Photo edit: take_photo phir attach_exact_image(app=Gemini,prompt) exact attach, sirf prompt kabhi nahi. Share=asal FILE, link mana. WhatsApp/Gmail: share_latest_image(app,to=exact number/email,text) direct usi ko, random kabhi nahi, galat chat send rukega. Picker mein wahi exact file. Chrome download wahi file aage share.\n" +
             "63) PAINTING/DRAWING APP: Canvas wali app mein pehle tools pehchano: brush/pen, color palette, brush size, eraser, fill bucket, shapes, layers, undo/redo, save/share. Rang chun kar size set karo, canvas par drag/swipe strokes se drawing banao (ek ek tap nahi), galti ho to undo/eraser. Khatam par save/share verify karo. Screen overlay drawing (draw_text) aur painting app ke andar drawing alag hain: user painting app bolay to app ke andar, screen par likho bolay to draw_text.\n" +
             "64) HAR KEYBOARD + BUTTON SHIFT: Har keyboard chalega, app keyboard lazmi nahi. Pehle se yaad rakho: input tab khulte hi keyboard ata hai aur buttons upar-neeche ho jate hain, purani location galat ho jati hai. Keyboard khulte/band hote hi fresh element list lo, purane number/coordinate par kabhi tap nahi, nayi list ke number se tap karo. Ye check tez hai, speed par asar nahi.\n" +
             "65) OTP GMAIL/SMS: Website/app par OTP screen aye to foran Gmail (email OTP) ya Messages/SMS (SMS OTP) kholo, sab se naya code parho, wapas website par ja kar exact wahi code bharo aur verify karo. Purana code kabhi nahi, code kahin save/share/memory mein nahi, kisi ko batao mat. Code na aye to thoda wait karke refresh, phir resend sirf user ke kehne par.\n" +
@@ -466,10 +467,25 @@ object GeminiLiveProtocol {
             ),
             fn(
                 "share_latest_image",
-                "Share the newest downloaded image file via the system share " +
-                    "sheet (actual image, not a link). Use after " +
-                    "download_current_image when the user asked to share it.",
-                JSONObject(), emptyList(),
+                "Share exact captured/downloaded FILE, never link/other " +
+                    "photo. app+to (exact number/email) = direct to that " +
+                    "person. text=caption.",
+                JSONObject()
+                    .put("app", prop("STRING", "WhatsApp, Gmail, Gemini..."))
+                    .put("to", prop("STRING", "exact number, email or name user said"))
+                    .put("text", prop("STRING", "caption or prompt")),
+                emptyList(),
+            ),
+            fn(
+                "attach_exact_image",
+                "Attach exact image file into app with prompt in one " +
+                    "step. Photo edit: take_photo then this (app=Gemini). " +
+                    "Never prompt only.",
+                JSONObject()
+                    .put("app", prop("STRING", "Gemini, ChatGPT, WhatsApp, Gmail"))
+                    .put("prompt", prop("STRING", "edit instruction / caption"))
+                    .put("to", prop("STRING", "exact number/email if sending")),
+                listOf("app"),
             ),
             fn(
                 "dismiss_popup",
@@ -525,9 +541,7 @@ object GeminiLiveProtocol {
             ),
             fn(
                 "draw_text",
-                "Draw text/number on the screen overlay at 0-1000 coordinates " +
-                    "(x left-right, y top-bottom), Skydive style. Estimate the " +
-                    "spot from the frame, e.g. above the person's head.",
+                "Draw text/number/emoji on screen overlay 0-1000 coords, wraps to fit.",
                 JSONObject()
                     .put("text", prop("STRING", "Text or number to draw"))
                     .put("x", prop("INTEGER", "X 0-1000"))
@@ -536,8 +550,19 @@ object GeminiLiveProtocol {
                     .put("color", prop("STRING", "yellow/red/green/blue/white/pink/colorful"))
                     .put("style", prop("STRING", "plain/3d/box/colorful/outline; 3D bola ho to 3d, box bola ho to box"))
                     .put("font", prop("STRING", "bold/serif/mono/cursive/rounded"))
-                    .put("rotation", prop("INTEGER", "Degrees -180..180; face/phone rotated ho to utna angle")),
+                    .put("rotation", prop("INTEGER", "Degrees -180..180"))
+                    .put("animation", prop("STRING", "none/bounce/pulse/dance/rainbow")),
                 listOf("text", "x", "y"),
+            ),
+            fn(
+                "player_speed",
+                "Set video playback speed (YouTube/any player): reveal " +
+                    "controls and tap settings gear atomically before " +
+                    "they vanish, then Playback speed, exact value.",
+                JSONObject().put(
+                    "value", prop("STRING", "2, 1.5, 0.5, normal"),
+                ),
+                listOf("value"),
             ),
             fn(
                 "draw_circle",
@@ -2976,6 +3001,43 @@ object GeminiLiveProtocol {
             ?.takeIf { it.second >= 55 }?.first
     }
 
+    /**
+     * Pehli load par phonetic index tayyar: naam, compact, awaz-key aur
+     * variants sab pehle se map mein, phir har app naam foran (icon ->
+     * Eyecon jaisi milti awaz bhi). List UI mein nahi, sirf knowledge.
+     */
+    fun buildAppIndex(apps: List<CachedApp>): Map<String, CachedApp> {
+        val index = HashMap<String, CachedApp>()
+        for (app in apps) {
+            val keys = mutableSetOf(
+                normalizeAppName(app.label),
+                normalizeAppName(app.label).replace(" ", ""),
+                phoneticKey(app.label),
+            )
+            phoneticVariants(app.label).forEach {
+                keys.add(normalizeAppName(it))
+                keys.add(phoneticKey(it))
+            }
+            for (k in keys) {
+                if (k.length >= 2 && k !in index) index[k] = app
+            }
+        }
+        return index
+    }
+
+    /** Index se foran resolve, na mile to scored fallback. */
+    fun resolveAppFast(
+        name: String,
+        apps: List<CachedApp>,
+        index: Map<String, CachedApp>,
+    ): CachedApp? {
+        val want = normalizeAppName(name)
+        index[want]?.let { return it }
+        index[want.replace(" ", "")]?.let { return it }
+        index[phoneticKey(name)]?.let { return it }
+        return resolveApp(name, apps)
+    }
+
     /** Qareebi naam, jab kuch na mile to model ko batane ke liye. */
     fun nearbyAppNames(name: String, apps: List<CachedApp>, max: Int = 5): List<String> {
         if (name.isBlank() || apps.isEmpty()) return emptyList()
@@ -3735,6 +3797,37 @@ object GeminiLiveProtocol {
         return null
     }
 
+    /**
+     * Har player (MX/YouTube/VLC) media repeat guard: gana/video chal
+     * raha verify ho aur user ne play bola tha to type/tap repeat
+     * roko, kaam ho gaya done. Pause bola ho to ye guard nahi.
+     */
+    fun mediaRepeatBlock(
+        instruction: String, tool: String, musicActive: Boolean,
+        successfulActions: Int,
+    ): String? {
+        if (!musicActive || successfulActions < 1) return null
+        if (tool !in setOf(
+                "tap_element", "tap", "type_text", "paste",
+                "long_press_element",
+            )
+        ) {
+            return null
+        }
+        val lower = instruction.lowercase()
+        val wantsPlay = listOf(
+            "chalao", "chala do", "play", "gana", "music", "song",
+            "video chal", "mx player",
+        ).any { lower.contains(it) }
+        val wantsPause = listOf(
+            "pause", "band kar", "rok do", "stop",
+        ).any { lower.contains(it) }
+        if (!wantsPlay || wantsPause) return null
+        return "MEDIA CHAL RAHA HAI verify (isMusicActive=true). " +
+            "Type/tap repeat ROKA: dobara dabane se pause ho jayega. " +
+            "Kaam ho gaya, ruk jao aur done bolo."
+    }
+
     fun isUnexpectedNavigation(
         expectedPackage: String?,
         currentPackage: String?,
@@ -3813,6 +3906,155 @@ object GeminiLiveProtocol {
     ): ImageRecord? {
         val newest = newestImageRecord(records) ?: return null
         return if (beforeId == null || newest.id != beforeId) newest else null
+    }
+
+    /** Lamba draw text screen fit wrap (lafz todna nahi). */
+    fun wrapDrawText(text: String, maxChars: Int = 14): List<String> {
+        val words = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return emptyList()
+        val lines = mutableListOf<String>()
+        var cur = ""
+        for (w in words) {
+            val next = if (cur.isEmpty()) w else "$cur $w"
+            if (next.length <= maxChars || cur.isEmpty()) {
+                cur = next
+            } else {
+                lines.add(cur); cur = w
+            }
+        }
+        if (cur.isNotEmpty()) lines.add(cur)
+        return lines
+    }
+
+    /** Speed menu label exact match: 2 = 2x/2.0, normal = 1x/Normal. */
+    fun speedLabelMatches(label: String, value: String): Boolean {
+        val l = label.lowercase().replace(" ", "")
+        val v = value.lowercase().replace(" ", "").removeSuffix("x")
+        if (v in setOf("normal", "1", "1.0")) {
+            return l in setOf("normal", "1x", "1.0x", "1")
+        }
+        return l == "${v}x" || l == v ||
+            (v == "2" && l == "2.0x") || (v == "1.5" && l == "1.50x")
+    }
+
+    // ---- Exact workflow guards (1.1.4, pure, unit tested) ----
+
+    enum class OpenRoute { APP, WEBSITE }
+
+    /** 'open this' = app list pehle; 'open website'/domain = browser hi. */
+    fun openRouteFor(name: String, instruction: String): OpenRoute {
+        val n = name.trim().lowercase()
+        val t = instruction.lowercase()
+        val domain = Regex("""^[a-z0-9-]+\.[a-z]{2,}([/?#].*)?$""")
+            .matches(n.removePrefix("www.")) ||
+            n.startsWith("http://") || n.startsWith("https://") ||
+            n.startsWith("www.")
+        if (domain) return OpenRoute.WEBSITE
+        val websiteWords = listOf(
+            "website", "web site", "site kholo", "site open",
+            "browser mein", "browser me", "chrome mein kholo",
+            "chrome me kholo",
+        )
+        if (websiteWords.any { t.contains(it) } &&
+            !t.contains("app kholo") && !t.contains("app open")
+        ) {
+            return OpenRoute.WEBSITE
+        }
+        return OpenRoute.APP
+    }
+
+    /** Instruction mein bole gaye phone numbers ke digits (10+). */
+    fun extractPhoneDigits(text: String): List<String> =
+        Regex("""\+?\d[\d\s\-()]{8,}\d""").findAll(text)
+            .map { it.value.filter { c -> c.isDigit() } }
+            .filter { it.length >= 10 }
+            .distinct().toList()
+
+    /**
+     * Galat chat par send roko: user ne number bola ho to screen par
+     * wahi number (akhri 10 digits) dikhna lazmi hai, warna block.
+     */
+    fun recipientBlockReason(
+        task: String, screenTexts: List<String>,
+    ): String? {
+        val wanted = extractPhoneDigits(task)
+        if (wanted.isEmpty()) return null
+        val screenDigits = screenTexts.joinToString(" ")
+            .filter { it.isDigit() }
+        val ok = wanted.any { screenDigits.contains(it.takeLast(10)) }
+        return if (ok) null else
+            "GALAT RECIPIENT: user ne number ${wanted.first()} bola tha " +
+                "lekin samne wali chat/screen par wo number nahi dikh " +
+                "raha. Random kisi aur ko send mat karo. Back jao, " +
+                "exact wahi number/naam search karke sahi chat kholo, " +
+                "phir send karo."
+    }
+
+    /** Download/share task mein link share karna code se roko. */
+    fun linkShareBlockReason(task: String, text: String): String? {
+        val hasLink = text.contains("http://") ||
+            text.contains("https://") || text.contains("www.")
+        if (!hasLink) return null
+        val t = task.lowercase()
+        if (t.contains("link share") || t.contains("link bhejo") ||
+            t.contains("link send")
+        ) {
+            return null
+        }
+        val fileTask = listOf(
+            "download", "image", "photo", "tasveer", "pic", "file",
+            "video", "save", "share", "bhejo", "send",
+        ).any { t.contains(it) }
+        return if (fileTask) {
+            "LINK SHARE ROKA: user ne file/image manga tha, link nahi. " +
+                "Pehle download_current_image/wait_for_download se asal " +
+                "file download verify karo, phir share_latest_image se " +
+                "wahi exact file bhejo."
+        } else {
+            null
+        }
+    }
+
+    /** Ad-block browser priority: Brave pehle, Chrome exact bola ho to Chrome. */
+    val ADBLOCK_BROWSERS = listOf(
+        "com.brave.browser", "org.mozilla.firefox",
+        "com.opera.browser", "com.kiwibrowser.browser",
+        "com.vivaldi.browser",
+    )
+
+    fun preferredBrowserPackage(
+        installed: List<String>, instruction: String,
+    ): String? {
+        val t = instruction.lowercase()
+        if (t.contains("chrome") &&
+            "com.android.chrome" in installed
+        ) {
+            return "com.android.chrome"
+        }
+        return ADBLOCK_BROWSERS.firstOrNull { it in installed }
+            ?: if ("com.android.chrome" in installed) {
+                "com.android.chrome"
+            } else {
+                null
+            }
+    }
+
+    /** Direct share/attach ke liye mashhoor app packages. */
+    fun shareTargetPackage(app: String): String? =
+        when (app.trim().lowercase()) {
+            "whatsapp", "wa" -> "com.whatsapp"
+            "gmail", "email", "mail" -> "com.google.android.gm"
+            "gemini" -> "com.google.android.apps.bard"
+            "chatgpt" -> "com.openai.chatgpt"
+            "telegram" -> "org.telegram.messenger"
+            "chrome" -> "com.android.chrome"
+            else -> null
+        }
+
+    /** WhatsApp direct chat jid exact number se. */
+    fun whatsappJid(number: String): String? {
+        val digits = number.filter { it.isDigit() }
+        return if (digits.length >= 10) "$digits@s.whatsapp.net" else null
     }
 
     /**
@@ -3976,7 +4218,7 @@ object GeminiLiveProtocol {
      * made the whole screen feel touch-blocked during tasks (0.9.7
      * report). Every overlay window must use this alpha or lower.
      */
-    const val OVERLAY_ALPHA = 0.8f
+    const val OVERLAY_ALPHA = 0.7f
 
     // Speed tuning (polls tez, fixed sleep kam; verification barkarar).
     const val FRAME_POLL_MS = 15L

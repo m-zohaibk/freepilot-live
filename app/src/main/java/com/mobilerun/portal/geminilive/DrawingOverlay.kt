@@ -29,7 +29,7 @@ import kotlin.math.sin
 class DrawingOverlay(private val context: Context) {
 
     sealed class Item {
-        data class Text(val text: String, val x: Int, val y: Int, val sizeSp: Int, val color: Int, val style: String = "plain", val font: String = "bold", val rotation: Float = 0f) : Item()
+        data class Text(val text: String, val x: Int, val y: Int, val sizeSp: Int, val color: Int, val style: String = "plain", val font: String = "bold", val rotation: Float = 0f, val animation: String = "none") : Item()
         data class Circle(val x: Int, val y: Int, val radius: Int, val color: Int) : Item()
         data class Arrow(val x1: Int, val y1: Int, val x2: Int, val y2: Int, val color: Int) : Item()
         data class Line(val x1: Int, val y1: Int, val x2: Int, val y2: Int, val color: Int) : Item()
@@ -93,6 +93,21 @@ class DrawingOverlay(private val context: Context) {
         synchronized(items) { items.add(item) }
         ensureWindow()
         mainHandler.post { view?.invalidate() }
+        if (item is Item.Text && item.animation != "none") {
+            mainHandler.postDelayed(object : Runnable {
+                override fun run() {
+                    val animated = synchronized(items) {
+                        items.any {
+                            it is Item.Text && it.animation != "none"
+                        }
+                    }
+                    if (animated && view != null) {
+                        view?.invalidate()
+                        mainHandler.postDelayed(this, 50)
+                    }
+                }
+            }, 50)
+        }
     }
 
     fun clear() {
@@ -139,8 +154,30 @@ class DrawingOverlay(private val context: Context) {
                     setShadowLayer(6f, 0f, 0f, Color.BLACK)
                 }
                 val x = px(item.x, w)
-                val y = px(item.y, h)
-                val textW = paint.measureText(item.text)
+                var y = px(item.y, h)
+                // Animation: bounce/dance/pulse time offset.
+                val t = System.currentTimeMillis() / 1000.0
+                when (item.animation.lowercase()) {
+                    "bounce", "dance" ->
+                        y += (kotlin.math.sin(t * 6) *
+                            paint.textSize * 0.35).toFloat()
+                    "pulse" -> paint.textSize *=
+                        (1f + 0.12f * kotlin.math.sin(t * 5).toFloat())
+                }
+                // Lamba text: wrap + screen width fit shrink.
+                val maxChars = (w / (paint.textSize * 0.62f))
+                    .toInt().coerceIn(8, 24)
+                val lines = GeminiLiveProtocol.wrapDrawText(
+                    item.text, maxChars,
+                ).ifEmpty { listOf(item.text) }
+                var textW = lines.maxOf { paint.measureText(it) }
+                val maxW = w * 0.92f
+                if (textW > maxW) {
+                    paint.textSize *= maxW / textW
+                    textW = lines.maxOf { paint.measureText(it) }
+                }
+                val lineH = paint.textSize * 1.18f
+                val blockH = lineH * lines.size
                 canvas.save()
                 if (item.rotation != 0f) canvas.rotate(item.rotation, x, y)
                 if (item.style == "box") {
@@ -149,8 +186,8 @@ class DrawingOverlay(private val context: Context) {
                     val padX = paint.textSize * 0.55f
                     val padY = paint.textSize * 0.42f
                     val rect = android.graphics.RectF(
-                        x - textW / 2 - padX, y - paint.textSize / 2 - padY,
-                        x + textW / 2 + padX, y + paint.textSize / 2 + padY,
+                        x - textW / 2 - padX, y - blockH / 2 - padY,
+                        x + textW / 2 + padX, y + blockH / 2 + padY,
                     )
                     val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = Color.argb(235, 8, 24, 32)
@@ -192,12 +229,16 @@ class DrawingOverlay(private val context: Context) {
                         clearShadowLayer()
                     }
                     for (i in 12 downTo 1) {
-                        canvas.drawText(
-                            item.text,
-                            x - textW / 2 + depth * i / 12f,
-                            y + paint.textSize / 3 + depth * i / 12f,
-                            shadow,
-                        )
+                        lines.forEachIndexed { li, line ->
+                            canvas.drawText(
+                                line,
+                                x - paint.measureText(line) / 2 +
+                                    depth * i / 12f,
+                                y - blockH / 2 + lineH * (li + 0.8f) +
+                                    depth * i / 12f,
+                                shadow,
+                            )
+                        }
                     }
                     val outline = Paint(paint).apply {
                         style = Paint.Style.STROKE
@@ -206,10 +247,12 @@ class DrawingOverlay(private val context: Context) {
                         shader = null
                         clearShadowLayer()
                     }
-                    canvas.drawText(
-                        item.text, x - textW / 2,
-                        y + paint.textSize / 3, outline,
-                    )
+                    lines.forEachIndexed { li, line ->
+                        canvas.drawText(
+                            line, x - paint.measureText(line) / 2,
+                            y - blockH / 2 + lineH * (li + 0.8f), outline,
+                        )
+                    }
                 }
                 if (item.style == "outline") {
                     val outline = Paint(paint).apply {
@@ -218,17 +261,25 @@ class DrawingOverlay(private val context: Context) {
                         color = Color.BLACK
                         shader = null
                     }
-                    canvas.drawText(
-                        item.text, x - textW / 2,
-                        y + paint.textSize / 3, outline,
+                    lines.forEachIndexed { li, line ->
+                        canvas.drawText(
+                            line, x - paint.measureText(line) / 2,
+                            y - blockH / 2 + lineH * (li + 0.8f), outline,
+                        )
+                    }
+                }
+                // Dance rotation halka sa.
+                if (item.animation.lowercase() == "dance") {
+                    canvas.rotate(
+                        (kotlin.math.sin(t * 6) * 10).toFloat(), x, y,
                     )
                 }
-                canvas.drawText(
-                    item.text,
-                    x - textW / 2,
-                    y + paint.textSize / 3,
-                    paint,
-                )
+                lines.forEachIndexed { li, line ->
+                    canvas.drawText(
+                        line, x - paint.measureText(line) / 2,
+                        y - blockH / 2 + lineH * (li + 0.8f), paint,
+                    )
+                }
                 canvas.restore()
             }
             is Item.Circle -> {

@@ -3721,4 +3721,67 @@ class GeminiLiveProtocolTest {
         assertTrue(GeminiLiveProtocol.mediaToggleBlock(
             "gana band kar do", "Pause", musicActive = true) == null)
     }
+
+    @Test
+    fun exactWorkflows114() {
+        // App vs website routing shuru se
+        assertEquals(GeminiLiveProtocol.OpenRoute.APP,
+            GeminiLiveProtocol.openRouteFor("WhatsApp", "WhatsApp open karo"))
+        assertEquals(GeminiLiveProtocol.OpenRoute.WEBSITE,
+            GeminiLiveProtocol.openRouteFor("remove.bg", "website open karo"))
+        assertEquals(GeminiLiveProtocol.OpenRoute.WEBSITE,
+            GeminiLiveProtocol.openRouteFor("example", "open website example"))
+        // Galat recipient send block, sahi number pass
+        assertTrue(GeminiLiveProtocol.recipientBlockReason(
+            "03001234567 par WhatsApp bhejo",
+            listOf("Ali", "03219876543")) != null)
+        assertTrue(GeminiLiveProtocol.recipientBlockReason(
+            "03001234567 par WhatsApp bhejo",
+            listOf("+92 300 1234567", "message")) == null)
+        assertTrue(GeminiLiveProtocol.recipientBlockReason(
+            "student group mein bhejo", listOf("Student Group")) == null)
+        // Link share banned file task mein, link manga ho to allowed
+        assertTrue(GeminiLiveProtocol.linkShareBlockReason(
+            "image download karke share karo",
+            "https://example.com/img") != null)
+        assertTrue(GeminiLiveProtocol.linkShareBlockReason(
+            "link share karo", "https://example.com") == null)
+        // Direct targets
+        assertEquals("com.whatsapp",
+            GeminiLiveProtocol.shareTargetPackage("WhatsApp"))
+        assertEquals("com.google.android.apps.bard",
+            GeminiLiveProtocol.shareTargetPackage("Gemini"))
+        assertEquals("923001234567@s.whatsapp.net",
+            GeminiLiveProtocol.whatsappJid("+92 300 1234567"))
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
+            .contains("attach_exact_image"))
+        // Phonetic index: icon -> Eyecon foran
+        val apps = listOf(
+            GeminiLiveProtocol.CachedApp("Eyecon", "com.eyecon"),
+            GeminiLiveProtocol.CachedApp("Chrome", "com.android.chrome"),
+        )
+        val idx = GeminiLiveProtocol.buildAppIndex(apps)
+        assertEquals("Eyecon", GeminiLiveProtocol
+            .resolveAppFast("icon", apps, idx)?.label)
+        assertEquals("Chrome", GeminiLiveProtocol
+            .resolveAppFast("krom", apps, idx)?.label)
+        // Wrap + speed labels
+        assertTrue(GeminiLiveProtocol.wrapDrawText(
+            "ye bohat lamba text hai screen par fit hona chahiye", 14,
+        ).size >= 3)
+        assertTrue(GeminiLiveProtocol.speedLabelMatches("2x", "2"))
+        assertTrue(GeminiLiveProtocol.speedLabelMatches("2.0x", "2"))
+        assertFalse(GeminiLiveProtocol.speedLabelMatches("1.5x", "2"))
+        assertTrue(GeminiLiveProtocol.speedLabelMatches("Normal", "1"))
+        assertTrue(GeminiLiveProtocol.mediaRepeatBlock(
+            "MX Player mein gana chalao", "tap_element", true, 2) != null)
+        assertTrue(GeminiLiveProtocol.mediaRepeatBlock(
+            "gana band kar do", "tap_element", true, 2) == null)
+        assertTrue(GeminiLiveProtocol.preferredBrowserPackage(
+            listOf("com.brave.browser", "com.android.chrome"),
+            "website kholo") == "com.brave.browser")
+        assertTrue(GeminiLiveProtocol.preferredBrowserPackage(
+            listOf("com.brave.browser", "com.android.chrome"),
+            "Chrome mein kholo") == "com.android.chrome")
+    }
 }
