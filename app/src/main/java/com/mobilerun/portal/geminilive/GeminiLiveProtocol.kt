@@ -1725,38 +1725,112 @@ object GeminiLiveProtocol {
     }
 
     /**
-     * Search results mein best play candidate: query alfaaz title
-     * mein, ad/sponsored/shorts/install kabhi nahi. Surah Rehman
-     * search karke model atka raha, play hi nahi kiya tha.
+     * Asal play hukum hai? "play Safari", "Safari chalao",
+     * "play Safari on YouTube". Sirf search/download hukum par
+     * deterministic play kabhi nahi chalega.
      */
-    fun pickPlayResult(
+    fun isPlayCommand(task: String): Boolean {
+        val t = " " + task.lowercase()
+            .replace(Regex("[^a-z0-9 ]"), " ") + " "
+        val blocked = listOf(
+            " download ", " offline ", " save ", " pause ",
+            " band kar", " rok do", " stop ",
+        ).any { t.contains(it) }
+        if (blocked) return false
+        return listOf(
+            " play ", " chalao ", " chala do ", " chala dein ",
+            " lagao ", " laga do ", " sunao ", " suna do ",
+            " play karo", " play kar do",
+        ).any { t.contains(it) }
+    }
+
+    /** Play hukum se asal title/query: typed text sab se pakka hai. */
+    fun playQuery(task: String, typedText: String = ""): String {
+        val typed = typedText.trim()
+        if (typed.length >= 2) return typed
+        var q = " " + task.trim() + " "
+        val strip = listOf(
+            "play", "chalao", "chala do", "chala dein", "lagao",
+            "laga do", "sunao", "suna do", "on youtube",
+            "youtube par", "youtube pe", "youtube mein",
+            "youtube", "song", "gana", "music", "video",
+            "karo", "kar do", "please",
+        )
+        for (w in strip) {
+            q = q.replace(Regex("(?i)\\b" + Regex.escape(w) + "\\b"), " ")
+        }
+        return q.replace(Regex("\\s+"), " ").trim()
+    }
+
+    /**
+     * Search results ranked: query alfaaz title mein, ad/sponsored/
+     * shorts/install kabhi nahi. Safari jaisa ek lafz bhi pakka
+     * match hai; official/audio/full lambi video ko tarjeeh.
+     */
+    fun pickPlayResults(
         elements: List<ElementSummary>, query: String,
-    ): ElementSummary? {
-        val words = query.lowercase()
+        limit: Int = 3,
+    ): List<ElementSummary> {
+        val cleanQuery = playQuery(query)
+        val words = cleanQuery.lowercase()
             .replace(Regex("[^a-z0-9 ]"), " ").split(" ")
-            .filter { it.length >= 3 && it !in setOf(
-                "play", "chalao", "youtube", "video", "song", "music") }
-        if (words.isEmpty()) return null
+            .filter { it.length >= 3 }
+        if (words.isEmpty()) return emptyList()
+        val phrase = words.joinToString(" ")
         return elements.filter { e ->
             val hay = (e.label + " " + (e.viewId ?: "")).lowercase()
-            e.label.length >= 8 && e.clickable &&
-                listOf("sponsored", "advertisement", "install",
-                    "play now", "shorts", "skip ad").none { hay.contains(it) }
+            e.label.length >= 4 && !e.editable &&
+                (e.clickable || (e.rect?.let {
+                    it.right - it.left >= 300 &&
+                        it.bottom - it.top >= 80
+                } ?: false)) &&
+                listOf(
+                    "sponsored", "advertisement", "install",
+                    "play now", "shorts", "skip ad", "ad ·",
+                    "visit advertiser",
+                ).none { hay.contains(it) }
         }.map { e ->
             val hay = e.label.lowercase()
-            e to words.count { hay.contains(it) }
+                .replace(Regex("[^a-z0-9 ]"), " ")
+            val matched = words.count { hay.contains(it) }
+            var score = matched * 20
+            if (phrase.length >= 3 && hay.contains(phrase)) score += 40
+            if (matched == words.size) score += 25
+            if (listOf("official", "audio", "full", "lyrics")
+                    .any { hay.contains(it) }) score += 6
+            if (listOf("remix", "cover", "slowed", "reverb", "status")
+                    .any { hay.contains(it) }) score -= 8
+            // Duration label mein ho to bohat chhoti clip peeche.
+            val dur = Regex("(?:(\\d+):)?(\\d{1,2}):(\\d{2})")
+                .find(e.label)
+            if (dur != null) {
+                val secs = (dur.groupValues[1].toIntOrNull() ?: 0) * 3600 +
+                    dur.groupValues[2].toInt() * 60 +
+                    dur.groupValues[3].toInt()
+                if (secs in 1 until 75) score -= 15
+                if (secs >= 120) score += 5
+            }
+            e to score
         }.filter { it.second > 0 }
             .sortedWith(compareByDescending<Pair<ElementSummary, Int>> {
                 it.second
-            }.thenBy { it.first.index })
-            .firstOrNull()?.first
+            }.thenBy { it.first.rect?.top ?: it.first.index }
+                .thenBy { it.first.index })
+            .distinctBy { it.first.label.lowercase().trim() }
+            .take(limit.coerceAtLeast(1))
+            .map { it.first }
     }
+
+    fun pickPlayResult(
+        elements: List<ElementSummary>, query: String,
+    ): ElementSummary? = pickPlayResults(elements, query, 1).firstOrNull()
 
     /** Task play/search wala hai? */
     fun isPlayTask(task: String): Boolean {
+        if (isPlayCommand(task)) return true
         val t = task.lowercase()
-        return listOf("play", "chalao", "chala do", "sunao", "surah",
-            "song", "gana", "music", "video").any { t.contains(it) }
+        return listOf("surah", "song", "gana", "music", "video")
+            .any { t.contains(it) }
     }
 
     /**

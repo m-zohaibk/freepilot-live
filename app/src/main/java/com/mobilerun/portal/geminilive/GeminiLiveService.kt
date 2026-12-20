@@ -248,6 +248,8 @@ class GeminiLiveService : Service() {
     @Volatile private var lastToolWasOpenApp = false
     @Volatile private var confirmDialogOpen = false
     @Volatile private var toolRunning = false
+    // Deterministic play: ek result ek dafa (60s), loop nahi.
+    private val playAttemptedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
     // App the current task belongs to; a browser redirect away from it
     // (ad click) auto-recovers with press_back. Null = unknown, no recovery.
     @Volatile private var expectedPackage: String? = null
@@ -2205,6 +2207,38 @@ class GeminiLiveService : Service() {
                         actionTask = actionTaskActive,
                     )
                 ) continue
+                // Play hukum + results samne + model atka:
+                // deterministic play khud, nudge ka wait nahi.
+                if (GeminiLiveProtocol.isPlayCommand(
+                        taskInstruction,
+                    ) && !toolRunning
+                ) {
+                    val snap0 = runCatching {
+                        captureSnapshotFresh()
+                    }.getOrDefault(emptyList())
+                    val cand0 = GeminiLiveProtocol.pickPlayResult(
+                        summaries(snap0),
+                        GeminiLiveProtocol.playQuery(
+                            taskInstruction,
+                        ),
+                    )
+                    if (cand0 != null) {
+                        toolRunning = true
+                        try {
+                            val r = deterministicPlayAfterSearch("")
+                            GeminiLiveLog.log(
+                                "Watchdog deterministic play: $r",
+                            )
+                            if (r.contains("PLAY HO GAYA")) {
+                                lastActivityMs =
+                                    System.currentTimeMillis()
+                                continue
+                            }
+                        } finally {
+                            toolRunning = false
+                        }
+                    }
+                }
                 nudgesUsed++
                 lastActivityMs = now
                 val snap = runCatching { captureSnapshot() }
@@ -2776,6 +2810,139 @@ class GeminiLiveService : Service() {
     }
 
 
+
+    /**
+     * PLAY hukum deterministic: search submit ke baad model ke
+     * wait par nahi rukna. Results aate hi best non-ad result
+     * khud tap, playing verify; na chale to play button ek dafa,
+     * phir back karke dusra result. "play Safari" par sirf
+     * search karke atakna yahin khatam hota hai.
+     */
+    private fun deterministicPlayAfterSearch(typedText: String): String {
+        val task = taskInstruction.ifBlank { lastUserInstruction }
+        if (!GeminiLiveProtocol.isPlayCommand(task)) return ""
+        val pkg = currentPackage()?.lowercase() ?: ""
+        // Sirf YouTube/YouTube Music ke andar; Chrome search
+        // results par galti se tap kabhi nahi.
+        if (!pkg.contains("youtube")) return ""
+        val query = GeminiLiveProtocol.playQuery(task, typedText)
+        if (query.isBlank()) return ""
+        GeminiLiveLog.log(
+            "Deterministic play: query='$query' pkg=$pkg, " +
+                "results ka wait karke best result khud tap karunga",
+        )
+        // Results load honay ka wait (max ~6s), candidate milte hi tap.
+        var candidates: List<GeminiLiveProtocol.ElementSummary> =
+            emptyList()
+        val deadline = System.currentTimeMillis() + 6000
+        while (System.currentTimeMillis() < deadline && running.get()) {
+            lastActivityMs = System.currentTimeMillis()
+            val snap = captureSnapshotFresh()
+            val rawCandidates = GeminiLiveProtocol.pickPlayResults(
+                summaries(snap), query, limit = 3,
+            )
+            candidates = rawCandidates.filter { cand ->
+                val key = task.lowercase() + "|" +
+                    cand.label.lowercase().trim()
+                val at = playAttemptedAt[key] ?: 0L
+                System.currentTimeMillis() - at > 60000
+            }
+            if (candidates.isNotEmpty()) break
+            // Results hain lekin sab try ho chuke: 6s wait bekaar.
+            if (rawCandidates.isNotEmpty()) break
+            Thread.sleep(300)
+        }
+        if (candidates.isEmpty()) {
+            GeminiLiveLog.log(
+                "Deterministic play: '$query' ka koi non-ad " +
+                    "result nahi mila",
+            )
+            return " PLAY ABHI BAAKI: '$query' ka best non-ad " +
+                "result khud tap karke playing verify karo, " +
+                "search par rukna mana hai."
+        }
+        for ((attempt, cand) in candidates.withIndex()) {
+            if (!running.get()) break
+            val snap = captureSnapshotFresh()
+            val element = snap.firstOrNull { it.index == cand.index }
+                ?: snap.firstOrNull {
+                    it.label.equals(cand.label, ignoreCase = true)
+                } ?: continue
+            val key = task.lowercase() + "|" +
+                cand.label.lowercase().trim()
+            playAttemptedAt[key] = System.currentTimeMillis()
+            GeminiLiveLog.log(
+                "Deterministic play attempt ${attempt + 1}: " +
+                    "index=${element.index} '${element.label}' tap",
+            )
+            val tapResult = performTap(
+                element, false, "Deterministic play result",
+            )
+            // Video khulne + autoplay ka wait, media state verify.
+            var playing = false
+            var evidence = ""
+            val playDeadline = System.currentTimeMillis() + 4000
+            while (System.currentTimeMillis() < playDeadline) {
+                lastActivityMs = System.currentTimeMillis()
+                val state = mediaPlayingState()
+                playing = state.first
+                evidence = state.second
+                if (playing) break
+                Thread.sleep(400)
+            }
+            if (!playing) {
+                // Paused khula hai to play button EK dafa.
+                val playBtn = captureSnapshotFresh().firstOrNull {
+                    GeminiLiveProtocol.isPlayPauseToggle(
+                        it.label,
+                        it.node.nodeInfo.viewIdResourceName,
+                    ) && it.label.trim().lowercase()
+                        .startsWith("play")
+                }
+                if (playBtn != null) {
+                    GeminiLiveLog.log(
+                        "Deterministic play: paused hai, play " +
+                            "button index=${playBtn.index} ek dafa tap",
+                    )
+                    performTap(playBtn, false, "Deterministic play button")
+                    val retryDeadline =
+                        System.currentTimeMillis() + 3000
+                    while (System.currentTimeMillis() < retryDeadline) {
+                        val state = mediaPlayingState()
+                        playing = state.first
+                        evidence = state.second
+                        if (playing) break
+                        Thread.sleep(400)
+                    }
+                }
+            }
+            if (playing) {
+                GeminiLiveLog.log(
+                    "Deterministic play VERIFY: '${cand.label}' " +
+                        "chal raha hai ($evidence)",
+                )
+                return " PLAY HO GAYA VERIFY: best result " +
+                    "'${cand.label}' khud tap kiya, media chal " +
+                    "raha hai ($evidence). Dobara tap mat karo, " +
+                    "done bolo."
+            }
+            GeminiLiveLog.log(
+                "Deterministic play attempt ${attempt + 1} fail: " +
+                    "tap='$tapResult' playing=false $evidence",
+            )
+            if (attempt < candidates.lastIndex) {
+                GestureController.performGlobalAction(
+                    AccessibilityService.GLOBAL_ACTION_BACK,
+                )
+                Thread.sleep(900)
+            }
+        }
+        return " PLAY VERIFY NAHI HUA: best results khud tap " +
+            "kiye lekin media chalna verify nahi hua. Screen " +
+            "dekh kar play button ek dafa tap karo ya dusra " +
+            "result kholo, search dobara mat karo."
+    }
+
     /** Asal animated GIF online (Openverse/Wikimedia) la kar chalao. */
     private fun showGifTool(queryRaw: String): String {
         val query = GeminiLiveProtocol.gifSearchQuery(queryRaw)
@@ -3099,8 +3266,11 @@ class GeminiLiveService : Service() {
                     if (args.has("clear")) args.optBoolean("clear") else true,
                 )
                 "tap_send" -> tapSend()
-                "press_enter" -> pressEnter("search")
-                "ime_action" -> pressEnter(args.optString("action", "search"))
+                "press_enter" -> pressEnter("search") +
+                    deterministicPlayAfterSearch("")
+                "ime_action" -> pressEnter(
+                    args.optString("action", "search"),
+                ) + deterministicPlayAfterSearch("")
                 "scroll" -> scrollTool(
                     args.optString("direction", "down"), args.optInt("index", -1),
                     args.optString("amount", "bara"),
@@ -4343,14 +4513,20 @@ class GeminiLiveService : Service() {
         Thread.sleep(150)
         val submitResult = pressEnter("search")
         GeminiLiveLog.log("Search auto-submit: $submitResult")
-        val playStep = if (
-            GeminiLiveProtocol.isPlayTask(
-                taskInstruction.ifBlank { lastUserInstruction })
-        ) {
-            " SEARCH HO GAYI, AB RUKNA MANA: results load hotay hi " +
-                "best non-ad result tap karke play karo, playing " +
-                "verify tab done."
-        } else ""
+        // Play hukum ho to deterministic: results aate hi best
+        // result khud tap + playing verify, model wait nahi.
+        val playStep = deterministicPlayAfterSearch(text)
+            .ifBlank {
+                if (GeminiLiveProtocol.isPlayTask(
+                        taskInstruction.ifBlank {
+                            lastUserInstruction
+                        })
+                ) {
+                    " SEARCH HO GAYI, AB RUKNA MANA: results " +
+                        "load hotay hi best non-ad result tap " +
+                        "karke play karo, playing verify tab done."
+                } else ""
+            }
         return "typed ('${actual ?: text}') + search submit: " +
             "$submitResult$playStep"
     }

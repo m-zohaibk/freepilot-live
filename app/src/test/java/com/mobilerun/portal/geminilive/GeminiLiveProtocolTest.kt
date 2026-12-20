@@ -3272,6 +3272,41 @@ class GeminiLiveProtocolTest {
     }
 
     @org.junit.Test
+    fun playSafariDeterministicPick() {
+        fun el(i: Int, label: String) =
+            GeminiLiveProtocol.ElementSummary(
+                i, label, "android.view.ViewGroup", false, false, null,
+                GeminiLiveProtocol.IntRect(0, i * 300, 1080, i * 300 + 280),
+                true)
+        // Play hukum pehchan, search/download par nahi.
+        assertTrue(GeminiLiveProtocol.isPlayCommand("play Safari"))
+        assertTrue(GeminiLiveProtocol.isPlayCommand(
+            "play Safari on YouTube"))
+        assertTrue(GeminiLiveProtocol.isPlayCommand("Safari chalao"))
+        assertFalse(GeminiLiveProtocol.isPlayCommand(
+            "search Safari on YouTube"))
+        assertFalse(GeminiLiveProtocol.isPlayCommand(
+            "download Safari song"))
+        assertEquals("Safari", GeminiLiveProtocol.playQuery(
+            "play Safari on YouTube"))
+        assertEquals("Safari", GeminiLiveProtocol.playQuery(
+            "play Safari on YouTube", "Safari"))
+        val els = listOf(
+            el(1, "Sponsored Safari travel app install"),
+            el(2, "Safari song status 0:30"),
+            el(3, "Safari Official Audio Song 3:42"),
+            el(4, "Safari remix slowed reverb 2:10"),
+            el(5, "Jungle safari animals documentary 12:05"),
+        )
+        val ranked = GeminiLiveProtocol.pickPlayResults(
+            els, "Safari", limit = 3)
+        assertEquals(3, ranked.first().index)
+        assertTrue(ranked.none { it.index == 1 })
+        assertEquals(3, GeminiLiveProtocol.pickPlayResult(
+            els, "play Safari on YouTube")?.index)
+    }
+
+    @org.junit.Test
     fun sliderToolPillPercentPickAndThumb() {
         // Range percent / value mapping.
         assertEquals(46, GeminiLiveProtocol.rangePercent(0f, 100f, 46f))
