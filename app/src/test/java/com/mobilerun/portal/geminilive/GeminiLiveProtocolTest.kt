@@ -4250,6 +4250,39 @@ class GeminiLiveProtocolTest {
     }
 
     @Test
+    fun videoLinkCopyEkDafaRepeatBanned() {
+        // Copy checkpoint banta hai.
+        assertEquals(
+            "video link copy ho gaya",
+            GeminiLiveProtocol.checkpointForTool(
+                "copy_video_link", "{}",
+                "EXACT VIDEO LINK COPY HO GAYA (verify): " +
+                    "https://youtu.be/1OAjeECW90E",
+            ),
+        )
+        // Ek success ke baad copy dobara band (5 dafa wala bug).
+        assertTrue(GeminiLiveProtocol.shouldBlockRepeat(
+            "copy_video_link", 1, 1, "video download karo"))
+        assertFalse(GeminiLiveProtocol.shouldBlockRepeat(
+            "copy_video_link", 0, 0, "video download karo"))
+        // User khud dobara bole to jaiz.
+        assertFalse(GeminiLiveProtocol.shouldBlockRepeat(
+            "copy_video_link", 1, 1, "link dobara copy karo"))
+        val cp = listOf("video link copy ho gaya")
+        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
+            "copy_video_link", "{}", cp, 1,
+            "video download karo") != null)
+        // Share > Copy link tap se bhi repeat band.
+        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
+            "tap_by_label", "{label:Copy link}", cp, 0,
+            "video download karo") != null)
+        // Agla step (download) band nahi.
+        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
+            "download_video", "{}", cp, 0,
+            "video download karo") == null)
+    }
+
+    @Test
     fun workflowStateHoChukaStepDobaraNahi() {
         val cp = listOf("link paste ho gaya", "search submit (enter) ho gaya")
         // Search ho gaya, enter/search dobara roka.

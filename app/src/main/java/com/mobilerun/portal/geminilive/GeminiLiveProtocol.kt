@@ -6957,6 +6957,13 @@ object GeminiLiveProtocol {
             } else {
                 null
             }
+            "copy_video_link" -> if (
+                r.contains("exact video link copy")
+            ) {
+                "video link copy ho gaya"
+            } else {
+                null
+            }
             "tap_send" -> "message send ho gaya"
             "download_video" -> if (r.contains("DOWNLOAD MUKAMMAL")) {
                 "download complete ho gaya"
@@ -7082,8 +7089,14 @@ object GeminiLiveProtocol {
         instruction: String,
     ): Boolean {
         if (instructionAsksMultiple(instruction)) return false
+        // User khud dobara copy bole to copy jaiz hai.
+        if (toolName == "copy_video_link" && listOf(
+                "dobara copy", "copy again", "link dobara",
+            ).any { instruction.lowercase().contains(it) }
+        ) return false
         return when (toolName) {
-            "take_photo", "tap_send" -> toolSuccessCount >= 1
+            "take_photo", "tap_send", "copy_video_link" ->
+                toolSuccessCount >= 1
             "flip_camera" -> toolSuccessCount >= 2
             else -> signatureSuccessCount >= 3
         }
@@ -7110,6 +7123,7 @@ object GeminiLiveProtocol {
             "dobara search", "dobara submit", "refresh karo",
             "refresh kar do", "reload karo", "page refresh",
             "again search", "search again",
+            "dobara copy", "copy again", "link dobara",
         ).any { lower.contains(it) }
         if (userOrderedRedo) return null
         fun block(step: String, next: String) =
@@ -7147,6 +7161,23 @@ object GeminiLiveProtocol {
                 "Results samne hain, sahi result exact tap karo.",
             )
         }
+        // Video link copy ek dafa (1.3.4): copy 5 dafa repeat ho
+        // raha tha, checkpoint hi nahi banta tha. Copy ho gaya to
+        // copy_video_link aur Share>Copy link tap dono band,
+        // seedha agla step.
+        if (done.contains("video link copy") &&
+            (toolName == "copy_video_link" ||
+                (toolName in setOf(
+                    "tap_element", "tap", "tap_by_label",
+                ) && args.contains("copy")))
+        ) {
+            return block(
+                "video link copy",
+                "AGLA STEP SIRF: download_video call karo ya " +
+                    "download site par wahi copied link paste " +
+                    "karo. Dobara copy/Share mat kholo.",
+            )
+        }
         // Link paste/type ho gaya: wahi link dobara nahi.
         if (done.contains("link paste") &&
             toolName in setOf("paste", "type_text") &&
@@ -7178,7 +7209,7 @@ object GeminiLiveProtocol {
         // 3 dafa wala purana guard bohat late tha.
         if (signatureSuccessCount >= 1 && toolName in setOf(
                 "paste", "type_text", "press_enter", "ime_action",
-                "open_url",
+                "open_url", "copy_video_link",
             )
         ) {
             return block(

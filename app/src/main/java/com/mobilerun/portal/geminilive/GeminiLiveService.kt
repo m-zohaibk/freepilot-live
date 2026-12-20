@@ -190,6 +190,11 @@ class GeminiLiveService : Service() {
     @Volatile private var siteWorkflows:
         Map<String, GeminiLiveProtocol.SiteWorkflow> = emptyMap()
     @Volatile private var taskLink: String = ""
+    // Copy ek dafa (1.3.4): verified copy dobara nahi, fail try
+    // bhi had mein (5 dafa copy repeat ho raha tha).
+    @Volatile private var copiedLinkVerified = false
+    @Volatile private var copyLinkFailures = 0
+    @Volatile private var copyLinkFailPackage: String? = null
     @Volatile private var adRecoveriesThisTask = 0
     // Ad-redirect state machine (1.1.3): original page checkpoint,
     // banned ad button, new-tab ad close karke wapas.
@@ -222,6 +227,9 @@ class GeminiLiveService : Service() {
         checkpoints = emptyList()
         siteWorkflows = emptyMap()
         taskLink = ""
+        copiedLinkVerified = false
+        copyLinkFailures = 0
+        copyLinkFailPackage = null
         stepsDone.clear()
         recentToolSignatures.clear()
         trajectory.clear()
@@ -6763,9 +6771,48 @@ class GeminiLiveService : Service() {
             allElementTexts() +
                 captureSnapshotFresh().map { it.label },
         )
+        val explicitRedo = listOf(
+            "dobara copy", "copy again", "link dobara",
+        ).any {
+            (taskInstruction + " " + lastUserInstruction)
+                .lowercase().contains(it)
+        }
+        // Copy ho chuka hai aur screen par naya alag video nahi:
+        // dobara copy/Share bilkul nahi, seedha agla step.
+        if (copiedLinkVerified && taskLink.isNotBlank() &&
+            !explicitRedo &&
+            (screenUrl == null || screenUrl == taskLink)
+        ) {
+            GeminiLiveLog.log(
+                "Copy video link repeat roka: ek dafa verify " +
+                    "ho chuka, agla step",
+            )
+            return "YE HO CHUKA HAI: video link ek dafa copy+" +
+                "verify ho chuka hai: $taskLink. Dobara copy " +
+                "MANA hai. AGLA STEP SIRF: download_video call " +
+                "karo ya download site par yahi link paste karo."
+        }
+        // Fail try had mein: wahi screen par 2 fail ke baad Share
+        // baar baar nahi khulega. App/screen badal jaye to nayi
+        // koshish jaiz hai.
+        if (screenUrl == null && copyLinkFailures >= 2 &&
+            currentPackage() == copyLinkFailPackage
+        ) {
+            GeminiLiveLog.log(
+                "Copy video link repeat roka: 2 fail try ho " +
+                    "chuki, wahi screen",
+            )
+            return "YE HO CHUKA HAI: link copy 2 dafa try ho " +
+                "chuka aur verify nahi hua. Wahi screen par " +
+                "dobara copy/Share MANA hai. Video page kholo " +
+                "ya user se bolo video khol kar dobara bole, " +
+                "link guess mat karo."
+        }
         if (screenUrl != null) {
             setClipboardVerified(screenUrl)
             taskLink = screenUrl
+            copiedLinkVerified = true
+            copyLinkFailures = 0
             GeminiLiveLog.log(
                 "Copy video link VERIFY: screen se exact URL $screenUrl",
             )
@@ -6785,6 +6832,8 @@ class GeminiLiveService : Service() {
             return true
         }
         if (!findAndTap("Share", "share")) {
+            copyLinkFailures++
+            copyLinkFailPackage = currentPackage()
             return "LINK COPY NAHI HUA: Share button screen par nahi " +
                 "mila. Video kholo, phir copy_video_link dobara call " +
                 "karo. Link guess/type mat karo."
@@ -6794,6 +6843,8 @@ class GeminiLiveService : Service() {
             "Copy link", "Copy URL", "Copy", "Link copy",
         )
         if (!copied) {
+            copyLinkFailures++
+            copyLinkFailPackage = currentPackage()
             return "LINK COPY NAHI HUA: share sheet mein Copy link " +
                 "option nahi mila, screen parh kar wahi option tap " +
                 "karo. Link guess/type mat karo."
@@ -6804,6 +6855,8 @@ class GeminiLiveService : Service() {
             val url = GeminiLiveProtocol.extractVideoUrl(listOf(clip))
             if (url != null) {
                 taskLink = url
+                copiedLinkVerified = true
+                copyLinkFailures = 0
                 GeminiLiveLog.log(
                     "Copy video link VERIFY: clipboard exact URL $url",
                 )
@@ -6812,6 +6865,8 @@ class GeminiLiveService : Service() {
                     "link paste karo, dusra link type mat karo."
             }
         }
+        copyLinkFailures++
+        copyLinkFailPackage = currentPackage()
         return "LINK COPY VERIFY NAHI HUA: clipboard mein video URL " +
             "nahi aya. Dobara copy_video_link call karo, guess link " +
             "paste mat karo."
