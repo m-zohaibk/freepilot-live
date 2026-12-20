@@ -73,6 +73,15 @@ class GeminiLiveActivity : AppCompatActivity() {
             0, span.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
         )
         logView.append(span)
+        // Log cap: lambi session mein memory/UI slow na ho.
+        val text = logView.text
+        if (text.length > 60_000) {
+            logView.text = text.subSequence(text.length - 40_000,
+                text.length)
+        }
+        // Auto-scroll aakhri line par.
+        val scroll = logView.parent as? android.widget.ScrollView
+        scroll?.post { scroll.fullScroll(android.view.View.FOCUS_DOWN) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

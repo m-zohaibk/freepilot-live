@@ -4582,6 +4582,88 @@ object GeminiLiveProtocol {
         return words.joinToString(" ").ifBlank { "funny cat" }
     }
 
+    /** Query variants: asal, aakhri lafz (cat), pehla+topic. */
+    fun gifQueryVariants(query: String): List<String> {
+        val q = query.trim().lowercase()
+        val words = q.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val out = linkedSetOf(q)
+        if (words.size > 1) {
+            out.add(words.last())
+            out.add(words.takeLast(2).joinToString(" "))
+            out.add(words.first() + " " + words.last())
+        }
+        return out.filter { it.isNotBlank() }
+    }
+
+    /** Bytes asal animated GIF/WebP hain ya static? */
+    fun isAnimatedImageBytes(bytes: ByteArray): Boolean {
+        if (bytes.size < 20) return false
+        val head = String(bytes, 0, minOf(16, bytes.size),
+            Charsets.US_ASCII)
+        if (head.startsWith("GIF8")) {
+            // NETSCAPE2.0 loop ya 2+ image descriptor = animated.
+            val text = String(bytes, Charsets.ISO_8859_1)
+            if (text.contains("NETSCAPE2.0")) return true
+            var frames = 0
+            for (i in 13 until bytes.size - 1) {
+                if (bytes[i] == 0x2C.toByte() &&
+                    bytes[i + 1].toInt() in 0..255) frames++
+                if (frames > 40) return true
+            }
+            return bytes.size > 20_000
+        }
+        if (head.startsWith("RIFF") && head.contains("WEBP")) {
+            return String(bytes, Charsets.ISO_8859_1).contains("ANIM")
+        }
+        return false
+    }
+
+    fun gifContentTypeOk(contentType: String?): Boolean {
+        val ct = contentType?.lowercase().orEmpty()
+        return ct.isBlank() || ct.contains("image/gif") ||
+            ct.contains("image/webp") ||
+            ct.contains("application/octet-stream")
+    }
+
+    /** GifSnap JSON se animated preview + full url candidates. */
+    fun parseGifSnapUrls(json: String): List<String> {
+        val out = mutableListOf<String>()
+        runCatching {
+            val data = org.json.JSONObject(json).optJSONArray("data")
+                ?: return emptyList()
+            for (i in 0 until data.length()) {
+                val item = data.getJSONObject(i)
+                val prev = item.optJSONObject("animated_preview")
+                val prevUrl = prev?.optString("url").orEmpty()
+                val mime = prev?.optString("mime_type").orEmpty()
+                if (prevUrl.startsWith("http") &&
+                    (mime.contains("gif") || mime.contains("webp"))) {
+                    out.add(prevUrl)
+                }
+                val url = item.optString("url")
+                if (url.startsWith("http")) out.add(url)
+            }
+        }
+        return out.distinct()
+    }
+
+    /** Openverse JSON se sirf .gif urls (extension=gif ke sath). */
+    fun parseOpenverseGifUrls(json: String): List<String> {
+        val out = mutableListOf<String>()
+        runCatching {
+            val results = org.json.JSONObject(json)
+                .optJSONArray("results") ?: return emptyList()
+            for (i in 0 until results.length()) {
+                val item = results.getJSONObject(i)
+                for (key in listOf("url", "foreign_landing_url")) {
+                    val u = item.optString(key)
+                    if (u.lowercase().contains(".gif")) out.add(u)
+                }
+            }
+        }
+        return out.distinct()
+    }
+
     // ---- Exact workflow guards (1.1.4, pure, unit tested) ----
 
     enum class OpenRoute { APP, WEBSITE }
@@ -4996,9 +5078,60 @@ object GeminiLiveProtocol {
      * Pick the input field to type into when nothing is focused: a search field
      * wins (search flows are the common case), then the widest editable field.
      */
+    /** Browser URL/address bar pehchan (page input nahi hai). */
+    fun isBrowserUrlBar(label: String, viewId: String?): Boolean {
+        val hay = (label + " " + (viewId ?: "")).lowercase()
+        return listOf(
+            "url_bar", "url bar", "address bar", "omnibox",
+            "search_box_text", "location_bar", "toolbar_url",
+            "search or type url", "search or type web address",
+        ).any { hay.contains(it) }
+    }
+
+    /**
+     * Target option screen par samne ho to scroll band, exact tap.
+     * MP3/MP4/quality jaisay format lafz instruction se nikalo.
+     */
+    fun visibleTargetLabel(
+        instruction: String, labels: List<String>,
+    ): String? {
+        val t = instruction.lowercase()
+        val targets = listOf(
+            "mp3", "mp4", "m4a", "wav", "webm", "1080p", "720p",
+            "480p", "360p", "144p", "4k", "hd", "full hd",
+        ).filter { Regex("\\b" + Regex.escape(it) + "\\b")
+            .containsMatchIn(t) }
+        if (targets.isEmpty()) return null
+        return labels.firstOrNull { label ->
+            val l = label.trim().lowercase()
+            targets.any { target ->
+                l == target || l.startsWith("$target ") ||
+                    l.startsWith("$target.") ||
+                    Regex("\\b" + Regex.escape(target) + "\\b")
+                        .containsMatchIn(l)
+            }
+        }
+    }
+
+    /** Paste permission dialog hai? Allow tap karna hai. */
+    fun isPastePermissionDialog(labels: List<String>): Boolean {
+        val hay = labels.joinToString(" ").lowercase()
+        val pasteWords = hay.contains("paste") ||
+            hay.contains("clipboard")
+        val allowWords = labels.any {
+            it.trim().lowercase() in
+                setOf("allow", "allow paste", "paste allow karo")
+        }
+        return pasteWords && allowWords
+    }
+
     fun pickInputField(candidates: List<InputCandidate>): InputCandidate? {
-        val usable = candidates.filter { it.editable && it.visible && it.enabled }
+        var usable = candidates.filter { it.editable && it.visible && it.enabled }
         if (usable.isEmpty()) return null
+        // Page ka input maujood ho to URL bar kabhi nahi (link
+        // website ke andar paste hona hai, address bar mein nahi).
+        val pageInputs = usable.filter { !isBrowserUrlBar(it.label, it.viewId) }
+        if (pageInputs.isNotEmpty()) usable = pageInputs
         usable.firstOrNull { it.focused }?.let { return it }
         return usable.maxWithOrNull(
             compareBy<InputCandidate> { if (isSearchField(it.label, it.viewId)) 1 else 0 }

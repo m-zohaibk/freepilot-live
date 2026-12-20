@@ -4023,6 +4023,48 @@ class GeminiLiveProtocolTest {
     }
 
     @Test
+    fun gifSources122() {
+        assertEquals(listOf("funny cat", "cat"),
+            GeminiLiveProtocol.gifQueryVariants("funny cat"))
+        val snap = """{"data":[{"url":"https://x/full.gif",
+            "animated_preview":{"url":"https://x/prev.webp",
+            "mime_type":"image/webp"}},
+            {"url":"https://x/two.gif"}]}"""
+        assertEquals(
+            listOf("https://x/prev.webp", "https://x/full.gif",
+                "https://x/two.gif"),
+            GeminiLiveProtocol.parseGifSnapUrls(snap))
+        val ov = """{"results":[{"url":"https://x/a.jpg"},
+            {"url":"https://x/b.gif"}]}"""
+        assertEquals(listOf("https://x/b.gif"),
+            GeminiLiveProtocol.parseOpenverseGifUrls(ov))
+        val gif = ("GIF89a" + "x".repeat(100) + "NETSCAPE2.0" +
+            "y".repeat(100)).toByteArray(Charsets.ISO_8859_1)
+        assertTrue(GeminiLiveProtocol.isAnimatedImageBytes(gif))
+        assertTrue(!GeminiLiveProtocol.isAnimatedImageBytes(
+            "GIF89a12345678901234".toByteArray()))
+        assertTrue(GeminiLiveProtocol.gifContentTypeOk("image/gif"))
+        assertTrue(!GeminiLiveProtocol.gifContentTypeOk("text/html"))
+    }
+
+    @Test
+    fun pasteAndTarget122() {
+        assertTrue(GeminiLiveProtocol.isBrowserUrlBar(
+            "Search or type URL", "com.android.chrome:id/url_bar"))
+        assertTrue(!GeminiLiveProtocol.isBrowserUrlBar(
+            "Paste link here", null))
+        assertTrue(GeminiLiveProtocol.isPastePermissionDialog(
+            listOf("Allow this site to paste?", "Allow", "Block")))
+        assertEquals("MP3",
+            GeminiLiveProtocol.visibleTargetLabel(
+                "MP3 choose karo download",
+                listOf("MP4", "MP3", "WEBM")))
+        assertEquals(null,
+            GeminiLiveProtocol.visibleTargetLabel(
+                "scroll karo", listOf("MP3")))
+    }
+
+    @Test
     fun downloadPageBrain121() {
         fun el(i: Int, label: String, top: Int = 800) =
             GeminiLiveProtocol.ElementSummary(

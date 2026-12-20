@@ -2943,72 +2943,170 @@ class GeminiLiveService : Service() {
             "result kholo, search dobara mat karo."
     }
 
-    /** Asal animated GIF online (Openverse/Wikimedia) la kar chalao. */
+    private val gifCache = object : LinkedHashMap<String, ByteArray>(
+        8, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, ByteArray>,
+        ) = size > 8
+    }
+
+    private fun gifDiskCache(query: String): java.io.File {
+        val dir = java.io.File(cacheDir, "gif-cache").apply { mkdirs() }
+        val name = query.lowercase().replace(Regex("[^a-z0-9]+"), "-")
+        return java.io.File(dir, "$name.gif")
+    }
+
+    /** Asal animated GIF: GifSnap -> Openverse -> Wikimedia. */
     private fun showGifTool(queryRaw: String): String {
         val query = GeminiLiveProtocol.gifSearchQuery(queryRaw)
-        val urls = mutableListOf<String>()
-        // Openverse: no-signup free image search, gif filter.
-        runCatching {
-            val q = java.net.URLEncoder.encode(query, "UTF-8")
-            val json = httpGetText(
-                "https://api.openverse.org/v1/images/?q=$q" +
-                    "&license_type=all&filter_dead=false&page_size=20",
-            )
-            val results = JSONObject(json).optJSONArray("results")
-            if (results != null) {
-                for (i in 0 until results.length()) {
-                    val u = results.getJSONObject(i).optString("url")
-                    if (u.lowercase().contains(".gif")) urls.add(u)
+        // Cache pehle (memory phir disk).
+        val cached = synchronized(gifCache) { gifCache[query] }
+            ?: runCatching {
+                val f = gifDiskCache(query)
+                if (f.exists() && f.length() in 1..6_000_000) {
+                    f.readBytes().takeIf {
+                        GeminiLiveProtocol.isAnimatedImageBytes(it)
+                    }
+                } else null
+            }.getOrNull()
+        if (cached != null && gifOverlay?.showGif(cached) == true) {
+            GeminiLiveLog.log("Show GIF cache hit '$query' " +
+                "bytes=${cached.size} shown=true")
+            return "ASAL ANIMATED GIF screen par chala diya " +
+                "('$query', cache, verify shown=true). Done bolo."
+        }
+        val tried = mutableListOf<String>()
+        for (variant in GeminiLiveProtocol.gifQueryVariants(query)) {
+            val sources = mutableListOf<Pair<String, List<String>>>()
+            // 1) GifSnap: free no-key animated GIF search.
+            runCatching {
+                val q = java.net.URLEncoder.encode(variant, "UTF-8")
+                val json = httpGetText(
+                    "https://gifsnap.com/api/v1/gifs/search" +
+                        "?q=$q&page=1&limit=25")
+                sources.add("gifsnap" to
+                    GeminiLiveProtocol.parseGifSnapUrls(json))
+            }.onFailure {
+                GeminiLiveLog.log("Show GIF gifsnap fail " +
+                    "'$variant': ${it.message}")
+            }
+            // 2) Openverse extension=gif (pehle filter hi nahi tha).
+            runCatching {
+                val q = java.net.URLEncoder.encode(variant, "UTF-8")
+                val json = httpGetText(
+                    "https://api.openverse.org/v1/images/?q=$q" +
+                        "&extension=gif&filter_dead=false" +
+                        "&page_size=20")
+                sources.add("openverse" to
+                    GeminiLiveProtocol.parseOpenverseGifUrls(json))
+            }.onFailure {
+                GeminiLiveLog.log("Show GIF openverse fail " +
+                    "'$variant': ${it.message}")
+            }
+            // 3) Wikimedia Commons gif files.
+            runCatching {
+                val q = java.net.URLEncoder.encode(
+                    "$variant filetype:gif", "UTF-8")
+                val json = httpGetText(
+                    "https://commons.wikimedia.org/w/api.php" +
+                        "?action=query&generator=search" +
+                        "&gsrsearch=$q&gsrnamespace=6&gsrlimit=20" +
+                        "&prop=imageinfo&iiprop=url|mime&format=json")
+                val urls = mutableListOf<String>()
+                val pages = JSONObject(json).optJSONObject("query")
+                    ?.optJSONObject("pages")
+                pages?.keys()?.forEach { k ->
+                    val info = pages.getJSONObject(k)
+                        .optJSONArray("imageinfo")?.optJSONObject(0)
+                    val u = info?.optString("url").orEmpty()
+                    if (u.lowercase().endsWith(".gif")) urls.add(u)
+                }
+                sources.add("wikimedia" to urls)
+            }.onFailure {
+                GeminiLiveLog.log("Show GIF wikimedia fail " +
+                    "'$variant': ${it.message}")
+            }
+            for ((source, urls) in sources) {
+                GeminiLiveLog.log("Show GIF source=$source " +
+                    "variant='$variant' candidates=${urls.size}")
+                for (url in urls.take(8)) {
+                    if (url in tried) continue
+                    tried.add(url)
+                    val got = runCatching {
+                        httpGetBytesTyped(url, 6_000_000)
+                    }.getOrNull() ?: continue
+                    val (bytes, contentType) = got
+                    if (!GeminiLiveProtocol
+                            .gifContentTypeOk(contentType)) continue
+                    if (!GeminiLiveProtocol
+                            .isAnimatedImageBytes(bytes)) {
+                        GeminiLiveLog.log("Show GIF static reject " +
+                            "source=$source url=$url")
+                        continue
+                    }
+                    val shown = gifOverlay?.showGif(bytes) == true
+                    GeminiLiveLog.log("Show GIF source=$source " +
+                        "url=$url bytes=${bytes.size} " +
+                        "type=$contentType shown=$shown")
+                    if (shown) {
+                        synchronized(gifCache) {
+                            gifCache[query] = bytes
+                        }
+                        runCatching {
+                            gifDiskCache(query).writeBytes(bytes)
+                        }
+                        return "ASAL ANIMATED GIF screen par " +
+                            "chala diya ('$query', source=$source, " +
+                            "${bytes.size} bytes, verify shown=true). " +
+                            "Emoji sticker nahi hai. Done bolo."
+                    }
                 }
             }
         }
-        // Wikimedia Commons fallback.
-        if (urls.isEmpty()) runCatching {
-            val q = java.net.URLEncoder.encode(
-                "$query filetype:gif", "UTF-8",
-            )
-            val json = httpGetText(
-                "https://commons.wikimedia.org/w/api.php?action=query" +
-                    "&generator=search&gsrsearch=$q&gsrnamespace=6" +
-                    "&gsrlimit=20&prop=imageinfo&iiprop=url" +
-                    "&format=json",
-            )
-            val pages = JSONObject(json).optJSONObject("query")
-                ?.optJSONObject("pages")
-            pages?.keys()?.forEach { k ->
-                val info = pages.getJSONObject(k)
-                    .optJSONArray("imageinfo")?.optJSONObject(0)
-                val u = info?.optString("url").orEmpty()
-                if (u.lowercase().endsWith(".gif")) urls.add(u)
-            }
-        }
-        GeminiLiveLog.log(
-            "Show GIF: query='$query' candidates=${urls.size}",
-        )
-        for (url in urls.take(6)) {
-            val bytes = runCatching { httpGetBytes(url, 6_000_000) }
-                .getOrNull() ?: continue
-            val isGif = bytes.size > 6 &&
-                String(bytes, 0, 6, Charsets.US_ASCII)
-                    .startsWith("GIF8")
-            if (!isGif) continue
-            val shown = gifOverlay?.showGif(bytes) == true
-            GeminiLiveLog.log(
-                "Show GIF: url=$url bytes=${bytes.size} shown=$shown",
-            )
-            if (shown) {
-                return "ASAL ANIMATED GIF screen par chala diya " +
-                    "('$query', ${bytes.size} bytes, verify shown=true). " +
-                    "Emoji sticker nahi hai. Done bolo."
-            }
-        }
-        return "GIF NAHI MILA: '$query' ki asal animated GIF online " +
-            "nahi mili/chali. Dusra query try karo ya user ko batao, " +
-            "emoji sticker ko GIF mat bolo."
+        GeminiLiveLog.log("Show GIF FAIL '$query' " +
+            "tried=${tried.size} sources=gifsnap,openverse,wikimedia")
+        return "GIF NAHI MILA: '$query' ki asal animated GIF " +
+            "3 sources (GifSnap/Openverse/Wikimedia) aur query " +
+            "variants par bhi nahi mili/chali. Dusra query try " +
+            "karo ya user ko batao, emoji sticker ko GIF mat bolo."
     }
 
     private fun httpGetText(url: String): String =
         String(httpGetBytes(url, 2_000_000), Charsets.UTF_8)
+
+    private fun httpGetBytesTyped(
+        url: String, maxBytes: Int,
+    ): Pair<ByteArray, String?> {
+        val conn = java.net.URL(url).openConnection()
+            as java.net.HttpURLConnection
+        try {
+            conn.connectTimeout = 8000
+            conn.readTimeout = 12000
+            conn.instanceFollowRedirects = true
+            conn.setRequestProperty("User-Agent", "FreePilotLive/1.2.2")
+            conn.setRequestProperty("Accept",
+                "image/gif,image/webp,*/*")
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw java.io.IOException("HTTP $code")
+            }
+            val type = conn.contentType
+            val bytes = conn.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16384)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > maxBytes) break
+                }
+                out.toByteArray()
+            }
+            return bytes to type
+        } finally {
+            conn.disconnect()
+        }
+    }
 
     private fun httpGetBytes(url: String, maxBytes: Int): ByteArray {
         val conn = java.net.URL(url).openConnection()
@@ -3016,7 +3114,9 @@ class GeminiLiveService : Service() {
         try {
             conn.connectTimeout = 8000
             conn.readTimeout = 12000
-            conn.setRequestProperty("User-Agent", "FreePilotLive/1.1.5")
+            conn.setRequestProperty("User-Agent", "FreePilotLive/1.2.2")
+            conn.setRequestProperty("Accept",
+                "image/gif,image/webp,application/json,*/*")
             val code = conn.responseCode
             if (code !in 200..299) {
                 throw java.io.IOException("HTTP $code")
@@ -3532,6 +3632,29 @@ class GeminiLiveService : Service() {
         amount: String = "bara",
     ): String {
         val dir = direction.trim().lowercase()
+        // Target option (MP3 waghera) samne ho to scroll band,
+        // exact tap. Scroll karte rehne se select nahi hota tha.
+        run {
+            val snap = captureSnapshot()
+            val targetLabel = GeminiLiveProtocol.visibleTargetLabel(
+                taskInstruction, snap.map { it.label })
+            val target = targetLabel?.let { tl ->
+                snap.firstOrNull {
+                    it.label == tl && it.node.nodeInfo.isClickable
+                }
+            }
+            if (target != null) {
+                GeminiLiveLog.log(
+                    "Scroll roka: target '${target.label}' samne " +
+                        "hai index ${target.index}, exact tap")
+                val tap = performTap(
+                    target, longPress = false,
+                    logPrefix = "Target option")
+                return "TARGET SAMNE THA, scroll nahi kiya, " +
+                    "'${target.label}' exact tap kiya: $tap. " +
+                    "Ab verify karo select hua ya nahi."
+            }
+        }
         val started = System.currentTimeMillis()
         val rect = if (index > 0) {
             captureSnapshot().firstOrNull { it.index == index }
@@ -3690,6 +3813,25 @@ class GeminiLiveService : Service() {
      * 4) ACTION_SET_TEXT. Har step ke baad field verify, status asal step.
      * intended khali ho to maujooda clipboard (field badla = kamyabi).
      */
+    /** Website paste permission Allow dialog aye to khud Allow tap. */
+    private fun handlePastePermission(): Boolean {
+        val snap = captureSnapshot()
+        val labels = snap.map { it.label }
+        if (!GeminiLiveProtocol.isPastePermissionDialog(labels)) {
+            return false
+        }
+        val allow = snap.firstOrNull {
+            it.label.trim().lowercase() in
+                setOf("allow", "allow paste") &&
+                it.node.nodeInfo.isClickable
+        } ?: return false
+        GeminiLiveLog.log(
+            "Paste permission dialog: Allow tap index ${allow.index}")
+        performTap(allow, longPress = false, logPrefix = "Paste Allow")
+        Thread.sleep(400)
+        return true
+    }
+
     private fun pasteEscalation(
         service: MobilerunAccessibilityService,
         target: AccessibilityNodeInfo,
@@ -3730,7 +3872,21 @@ class GeminiLiveService : Service() {
                     "'${pasteBtn.label}' tap",
             )
             performTap(pasteBtn, longPress = false, logPrefix = "Paste button")
-            Thread.sleep(200)
+            Thread.sleep(300)
+            if (handlePastePermission()) {
+                Thread.sleep(300)
+                if (!verified()) {
+                    // Allow ke baad paste button dobara.
+                    captureSnapshot().firstOrNull {
+                        it.label.trim().lowercase() == "paste" &&
+                            it.node.nodeInfo.isClickable
+                    }?.let {
+                        performTap(it, longPress = false,
+                            logPrefix = "Paste button dobara")
+                        Thread.sleep(300)
+                    }
+                }
+            }
             if (verified()) {
                 return "paste button se paste ho gaya, field mein ab hai: " +
                     "'${readBackFieldText(service, target)}'"
@@ -5310,6 +5466,20 @@ class GeminiLiveService : Service() {
         val service = MobilerunAccessibilityService.getInstance()
             ?: return "accessibility service off hai"
         var node = focusedEditable(service)
+        // Focus URL bar par ho aur page input maujood ho to page
+        // input hi target hai, link address bar mein kabhi nahi.
+        if (node != null && GeminiLiveProtocol.isBrowserUrlBar(
+                node.text?.toString().orEmpty() + " " +
+                    (node.hintText?.toString().orEmpty()),
+                node.viewIdResourceName,
+            ) && !taskInstruction.lowercase().contains("address bar") &&
+            !taskInstruction.lowercase().contains("url bar")
+        ) {
+            GeminiLiveLog.log(
+                "Paste target URL bar tha, page input dhund raha hun")
+            node = null
+        }
+        handlePastePermission()
         if (node == null) {
             // Focused field nahi: visible input dhund kar tap/focus karo.
             val snapshot = captureSnapshot()
