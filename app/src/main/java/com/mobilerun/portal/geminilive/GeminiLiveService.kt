@@ -199,6 +199,8 @@ class GeminiLiveService : Service() {
     @Volatile private var adRecoveryRunning = false
     @Volatile private var lastBrowserNavCheckMs = 0L
     private val recentToolSignatures = CopyOnWriteArrayList<String>()
+    // Trajectory summary (1.3.2): ho chukay steps ka chhota record.
+    private val trajectory = CopyOnWriteArrayList<String>()
     private val toolSuccessCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val signatureSuccessCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     @Volatile private var lastToolResult: String = ""
@@ -222,6 +224,7 @@ class GeminiLiveService : Service() {
         taskLink = ""
         stepsDone.clear()
         recentToolSignatures.clear()
+        trajectory.clear()
         toolSuccessCounts.clear()
         signatureSuccessCounts.clear()
         repeatBlockCounts.clear()
@@ -956,6 +959,7 @@ class GeminiLiveService : Service() {
                     GeminiLiveProtocol.clientContentContext(
                         GeminiLiveProtocol.hearingHintsContext(
                             appCache.map { it.label },
+                            languageSetting,
                         ),
                     ),
                 )
@@ -1246,6 +1250,38 @@ class GeminiLiveService : Service() {
                         }
                         lastToolResult = "${call.name}: $result"
                         stepsDone.add(lastToolResult)
+                        trajectory.add(
+                            GeminiLiveProtocol.trajectoryStep(
+                                call.name, toolSucceeded,
+                                result.substringBefore("\n").take(70),
+                            ),
+                        )
+                        while (trajectory.size > 12) {
+                            trajectory.removeAt(0)
+                        }
+                        if (call.name != "done" &&
+                            GeminiLiveProtocol.shouldReflect(
+                                consecutiveToolFailures,
+                            )
+                        ) {
+                            GeminiLiveLog.log(
+                                "Reflection: " +
+                                    "$consecutiveToolFailures fail, " +
+                                    "dusra rasta hidayat bheji",
+                            )
+                            result = result + "\n" +
+                                GeminiLiveProtocol.reflectionAdvice(
+                                    taskInstruction,
+                                    trajectory.toList(),
+                                    checkpoints,
+                                )
+                        } else if (call.name != "done" &&
+                            trajectory.size % 5 == 0
+                        ) {
+                            GeminiLiveProtocol.trajectorySummary(
+                                trajectory.toList(),
+                            )?.let { result = result + "\n" + it }
+                        }
                         while (stepsDone.size > 12) stepsDone.removeAt(0)
                         val toolMs = System.currentTimeMillis() - started
                         turnToolLatencies.add(toolMs)
@@ -1814,9 +1850,9 @@ class GeminiLiveService : Service() {
             )
             @Suppress("MissingPermission")
             val record = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBuf, 3200),
+                maxOf(minBuf * 2, 6400),
             )
             audioRecord = record
             if (record.state != AudioRecord.STATE_INITIALIZED) {
@@ -1832,23 +1868,15 @@ class GeminiLiveService : Service() {
                     }
                 } else null
             }.getOrNull()
-            val ns = runCatching {
-                if (NoiseSuppressor.isAvailable()) {
-                    NoiseSuppressor.create(record.audioSessionId)?.apply {
-                        enabled = true
-                    }
-                } else null
-            }.getOrNull()
+            // NS/AGC double processing soft speech kha jata tha
+            // (voice recognition bohat kharab report). VOICE_
+            // RECOGNITION source + mild cleaner hi best hai;
+            // echo ke liye AEC + mic gate barkarar.
+            val ns: NoiseSuppressor? = null
             // AGC: door/qareeb ki awaz ek level par. VOICE_COMMUNICATION
             // source + AEC (speaker echo reference) + NS + AGC, upar
             // software AudioCleaner background dabata hai.
-            val agc = runCatching {
-                if (AutomaticGainControl.isAvailable()) {
-                    AutomaticGainControl.create(record.audioSessionId)?.apply {
-                        enabled = true
-                    }
-                } else null
-            }.getOrNull()
+            val agc: AutomaticGainControl? = null
             val cleaner = GeminiLiveProtocol.AudioCleaner()
             GeminiLiveLog.log(
                 "Mic saaf awaz: AEC=${if (aec != null) "on" else "n/a"} " +
@@ -1858,7 +1886,7 @@ class GeminiLiveService : Service() {
                     "(speaker awaz user nahi samjhi jayegi)",
             )
             record.startRecording()
-            val buffer = ByteArray(1600) // 50ms of 16kHz PCM16 mono
+            val buffer = ByteArray(640) // 20ms, kam latency, pehle alfaaz saaf
             var wasGated = false
             // Song/media chalte hue sunna: gate sirf model ki awaz par
             // hai, song par mic kabhi band nahi. Lekin tez song mein
@@ -2911,7 +2939,16 @@ class GeminiLiveService : Service() {
                 }
             }
         }
-        val withNotes = listOfNotNull(result, hint, siteNote)
+        val visionNote =
+            GeminiLiveProtocol.sparseTreeVisionNote(snapshot.size)
+        if (visionNote != null) {
+            frameExplicitCheck = true
+            GeminiLiveLog.log(
+                "Vision fallback: sparse tree " +
+                    "elements=${snapshot.size}, detail frame",
+            )
+        }
+        val withNotes = listOfNotNull(result, hint, siteNote, visionNote)
             .joinToString("\n")
         return GeminiLiveProtocol.toolResultWithScreen(
             withNotes,
@@ -3876,6 +3913,38 @@ class GeminiLiveService : Service() {
         )
     }
 
+    /**
+     * Kata hua URL (https://youtu.be/1OA...) kabhi paste/type
+     * nahi hoga: taskLink/clipboard/instruction ke poore URL se
+     * badlo, poora na mile to block (null).
+     */
+    private fun resolveExactUrlText(text: String, tool: String): String? {
+        if (!GeminiLiveProtocol.isTruncatedUrl(text)) return text
+        val clip = runCatching {
+            getSystemService(ClipboardManager::class.java).primaryClip
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        }.getOrDefault("")
+        val resolved = GeminiLiveProtocol.resolveTruncatedUrlText(
+            text,
+            listOf(taskLink, clip, taskInstruction, lastUserInstruction),
+        )
+        if (resolved == null) {
+            GeminiLiveLog.log(
+                "Truncated URL roka ($tool): '$text' poora link " +
+                    "nahi mila, copy_video_link lazmi",
+            )
+            return null
+        }
+        val url = Regex("""https?://[^\s"'<>]+""").find(resolved)?.value
+        if (url != null) taskLink = url
+        GeminiLiveLog.log(
+            "Truncated URL theek kiya ($tool): '$text' -> " +
+                "'$resolved' (${resolved.length} chars, ellipsis nahi)",
+        )
+        return resolved
+    }
+
     private fun executeTool(name: String, args: JSONObject): String {
         // User khud screen touch kar raha ho to agent ke taps ruk jayen.
         val pauseLeft = userTouchPauseUntilMs - System.currentTimeMillis()
@@ -4239,6 +4308,34 @@ class GeminiLiveService : Service() {
                 }
             }
             when (name) {
+                "tap_by_label" -> run {
+                    val label = args.optString("label", "")
+                    val snap = captureSnapshotFresh()
+                    val cand = GeminiLiveProtocol.bestCandidates(
+                        label, summaries(snap),
+                    ).firstOrNull { it.second >= 30 }
+                    if (cand == null) {
+                        GeminiLiveLog.log(
+                            "Tap by label: '$label' fresh tree mein " +
+                                "nahi mila, number fallback ya scroll",
+                        )
+                        "LABEL NAHI MILA: '$label' screen par nahi " +
+                            "hai. Scroll karo ya fresh list se " +
+                            "tap_element fallback use karo, andaza " +
+                            "tap mana hai."
+                    } else {
+                        GeminiLiveLog.log(
+                            "Tap by label semantic: '$label' -> " +
+                                "index=${cand.first.index} " +
+                                "'${cand.first.label}' score=" +
+                                cand.second,
+                        )
+                        tapElement(
+                            cand.first.index, longPress = false,
+                            expect = label,
+                        )
+                    }
+                }
                 "tap_element" -> run {
                     val expect = args.optString("expect", "")
                     val isDownloadTap = expect.contains(
@@ -4334,11 +4431,15 @@ class GeminiLiveService : Service() {
                     )
                     if (ok) "tapped" else "tap failed (gesture cancelled)"
                 }
-                "type_text" -> typeText(
-                    args.optString("text"),
+                "type_text" -> resolveExactUrlText(
+                    args.optString("text"), "type_text",
+                )?.let { exact -> typeText(
+                    exact,
                     if (args.has("submit")) args.optBoolean("submit") else null,
                     if (args.has("clear")) args.optBoolean("clear") else true,
-                )
+                ) } ?: "TRUNCATED LINK ROKA: kata hua link type nahi " +
+                    "kiya. Pehle copy_video_link se poora link copy " +
+                    "karo, phir paste karo, ellipsis wala kabhi nahi."
                 "tap_send" -> tapSend()
                 "press_enter" -> pressEnter("search") +
                     deterministicPlayAfterSearch("", true)
@@ -4442,9 +4543,16 @@ class GeminiLiveService : Service() {
                 "download_video" -> downloadVideo(
                     args.optString("format"), args.optString("site"),
                 )
-                "clipboard_set" -> clipboardSet(args.optString("text"))
+                "clipboard_set" -> resolveExactUrlText(
+                    args.optString("text"), "clipboard_set",
+                )?.let { clipboardSet(it) }
+                    ?: "TRUNCATED LINK ROKA: kata link clipboard mein nahi dala"
                 "clipboard_get" -> clipboardGet()
-                "paste" -> pasteIntoField(args.optString("text"))
+                "paste" -> resolveExactUrlText(
+                    args.optString("text"), "paste",
+                )?.let { pasteIntoField(it) }
+                    ?: "TRUNCATED LINK ROKA: kata hua link paste nahi " +
+                    "kiya. copy_video_link se poora link lo."
                 "select_all" -> selectAllInField()
                 "copy_selection" -> fieldAction(
                     AccessibilityNodeInfo.ACTION_COPY, "copy selection",
@@ -4454,7 +4562,10 @@ class GeminiLiveService : Service() {
                 "drag_element" -> dragElement(
                     args.optInt("index", -1), args.optString("direction", "down"),
                 )
-                "open_url" -> openUrl(args.optString("url"))
+                "open_url" -> resolveExactUrlText(
+                    args.optString("url"), "open_url",
+                )?.let { openUrl(it) }
+                    ?: "TRUNCATED LINK ROKA: kata URL nahi khola"
                 "dial_number" -> dialNumber(args.optString("number"))
                 "share_text" -> shareText(args.optString("text"))
                 "set_alarm" -> setAlarm(
@@ -5868,7 +5979,22 @@ class GeminiLiveService : Service() {
         if (!autoSubmit) return "typed, field mein ab hai: '${actual ?: text}'"
         Thread.sleep(150)
         val submitResult = pressEnter("search")
-        GeminiLiveLog.log("Search auto-submit: $submitResult")
+        GeminiLiveLog.log("Search auto-submit ek dafa: $submitResult")
+        // Result verify: query ke alfaaz screen par aye ya nahi.
+        var searchVerified = false
+        repeat(10) {
+            Thread.sleep(250)
+            val texts = allElementTexts() +
+                captureSnapshot().map { it.label }
+            if (GeminiLiveProtocol.searchResultsMatch(text, texts)) {
+                searchVerified = true
+                return@repeat
+            }
+        }
+        GeminiLiveLog.log(
+            "Search VERIFY: query='$text' resultsMatch=" +
+                "$searchVerified (submit ek dafa, dobara nahi)",
+        )
         // Play hukum ho to deterministic: results aate hi best
         // result khud tap + playing verify, model wait nahi.
         val playStep = deterministicPlayAfterSearch(text, true)
@@ -7268,6 +7394,25 @@ class GeminiLiveService : Service() {
             }
             return "paste fail: field mein ab " +
                 "'${readBackFieldText(service, target)}' hai, type_text try karo"
+        }
+        // Bina text lekin taskLink poora hai aur clipboard kata
+        // ho to poora taskLink hi paste hoga.
+        if (text.isEmpty() && taskLink.isNotBlank()) {
+            val clipNow = runCatching {
+                getSystemService(ClipboardManager::class.java)
+                    .primaryClip?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)?.coerceToText(this)
+                    ?.toString().orEmpty()
+            }.getOrDefault("")
+            if (GeminiLiveProtocol.isTruncatedUrl(clipNow) ||
+                (clipNow.contains("http") && clipNow != taskLink)
+            ) {
+                GeminiLiveLog.log(
+                    "Paste exact link: clipboard kata/alag tha, " +
+                        "poora taskLink (${taskLink.length} chars) paste",
+                )
+                return pasteIntoField(taskLink)
+            }
         }
         // Bina text: maujooda clipboard, escalation se paste karo.
         // Purana pehle clear (append sirf user kahe to).

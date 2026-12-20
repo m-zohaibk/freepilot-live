@@ -2339,6 +2339,56 @@ class GeminiLiveProtocolTest {
     }
 
     @Test
+    fun truncatedUrlNeverPasted() {
+        // Zohaib: https://youtu.be/1OAjeECW90E kata paste hua tha.
+        assertTrue(
+            GeminiLiveProtocol.isTruncatedUrl(
+                "https://youtu.be/1OA...",
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.isTruncatedUrl(
+                "https://youtu.be/1OA\u2026",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.isTruncatedUrl(
+                "https://youtu.be/1OAjeECW90E",
+            ),
+        )
+        assertEquals(
+            "https://youtu.be/1OAjeECW90E",
+            GeminiLiveProtocol.resolveTruncatedUrlText(
+                "https://youtu.be/1OA...",
+                listOf("https://youtu.be/1OAjeECW90E"),
+            ),
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.resolveTruncatedUrlText(
+                "https://youtu.be/1OA...",
+                listOf(""),
+            ),
+        )
+    }
+
+    @Test
+    fun searchResultsVerify() {
+        assertTrue(
+            GeminiLiveProtocol.searchResultsMatch(
+                "Serena Safari",
+                listOf("Serena - Safari (Official Video)"),
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.searchResultsMatch(
+                "Serena Safari",
+                listOf("Mix - Bollywood Mashups and more"),
+            ),
+        )
+    }
+
+    @Test
     fun bottomNavMapping() {
         assertEquals(
             "hero",
@@ -4899,5 +4949,39 @@ class GeminiLiveProtocolTest {
             .contains("refs/index screen badalte hi expire"))
         assertTrue(GeminiLiveProtocol.CORE_INSTRUCTION
             .contains("irrelevant app kabhi nahi"))
+    }
+
+    @Test
+    fun repoResearchIdeas132() {
+        // AndroidWorld trajectory summary.
+        assertEquals(null, GeminiLiveProtocol
+            .trajectorySummary(listOf("a:OK", "b:OK")))
+        val traj = GeminiLiveProtocol.trajectorySummary(
+            listOf("open_app:OK", "tap:FAIL", "scroll:OK"))
+        assertTrue(traj!!.contains("TRAJECTORY"))
+        assertTrue(traj.contains("tap:FAIL"))
+        assertTrue(GeminiLiveProtocol.trajectoryStep(
+            "tap_element", false, "button nahi mila")
+            .startsWith("tap_element:FAIL"))
+        // Confidence-gated reflection sirf 2+ fail par.
+        assertTrue(!GeminiLiveProtocol.shouldReflect(1))
+        assertTrue(GeminiLiveProtocol.shouldReflect(2))
+        val refl = GeminiLiveProtocol.reflectionAdvice(
+            "video download karo",
+            listOf("tap:FAIL", "tap:FAIL"),
+            listOf("link paste ho gaya"))
+        assertTrue(refl.contains("REFLECTION"))
+        assertTrue(refl.contains("DUSRA rasta"))
+        assertTrue(refl.contains("link paste"))
+        // Mobilerun sparse-tree vision fallback.
+        assertTrue(GeminiLiveProtocol.sparseTreeVisionNote(3)!!
+            .contains("VISION FALLBACK"))
+        assertEquals(null, GeminiLiveProtocol.sparseTreeVisionNote(20))
+        assertEquals(null, GeminiLiveProtocol.sparseTreeVisionNote(0))
+        // SeeAct grounding training core mein, setup size barkarar.
+        assertTrue(GeminiLiveProtocol.CORE_INSTRUCTION
+            .contains("GROUNDING+REFLECTION"))
+        assertTrue(GeminiLiveProtocol.setupMessage(
+            "gemini-live-1", true).toByteArray().size < 36000)
     }
 }

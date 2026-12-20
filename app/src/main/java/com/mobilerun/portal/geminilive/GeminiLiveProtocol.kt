@@ -154,7 +154,8 @@ object GeminiLiveProtocol {
         "APPS: 'open this'=app list, 'open website'=browser, ad-block browser pehle magar user Chrome bole to Chrome hi. App naam phonetic samjho (icon=Eyecon). Sirf relevant app kholo: background/photo task mein CapCut jaisi irrelevant app kabhi nahi, user jo app bole wahi. Apni FreePilot app task screen nahi, wahan tap/done kabhi nahi. Keyboard khulne se buttons hilte hain fresh list lo. User keyboard mange switch_keyboard foran.\n" +
         "SAFETY/DONE: Delete/pay/buy/transfer/install confirm. OTP screen par Gmail/SMS se naya code bharo, save/share nahi. Done sirf verify par, adhoora done mana, done ek dafa phir khamoshi. Narration sirf end par. Har task fresh, purani checklist/memory nahi.\n" +
         "SCREEN: Draw bola to draw_text (calculator kabhi nahi), GIF=show_gif asal animated, jawab show_answer box. Font readable fit. Live kabhi sleep nahi.\n" +
-        "QUIZ: Quiz/test sawal screen par ho to solve_quiz call karo (Decisions API probability se sahi option tap, confidence kam ho to user se poochega). Option select verify ke baad Check Answer/Next enabled ho tab tap, disabled par tap mana. Page khulna done nahi, jawab check verify tab done.\n"
+        "QUIZ: Quiz/test sawal screen par ho to solve_quiz call karo (Decisions API probability se sahi option tap, confidence kam ho to user se poochega). Option select verify ke baad Check Answer/Next enabled ho tab tap, disabled par tap mana. Page khulna done nahi, jawab check verify tab done.\n" +
+        "TAP PRIMARY tap_by_label hai: button ka label/kaam bolo, code fresh tree se exact node tap karega; number wala tap_element sirf fallback jab label na mile. GROUNDING+REFLECTION: Pehle action alfaaz mein decide karo, phir tap_by_label se ground karo. TRAJECTORY summary mile to ho chukay steps repeat mat karo. REFLECTION note mile (2 fail) to ruk kar wajah, goal, bacha kaam socho, dusra rasta chuno, wahi fail step repeat mana. Tree sparse/vision fallback note mile to frame/zoom se dekho, andaza tap mana.\n"
 
     private fun fn(
         name: String,
@@ -190,7 +191,16 @@ object GeminiLiveProtocol {
     fun functionDeclarations(minimal: Boolean = false): JSONArray {
         val list = listOf(
             fn(
-                "tap_element", "Tap element by mark number; expect LAZMI hai, baghair expect tap rukega.",
+                "tap_by_label",
+                "PRIMARY tap: button ka label/kaam bolo (Download Now, " +
+                    "Search, Check Answer), code fresh tree se exact " +
+                    "node khud dhund tap karega. Number sirf fallback.",
+                JSONObject()
+                    .put("label", prop("STRING", "Button label/kaam exact")),
+                listOf("label"),
+            ),
+            fn(
+                "tap_element", "Fallback tap by mark number sirf jab label na mile; expect LAZMI.",
                 JSONObject()
                     .put("index", prop("INTEGER", "Mark/index number"))
                     .put("expect", prop("STRING", "LAZMI: button ka kaam/label: search/send/download")),
@@ -3056,7 +3066,10 @@ object GeminiLiveProtocol {
     }
 
     /** Silent hearing context: aam commands/naam taake sunna sahi ho. */
-    fun hearingHintsContext(appNames: List<String>): String {
+    fun hearingHintsContext(
+        appNames: List<String>,
+        language: String = "auto",
+    ): String {
         val cleanApps = appNames.map { it.trim() }.filter { it.isNotEmpty() }
             .distinct()
         val apps = cleanApps.take(60).joinToString(", ")
@@ -3067,11 +3080,17 @@ object GeminiLiveProtocol {
         }.distinct().take(40).joinToString(", ")
         return "[hearing hints - sirf maloomat hai, jawab mat do] " +
             "User Zohaib Roman Urdu, Urdu aur English mix bolta hai. " +
+            "Language setting: $language. Roman Urdu alfaaz English " +
+            "mat samjho, English alfaaz Urdu mat banao. " +
             "Aam commands: kholo, band karo, bhejo, likho, search karo, " +
             "chalao, volume barhao/ghatao, brightness barhao, photo lo, " +
             "camera flip karo, selfie, download karo, share karo, " +
             "paste karo, jo copy hai wo paste karo, split screen, " +
-            "background mein chalao, galat hai is tarah karo. " +
+            "background mein chalao, galat hai is tarah karo, " +
+            "link copy karo, yahi link paste karo, MP3 download, " +
+            "MP4 download, quiz solve karo, sahi option tick karo, " +
+            "submit karo, check answer, awaz band karo, awaz on karo. " +
+            "Numbers digits mein samjho, naam spelling guess mat karo. " +
             "Naam: Zohaib, UniTool (Zohaib ki apni app; unity/unity tool " +
             "sunai de to matlab UniTool hai), FreePilot Live, " +
             "ChaseVibe, ScholarMate, student group, WhatsApp, " +
@@ -3215,6 +3234,9 @@ object GeminiLiveProtocol {
     class AudioCleaner {
         private var noiseFloorRms = 200.0
         private var gain = 1.0
+        // Speech hangover: jumlay ke beech halki awaz background
+        // samajh kar dabana band (voice recognition kharab thi).
+        private var speechHangoverChunks = 0
 
         /** Seekha hua background level (log/test ke liye). */
         val noiseFloor: Double get() = noiseFloorRms
@@ -3234,8 +3256,11 @@ object GeminiLiveProtocol {
                 applyGain(out, gain)
                 return out
             }
-            val speechThreshold = maxOf(350.0, noiseFloorRms * 2.5)
-            val isSpeech = rms >= speechThreshold
+            val speechThreshold = maxOf(220.0, noiseFloorRms * 1.8)
+            if (rms >= speechThreshold) speechHangoverChunks = 25
+            else if (speechHangoverChunks > 0) speechHangoverChunks--
+            val isSpeech = rms >= speechThreshold ||
+                speechHangoverChunks > 0
             if (!isSpeech) {
                 // Background: floor ahista seekho, awaz dabao lekin
                 // bilkul zero na karo (server VAD ko continuity mile).
@@ -3274,7 +3299,7 @@ object GeminiLiveProtocol {
 
         companion object {
             const val TARGET_RMS = 6000.0
-            const val BACKGROUND_ATTENUATION = 0.15
+            const val BACKGROUND_ATTENUATION = 0.35
         }
     }
 
@@ -5541,6 +5566,72 @@ object GeminiLiveProtocol {
         ).any { u.contains(it) }
     }
 
+    /**
+     * Truncated URL pehchan (1.3.3): Zohaib ka link
+     * https://youtu.be/1OAjeECW90E model ne screen par kata hua
+     * https://youtu.be/1OA... dekh kar waisa hi paste kar diya,
+     * site ne error diya. Ellipsis wala URL kabhi asal nahi hota.
+     */
+    fun truncatedUrlIn(text: String): String? {
+        val re = Regex(
+            """(?:https?://)?[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:/[^\s"'<>]*)?(?:\u2026|\.\.\.)[^\s"'<>]*""",
+        )
+        return re.find(text)?.value?.trimEnd(',', ')', ']')
+            ?.takeIf { it.contains("\u2026") || it.contains("...") }
+    }
+
+    fun isTruncatedUrl(text: String): Boolean =
+        truncatedUrlIn(text) != null
+
+    /**
+     * Kata URL asal poore URL se badlo: candidate wahi ho jis ka
+     * hissa ellipsis se pehle wale hisse se milta ho, warna pehla
+     * poora candidate. Poora candidate na mile to null (block).
+     */
+    fun resolveTruncatedUrlText(
+        text: String,
+        candidates: List<String>,
+    ): String? {
+        val truncated = truncatedUrlIn(text) ?: return text
+        val prefix = truncated
+            .substringBefore("\u2026").substringBefore("...")
+            .removePrefix("https://").removePrefix("http://")
+            .lowercase()
+        val clean = candidates.map { it.trim() }
+            .filter { it.isNotBlank() && !isTruncatedUrl(it) }
+            .flatMap { c ->
+                Regex("""https?://[^\s"'<>]+""").findAll(c)
+                    .map { it.value.trimEnd('.', ',', ')', ']') }
+                    .toList().ifEmpty { listOf(c) }
+            }.distinct()
+        val match = clean.firstOrNull { c ->
+            val cl = c.removePrefix("https://")
+                .removePrefix("http://").lowercase()
+            prefix.isNotBlank() &&
+                (cl.startsWith(prefix) || prefix.startsWith(
+                    cl.substringBefore("/"),
+                ) && cl.contains(prefix.substringAfter("/", "")))
+        } ?: clean.firstOrNull { isVideoUrl(it) }
+            ?: clean.firstOrNull { it.startsWith("http") }
+            ?: return null
+        return text.replace(truncated, match)
+    }
+
+    /** Search results mein query ke asal alfaaz aye ya nahi. */
+    fun searchResultsMatch(query: String, screenTexts: List<String>): Boolean {
+        val stop = setOf(
+            "the", "and", "for", "official", "video", "song",
+            "audio", "full", "karo", "search", "play",
+        )
+        val tokens = query.lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 3 && it !in stop }
+        if (tokens.isEmpty()) return true
+        val hay = screenTexts.joinToString(" ").lowercase()
+        return tokens.count { hay.contains(it) } >=
+            (tokens.size + 1) / 2
+    }
+
     fun preferredBrowserPackage(
         installed: List<String>, instruction: String,
         pinned: String? = null, foreground: String? = null,
@@ -5779,7 +5870,7 @@ object GeminiLiveProtocol {
      * dropped, so the agent heard only the middle of the first sentence.
      * Capture starts on Start press; on setupComplete the last ~3s flush.
      */
-    class MicRingBuffer(private val capacityBytes: Int = 96_000) {
+    class MicRingBuffer(private val capacityBytes: Int = 160_000) {
         private val chunks = ArrayDeque<ByteArray>()
         private var totalBytes = 0
 
@@ -7880,4 +7971,50 @@ object GeminiLiveProtocol {
         ) return true
         return jaccard >= 0.65
     }
+
+    // ---- Repo-research ideas (1.3.2, ideas only, no copied code) ----
+    // AndroidWorld M3A/T3A: har step ka chhota summary, taake model
+    // ho chukay steps bhool kar repeat na kare.
+    fun trajectoryStep(tool: String, succeeded: Boolean, detail: String): String {
+        val mark = if (succeeded) "OK" else "FAIL"
+        val d = detail.replace(Regex("\\s+"), " ").take(70)
+        return "$tool:$mark" + if (d.isBlank()) "" else "($d)"
+    }
+
+    fun trajectorySummary(steps: List<String>): String? {
+        if (steps.size < 3) return null
+        return "TRAJECTORY (ho chukay steps, repeat mana): " +
+            steps.takeLast(8).joinToString(" > ")
+    }
+
+    // Confidence-gated reflection: har step par sochna slow hai,
+    // sirf lagatar fail par reflection (MobileUse/AppAgent idea).
+    fun shouldReflect(consecutiveFailures: Int): Boolean =
+        consecutiveFailures >= 2
+
+    fun reflectionAdvice(
+        goal: String,
+        steps: List<String>,
+        checkpoints: List<String>,
+    ): String =
+        "REFLECTION: 2 step fail ho chukay. Ruko aur socho: " +
+            "goal='" + goal.take(120) + "'. Ho chuka: " +
+            checkpoints.joinToString("; ").ifBlank { "kuch nahi" } +
+            ". Recent: " + steps.takeLast(5).joinToString(" > ") +
+            ". Wahi fail tareeqa/index repeat MANA. Fresh screen " +
+            "parho, wajah pehchano (galat app/page/button/loading), " +
+            "DUSRA rasta chuno (dusra candidate, search, three-dots, " +
+            "scroll, dedicated tool, ya ask_user). Ek hi agla step lo."
+
+    // Mobilerun tree-first/vision-fallback: element list bohat
+    // sparse ho (canvas/WebView/game) to tree par andaza nahi,
+    // vision frame/zoom se grounding karo.
+    fun sparseTreeVisionNote(elementCount: Int): String? =
+        if (elementCount in 1..4) {
+            "VISION FALLBACK: element list sparse hai " +
+                "($elementCount), ye canvas/WebView screen lagti " +
+                "hai. Tree par andaza tap mana; frame gaur se " +
+                "dekho, unclear ho to zoom_crop/get_screen_elements " +
+                "se fresh dekho, phir exact jagah tap karo."
+        } else null
 }
