@@ -3320,8 +3320,22 @@ class GeminiLiveService : Service() {
                     }
                 }
                 "wait" -> {
-                    Thread.sleep(args.optInt("seconds", 2).coerceIn(1, 10) * 1000L)
-                    "waited"
+                    // Download page par khali wait mana: Preparing ke
+                    // baad Download Now khud tap + file verify.
+                    val dl = taskInstruction.lowercase().let {
+                        it.contains("download") || it.contains("video save")
+                    }
+                    if (dl && GeminiLiveProtocol.isBrowserPackage(
+                            currentPackage(),
+                        )
+                    ) {
+                        waitForDownload(60, "")
+                    } else {
+                        Thread.sleep(
+                            args.optInt("seconds", 2).coerceIn(1, 10) * 1000L,
+                        )
+                        "waited"
+                    }
                 }
                 "take_screenshot" -> takeScreenshot()
                 "open_notifications" -> globalAction(
@@ -5500,6 +5514,13 @@ class GeminiLiveService : Service() {
         }
         val url = GeminiLiveProtocol.normalizeUrl(raw)
             ?: return "url samajh nahi aya: '$raw'"
+        GeminiLiveProtocol.downloadSiteViolation(
+            taskInstruction.ifBlank { lastUserInstruction }, url,
+            adState.original?.host, adState.failuresOnSite,
+        )?.let { violation ->
+            GeminiLiveLog.log("Download site guard: $violation")
+            return violation
+        }
         return try {
             val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -6762,6 +6783,11 @@ class GeminiLiveService : Service() {
         var lastStatusMs = 0L
         var stableFile: StoredFile? = null
         var stablePolls = 0
+        var preparingSinceMs = 0L
+        var sawPreparing = false
+        var readyTapSignature = ""
+        var readyTapAtMs = 0L
+        var adPageHandled = false
         GeminiLiveLog.log(
             "Tool wait_for_download: timeout=${timeoutMs / 1000}s " +
                 "hint='${nameHint}' baselineFiles=${baseline.size}",
@@ -6769,6 +6795,110 @@ class GeminiLiveService : Service() {
         while (running.get()) {
             val elapsed = System.currentTimeMillis() - startMs
             lastActivityMs = System.currentTimeMillis()
+            // Download page state pehle: Preparing bounded wait,
+            // Download Now appear hote hi khud tap, ad page download
+            // kabhi nahi. Sirf file wait karke ruke rehna asal bug tha.
+            if (GeminiLiveProtocol.isBrowserPackage(currentPackage())) {
+                val snap = runCatching { captureSnapshot() }
+                    .getOrDefault(emptyList())
+                val sums = summaries(snap)
+                val texts = allElementTexts()
+                val page = currentPageCheckpoint()
+                val state = GeminiLiveProtocol.downloadPageState(
+                    sums, texts, page.host, adState.original?.host,
+                    afterPreparing = sawPreparing,
+                )
+                when (state) {
+                    GeminiLiveProtocol.DownloadPageState.AD_PAGE -> {
+                        if (!adPageHandled) {
+                            adPageHandled = true
+                            GeminiLiveLog.log(
+                                "Download wait: AD PAGE hai " +
+                                    "host=${page.host}, download nahi, " +
+                                    "original par wapas",
+                            )
+                            val nav = GeminiLiveProtocol
+                                .classifyBrowserNav(
+                                    adState.original, page, texts,
+                                )
+                            val note = recoverBrowserAd(
+                                if (nav == GeminiLiveProtocol.BrowserNav
+                                        .UNKNOWN_NEW_SITE
+                                ) {
+                                    GeminiLiveProtocol.BrowserNav
+                                        .SAME_TAB_REDIRECT_AD
+                                } else nav,
+                                page,
+                            )
+                            return note ?: ("AD PAGE: ye download " +
+                                "nahi hai. close_ad_tab karke original " +
+                                "page par wahi button dobara tap karo, " +
+                                "phir wait_for_download. Done mat bolo.")
+                        }
+                    }
+                    GeminiLiveProtocol.DownloadPageState.PREPARING -> {
+                        sawPreparing = true
+                        if (preparingSinceMs == 0L) {
+                            preparingSinceMs = System.currentTimeMillis()
+                            GeminiLiveLog.log(
+                                "Download page Preparing: bounded " +
+                                    "wait, Download Now ate hi tap",
+                            )
+                        } else if (System.currentTimeMillis() -
+                            preparingSinceMs >= 20_000
+                        ) {
+                            GeminiLiveLog.log(
+                                "Download page Preparing timeout 20s",
+                            )
+                            return "PREPARING TIMEOUT: 20 second se " +
+                                "Preparing hai, Download Now nahi aya, " +
+                                "download shuru NAHI hua. Screen parh " +
+                                "kar scroll karke button dhundo ya " +
+                                "quality dobara chuno; phir bhi na aye " +
+                                "to dusri sahi platform site wajah ke " +
+                                "sath. Ruke mat raho, done mat bolo."
+                        }
+                    }
+                    GeminiLiveProtocol.DownloadPageState.READY -> {
+                        val pick = GeminiLiveProtocol
+                            .pickReadyDownloadButton(
+                                sums, texts, sawPreparing,
+                            )
+                        val target = pick?.let { pk ->
+                            snap.firstOrNull { it.index == pk.index }
+                        }
+                        if (target != null) {
+                            val sig = GeminiLiveProtocol
+                                .buttonSignature(
+                                    target.label, page.host,
+                                    target.intRect(),
+                                )
+                            val nowMs = System.currentTimeMillis()
+                            if (sig != readyTapSignature ||
+                                nowMs - readyTapAtMs >= 15_000
+                            ) {
+                                readyTapSignature = sig
+                                readyTapAtMs = nowMs
+                                preparingSinceMs = 0L
+                                GeminiLiveLog.log(
+                                    "Download page READY: " +
+                                        "'${target.label}' index " +
+                                        "${target.index} khud tap " +
+                                        "(preparing=$sawPreparing)",
+                                )
+                                performTap(
+                                    target, false,
+                                    "Ready download ${target.index}",
+                                )
+                                Thread.sleep(700)
+                            }
+                        }
+                    }
+                    GeminiLiveProtocol.DownloadPageState.UNKNOWN -> {
+                        preparingSinceMs = 0L
+                    }
+                }
+            }
             // DownloadManager rows (own + visible downloads).
             var active = 0
             var failed = 0
@@ -6943,7 +7073,7 @@ class GeminiLiveService : Service() {
                     }
                 }
             }
-            Thread.sleep(1000)
+            Thread.sleep(700)
         }
         return "download wait band ho gaya (Live stop)"
     }

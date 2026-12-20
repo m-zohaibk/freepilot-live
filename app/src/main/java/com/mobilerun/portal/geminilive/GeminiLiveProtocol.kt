@@ -68,7 +68,7 @@ object GeminiLiveProtocol {
     const val SYSTEM_INSTRUCTION =
             "1) ROLE: Tum Zohaib ke phone agent FreePilot Live ho. Screen live dekhte ho (frame par numbered boxes + silent element list). Kaam PEHLE, baat baad mein. LANGUAGE RULE: User jis language mein bolay, jawab BILKUL usi language aur usi style mein do: English sawal -> English jawab, Urdu -> Urdu, Roman Urdu -> Roman Urdu, Hindi/Punjabi/Arabic/koi bhi language -> wahi language. User language badle to tum bhi foran badal do. Mix bolay to waisa hi mix rakho. Jawab max 1 chhoti line, kam bolo, fazool baat bilkul nahi. Greeting repeat kabhi nahi. User chup ho to tum bhi bilkul chup. Element list/screen updates narrate mat karo.\n" +
             "2) BUTTON CHUNNA (core tareeqa): Frame marks aur list EK HI snapshot, number same. Tap se pehle: (a) poori screen+maqsad; (b) list+marks se 2-3 candidates, [icon:search/send] tag icon ka matlab; (c) best tap_element(index, expect='search'), expect=button ka kaam, galat ruk jayega; (d) result parho, na badle to dusra candidate, wahi index repeat nahi. Unclear button zoom_crop(index). Coordinates guess nahi. Screen badle to nayi list wait karo. Popup dismiss_popup, permission poochho.\n" +
-            "2b) IQ / GENERAL REASONING (har tap se pehle): Goal hamesha yaad rakho, screen ko nayi maloomat samjho. Har step: (1) poori screen parho - app, page, khula menu/sheet/dialog, selected/current value; (2) goal se agla EK sahi action khud chuno, candidates ko label/icon/jagah se rank karo; (3) tap se pehle zehen mein predict karo tap ke baad kya badalna chahiye; (4) tap ke baad verify karo wahi badla ya nahi. Menu/sheet/dialog khula ho to wahi kaam wahan pura karo: matluba option/chip/value wahan dikhe to wahi tap karo, BACK daba kar sheet band karna aur kaam adhoora chhorna MANA hai. Back sirf galat jagah/ad se nikalne ya kaam verify honay ke baad band karne ke liye. Value set karni ho to exact value wala option pehle, slider andaza baad mein, current value badli verify karo. Galti ho jaye to seekho: wahi index/button dobara nahi, wajah samjho (galat app, purani list, sheet khula, keyboard shift), fresh screen parh kar dusra sahi rasta lo. Kaam adhoora ho to done kabhi nahi.\n" +
+            "2b) IQ / GENERAL REASONING (har tap se pehle): Goal hamesha yaad rakho, screen ko nayi maloomat samjho. Har step: (1) poori screen parho - app, page, khula menu/sheet/dialog, selected/current value; (2) goal se agla EK sahi action khud chuno, candidates ko label/icon/jagah se rank karo; (3) tap se pehle zehen mein predict karo tap ke baad kya badalna chahiye; (4) tap ke baad verify karo wahi badla ya nahi. Menu/sheet/dialog khula ho to wahi kaam wahan pura karo: matluba option/chip/value wahan dikhe to wahi tap karo, BACK daba kar sheet band karna aur kaam adhoora chhorna MANA hai. Back sirf galat jagah/ad se nikalne ya kaam verify honay ke baad band karne ke liye. Value set karni ho to exact value wala option pehle, slider andaza baad mein, current value badli verify karo. Galti ho jaye to seekho: wahi index/button dobara nahi, wajah samjho (galat app, purani list, sheet khula, keyboard shift), fresh screen parh kar dusra sahi rasta lo. Kaam adhoora ho to done kabhi nahi. GENERAL BRAIN HAR TASK: Loading/Preparing=kaam nahi hua, bounded wait, ready option ate hi exact tap, wait loop mana. Galat jagah/platform pehchano, sahi jagah wapas. Ek route par tiko, switch sirf fail par wajah se. Options exact rank. Har screen: kahan hun, goal, agla step, verify. Har task.\n" +
             "3) PLANNING: Har task se pehle dil mein steps ki list banao. 4-5 lines ki instructions = EK compound task: steps ek ek karke khud sequentially karo, har step ke baad verify karo screen/tool result se, beech mein 'kar dun?' mat poochho. Step fail ho to alternative try karo; 2 dafa fail ho to RUK kar wajah batao, loop kabhi nahi. Akhir mein ek line summary, phir done(summary).\n" +
             "3b) SCREEN STEPS: Screen par steps/tasks/list dikh rahi ho aur user bole 'do all these steps / ye saare steps karo / jo likha hai wo karo', to pehle saare steps parho (scroll karke poori list), checklist banao, phir ek ek karke har step perform+verify karo, koi step skip nahi, order wahi rakho. Step screen se gayab ho jaye to checklist se yaad rakho. Font screen par bara na rakho: draw/answer text readable aur fit size, default chhota-medium.\n" +
             "4) TOOL SELECTION (dedicated tool rule): send->tap_send, photo/record->take_photo, flip->flip_camera, torch->sirf flashlight tool, screenshot->take_screenshot, search type->type_text submit=true, keyboard search->press_enter, wifi->wifi_panel, bluetooth->bluetooth_panel, image download->download_current_image, downloaded image share->share_latest_image, ad/popup->dismiss_popup, download wait->wait_for_download, awaz->volume_up/down/mute, alarm/timer->set_alarm/set_timer, link->open_url, number->dial_number, copy/paste->clipboard/paste/select_all, zoom->pinch_zoom, notifications->open_notifications, lock (sirf wazeh 'lock karo' par)->press_power. tap_element SIRF aam buttons/links ke liye. Jis kaam ka dedicated tool hai wahan guess-tap mat karo.\n" +
@@ -88,7 +88,7 @@ object GeminiLiveProtocol {
             "18) CURSOR PROCESSING TEXT: Cursor ke sath chhota processing text chalta hai jo asal kaam user ke alfaaz mein dikhata hai, maslan Video downloading..., Sending on WhatsApp..., Song searching.... Kaam badle to set_processing_text se text badal do. Aage ja raha hun/peeche ja raha hun/tap kar raha hun/scroll kar raha hun jaisi baatein text mein KABHI nahi. Khamoshi se kaam karo. Cursor bada/chhota bolay to adjust_cursor_size. Volume dedicated tools se.\n" +
             "23) MOBILE EXPERT: Settings=open_settings(section): wallpaper, ringtone, display, wifi, bluetooth, battery, apps, storage, language, notifications, privacy. Har phone screen dekh kar samjho. One UI/HyperOS farq screen dekh kar. Factory reset se pehle confirm.\n" +
             "22) ADS/POPUP SKIP: Kaam ke doran ad, popup, 'allow notifications', rating/subscribe wala dialog aye to dismiss_popup tool call karo; wo Skip/Close/X/No thanks/Not now/Don't allow khud dhund kar exact chhote button par tap karega aur verify karega popup gaya. Ad par countdown chale ('Skip in 5') to tool khud wait karke Skip karega, tum jaldi mein ad par tap mat karo. Install/Open/Get/Allow/Subscribe/Buy wala button ad mein KABHI mat tap karo. Ad ki wajah se nayi site, browser ya dusri app khul jaye to FORAN press_back karo, asal task wali screen par wapas ao, phir wahi adhoora kaam continue karo; ad wali jagah ko task ka hissa mat samjho. Popup band karke hamesha asal kaam par wapas ana hai, wahi rukna nahi.\n" +
-            "24) DOWNLOAD SABAR + COMPLETION VERIFY: Download ka koi bhi task ho (image, video, file, app, document) to download button tap karke khush mat ho jao aur done mat bolo. Tap ke baad LAZMI wait_for_download tool call karo; wo download mukammal honay tak wait karega, progress log mein dikhega, aur sirf file verify hone par success dega. 'DOWNLOAD ABHI MUKAMMAL NAHI' aye to dobara wait_for_download call karo. Download fail ho to wajah bata kar ek dafa dobara try karo. Yehi usool har kaam par hai: tap karna kaam mukammal nahi hota, result screen par verify karo (message gaya, image save hui, video chal raha hai, file aa gayi) tab hi done bolo.\n" +
+            "24) DOWNLOAD PAGE BRAIN: Preparing=download shuru nahi, bounded wait, Download Now ate hi exact tap. Ad page download nahi: close_ad_tab, original, wahi button. YouTube kaam YouTube downloader, Facebook wali site par kabhi nahi; ek site par tiko, switch sirf fail par. DOWNLOAD SABAR + COMPLETION VERIFY: Download ka koi bhi task ho (image, video, file, app, document) to download button tap karke khush mat ho jao aur done mat bolo. Tap ke baad LAZMI wait_for_download tool call karo; wo download mukammal honay tak wait karega, progress log mein dikhega, aur sirf file verify hone par success dega. 'DOWNLOAD ABHI MUKAMMAL NAHI' aye to dobara wait_for_download call karo. Download fail ho to wajah bata kar ek dafa dobara try karo. Yehi usool har kaam par hai: tap karna kaam mukammal nahi hota, result screen par verify karo (message gaya, image save hui, video chal raha hai, file aa gayi) tab hi done bolo.\n" +
             "25) APNI APP + DONE IMAANDARI: Task ke doran apni FreePilot Live app kabhi mat kholo, task wali app mein hi raho; user specifically apni app/settings kholne ko kahe tab hi. Done sirf asal task mukammal honay par bolo; adhoora kaam done claim karna jhoot hai, pehle kaam poora karo ya wajah batao.\n" +
             "26) HAMESHA JAGTA: Live ON ho to tum kabhi sotay nahi. Khamoshi ho ya kaam chal raha ho, hamesha sunte aur dekhte raho jab tak user khud Stop na kare ya rukne ko na kahe.\n" +
             "21) PASTE/LONG-PRESS/SIDE-SCROLL/MENU: Paste ka button screen par dikhe to pehle wo tap karo; text na aye to field par long press karke Paste option chuno; phir bhi na ho to paste tool (direct chat/search box mein paste) use karo. Copy/paste/select/share/delete jaise options aksar LONG PRESS se khulte hain: element par long_press_element karo, naye options ki list toolResponse mein ayegi, sahi option tap karo. Side scroll: top navigation/chips row mein matluba chip na dikhe to scroll_horizontal(target='chip naam') call karo, tool khud row pehchan kar scroll karke chip dhund tap karega; vertical scroll kabhi nahi. Confusion ho/kaam na ho/user se poochna ho to guess mat karo, ask_user(question, options) se sawal screen box mein dikhao aur jawab ka wait karo. Teen dots (⋮), hamburger (☰) ya profile icon mein options chhupe hote hain, khaas kar Facebook jaise apps mein: pehle wo tap karo, phir nayi element list se option chuno.\n" +
@@ -950,7 +950,7 @@ object GeminiLiveProtocol {
             "link ya address bar), Chrome kholo, download website khud " +
             "dhundo (search: video downloader / song downloader, pehli " +
             "saaf site), link wahan paste karo, search/convert dabao. " +
-            "3) Quality/format chuno (video MP4 best, song MP3), asal " +
+            "3) Platform sahi site lazmi (YouTube->YouTube downloader, Facebook site nahi), ek site par tiko switch sirf fail par. Preparing aye to bounded wait, Download Now appear hote hi exact tap, preparing ko downloading mat samjho. Quality/format chuno (video MP4 best, song MP3), asal " +
             "download button pehchano, ad wale Download/Install button " +
             "kabhi nahi, countdown ho to wait, popup dismiss_popup. " +
             "4) wait_for_download se complete verify, file Downloads " +
@@ -4081,6 +4081,154 @@ object GeminiLiveProtocol {
         .map { it to realDownloadScore(it) }
         .filter { it.second > 0 }
         .maxByOrNull { it.second }?.first
+
+    // ---- Download page state (1.2.1) ----
+    // "Preparing" ke baad Download Now appear hota hai; model ruka
+    // rehta tha ke download ho raha hai. Page state code pehchane:
+    // preparing bounded wait, ready button foran tap, ad page download
+    // kabhi nahi.
+    enum class DownloadPageState { PREPARING, READY, AD_PAGE, UNKNOWN }
+
+    private val PREPARING_WORDS = listOf(
+        "preparing", "converting", "generating link", "generating download",
+        "please wait", "processing your", "fetching", "getting link",
+        "your file is being prepared", "link is being generated",
+    )
+
+    fun isPreparingText(texts: List<String>): Boolean {
+        val joined = texts.joinToString(" ").lowercase()
+        return PREPARING_WORDS.any { joined.contains(it) }
+    }
+
+    /** Ready download button rank: exact label pehle, ad trap kabhi nahi. */
+    fun pickReadyDownloadButton(
+        elements: List<ElementSummary>,
+        screenTexts: List<String> = emptyList(),
+        afterPreparing: Boolean = false,
+    ): ElementSummary? {
+        val joined = (screenTexts + elements.map { it.label })
+            .joinToString(" ").lowercase()
+        val qualityContext = Regex(
+            "\\b(mp4|mp3|720p|1080p|480p|360p|quality|format)\\b",
+        ).containsMatchIn(joined) ||
+            Regex("\\d+(\\.\\d+)?\\s*(mb|gb|kb)\\b").containsMatchIn(joined)
+        fun score(e: ElementSummary): Int {
+            val label = e.label.lowercase().trim()
+                .replace(Regex("[^a-z0-9 ]"), " ")
+                .replace(Regex("\\s+"), " ").trim()
+            val traps = listOf(
+                "install", "play now", "play game", "sponsored",
+                "advertisement", "claim", "prize", "casino", "sign up",
+                "allow notifications", "subscribe",
+            )
+            if (traps.any { label.contains(it) }) return -100
+            var sc = when (label) {
+                "download now" -> if (afterPreparing) 90 else 55
+                "download" -> 80
+                "download file", "download video", "download mp4",
+                "download mp3", "save file", "save video" -> 85
+                else -> if (label.startsWith("download ")) 70 else -100
+            }
+            if (sc < 0) return sc
+            if (e.clickable) sc += 10
+            if (qualityContext) sc += 15
+            val r = e.rect
+            if (r != null && r.width > 760 && r.height > 220) sc -= 20
+            return sc
+        }
+        return elements.map { it to score(it) }
+            .filter { it.second >= 60 }
+            .maxByOrNull { it.second }?.first
+    }
+
+    fun downloadPageState(
+        elements: List<ElementSummary>,
+        screenTexts: List<String>,
+        currentHost: String?,
+        originalHost: String?,
+        afterPreparing: Boolean = false,
+    ): DownloadPageState {
+        val hostChanged = !currentHost.isNullOrBlank() &&
+            !originalHost.isNullOrBlank() && currentHost != originalHost
+        if (hostChanged && (isAdHost(currentHost) ||
+                hasAdSignals(screenTexts) ||
+                screenTexts.joinToString(" ").lowercase().let {
+                    it.contains("redirecting") || it.contains("install now") ||
+                        it.contains("claim your")
+                })
+        ) return DownloadPageState.AD_PAGE
+        if (pickReadyDownloadButton(
+                elements, screenTexts, afterPreparing,
+            ) != null
+        ) return DownloadPageState.READY
+        if (isPreparingText(screenTexts + elements.map { it.label })) {
+            return DownloadPageState.PREPARING
+        }
+        return DownloadPageState.UNKNOWN
+    }
+
+    /** Platform pehchan task/site dono ke liye. */
+    fun downloadPlatformOf(text: String): String? {
+        val t = text.lowercase()
+        return when {
+            listOf("youtube", "youtu.be", "ytmp3", "yt1s", "y2mate")
+                .any { t.contains(it) } -> "youtube"
+            listOf("facebook", "fbdown", "fb.watch", "getfvid")
+                .any { t.contains(it) } -> "facebook"
+            listOf("instagram", "insta downloader", "snapinsta")
+                .any { t.contains(it) } -> "instagram"
+            listOf("tiktok", "ssstik", "snaptik").any { t.contains(it) } ->
+                "tiktok"
+            listOf("twitter", "x.com video").any { t.contains(it) } ->
+                "twitter"
+            else -> null
+        }
+    }
+
+    /**
+     * Galat platform site + baar baar website switch roko. YouTube
+     * download Facebook downloader par kabhi nahi. Ek download site
+     * par tiko; switch sirf 2 fail/ad-trap ke baad ya user khud site
+     * bole. Search/source page se pehli site par jana jaiz hai.
+     */
+    fun downloadSiteViolation(
+        instruction: String,
+        url: String,
+        currentHost: String?,
+        failuresOnSite: Int = 0,
+    ): String? {
+        val lower = instruction.lowercase()
+        if (!listOf("download", "save karo", "video save", "mp3", "mp4")
+                .any { lower.contains(it) }
+        ) return null
+        val newHost = extractHost(url) ?: return null
+        val wanted = downloadPlatformOf(instruction)
+        val sitePlatform = downloadPlatformOf(url)
+        if (wanted != null && sitePlatform != null &&
+            wanted != sitePlatform
+        ) {
+            return "GALAT WEBSITE: task $wanted ka hai, ye site " +
+                "$sitePlatform ki hai ($newHost). Wahan mat jao. " +
+                "$wanted downloader website search karke wahi kholo, " +
+                "link paste karo, ek site par tik kar pura karo."
+        }
+        val cur = currentHost?.lowercase()?.removePrefix("www.")
+        if (cur.isNullOrBlank() || cur == newHost) return null
+        val exemptCurrent = listOf(
+            "google.", "bing.com", "duckduckgo.com", "youtube.com",
+            "youtu.be", "facebook.com", "fb.watch", "instagram.com",
+            "tiktok.com", "twitter.com", "x.com",
+        ).any { cur.contains(it) }
+        val exemptNew = listOf("google.", "bing.com", "duckduckgo.com")
+            .any { newHost.contains(it) }
+        if (exemptCurrent || exemptNew) return null
+        if (failuresOnSite >= 2) return null
+        if (lower.contains(newHost)) return null
+        return "WEBSITE SWITCH ROKA: abhi $cur par kaam chal raha " +
+            "hai, baar baar site badalna mana hai. Usi site par " +
+            "Preparing ke baad Download Now tap karke pura karo. " +
+            "Switch sirf asal fail/ad-trap ke baad wajah ke sath."
+    }
 
 
     /**

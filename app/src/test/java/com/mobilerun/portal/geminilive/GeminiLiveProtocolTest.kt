@@ -1428,7 +1428,7 @@ class GeminiLiveProtocolTest {
         )
         // Saari apps model ko: 300 cap, 218 kat-ti nahi.
         val many = (1..218).map {
-            GeminiLiveProtocol.CachedApp("App$it", "com.example.$it")
+            GeminiLiveProtocol.CachedApp("App$it", "com.com.$it")
         }
         assertTrue(
             GeminiLiveProtocol.compactAppList(many).contains("App218"),
@@ -3613,7 +3613,7 @@ class GeminiLiveProtocolTest {
     @Test
     fun adSameTabRedirectEkBack() {
         val original = cp("downloader.example.com", 2)
-        val ad = cp("casino-prize.example.xyz", 2)
+        val ad = cp("casino-prize.com.xyz", 2)
         val nav = GeminiLiveProtocol.classifyBrowserNav(
             original, ad, listOf("Claim your prize"),
         )
@@ -3632,7 +3632,7 @@ class GeminiLiveProtocolTest {
     @Test
     fun adCountdownWaitSkip() {
         val original = cp("savevideo.example.com", 1)
-        val ad = cp("ads.example.net", 2)
+        val ad = cp("ads.com.net", 2)
         val nav = GeminiLiveProtocol.classifyBrowserNav(original, ad)
         assertEquals(
             GeminiLiveProtocol.AdAction.WAIT_COUNTDOWN,
@@ -4020,5 +4020,74 @@ class GeminiLiveProtocolTest {
             .contains("ask_user"))
         assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
             .contains("show_gif"))
+    }
+
+    @Test
+    fun downloadPageBrain121() {
+        fun el(i: Int, label: String, top: Int = 800) =
+            GeminiLiveProtocol.ElementSummary(
+                i, label, "android.widget.Button", false, false,
+                null, GeminiLiveProtocol.IntRect(200, top, 880, top + 140),
+                clickable = true,
+            )
+        // Preparing: download shuru nahi, bounded wait state.
+        assertEquals(
+            GeminiLiveProtocol.DownloadPageState.PREPARING,
+            GeminiLiveProtocol.downloadPageState(
+                listOf(el(1, "Preparing your download")),
+                listOf("Preparing", "Please wait"),
+                "yt-downloader.com", "yt-downloader.com",
+            ),
+        )
+        // Download Now appear: ready, exact wahi tap, ad trap nahi.
+        val ready = listOf(
+            el(1, "Install Now", 300), el(2, "Download Now", 900),
+            el(3, "MP4 720p 24 MB", 700),
+        )
+        assertEquals(
+            GeminiLiveProtocol.DownloadPageState.READY,
+            GeminiLiveProtocol.downloadPageState(
+                ready, listOf("Your link is ready"),
+                "yt-downloader.com", "yt-downloader.com",
+                afterPreparing = true,
+            ),
+        )
+        assertEquals(2, GeminiLiveProtocol.pickReadyDownloadButton(
+            ready, listOf("MP4 720p"), afterPreparing = true)?.index)
+        // Ad page par Download Now ho tab bhi download nahi.
+        assertEquals(
+            GeminiLiveProtocol.DownloadPageState.AD_PAGE,
+            GeminiLiveProtocol.downloadPageState(
+                listOf(el(1, "Download Now")),
+                listOf("Redirecting", "Install now"),
+                "popads.com", "yt-downloader.com",
+            ),
+        )
+        // YouTube task Facebook site par kabhi nahi.
+        assertTrue(GeminiLiveProtocol.downloadSiteViolation(
+            "YouTube video download karo Chrome mein",
+            "https://fbdown.com/facebook-video-downloader",
+            "google.com",
+        ) != null)
+        assertTrue(GeminiLiveProtocol.downloadSiteViolation(
+            "YouTube video download karo",
+            "https://yt-downloader.com/youtube",
+            "google.com",
+        ) == null)
+        // Ek site par tiko, switch sirf fail ke baad.
+        assertTrue(GeminiLiveProtocol.downloadSiteViolation(
+            "video download karo", "https://other-downloader.com/",
+            "yt-downloader.com", failuresOnSite = 0,
+        ) != null)
+        assertTrue(GeminiLiveProtocol.downloadSiteViolation(
+            "video download karo", "https://other-downloader.com/",
+            "yt-downloader.com", failuresOnSite = 2,
+        ) == null)
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
+            .contains("Preparing=download"))
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
+            .contains("Facebook wali site par kabhi nahi"))
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
+            .contains("GENERAL BRAIN HAR TASK"))
     }
 }
