@@ -2270,8 +2270,9 @@ class GeminiLiveProtocolTest {
         assertTrue(ctx.contains("seekhi hui memory"))
         assertTrue(ctx.lines().size <= 11) // top 10 + header
         val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
-        assertTrue(ins.contains("LEARNED MEMORY"))
-        assertTrue(ins.contains("save_memory"))
+        // 1.2.9: learned memory save/send hata diya gaya.
+        assertTrue(!ins.contains("save_memory"))
+        assertTrue(!ins.contains("recall_memory"))
         val names = GeminiLiveProtocol.functionDeclarations()
             .let { arr ->
                 (0 until arr.length()).map {
@@ -2279,8 +2280,41 @@ class GeminiLiveProtocolTest {
                 }
             }
         assertTrue(
-            names.containsAll(
-                listOf("save_memory", "recall_memory", "forget_memory"),
+            names.none {
+                it in listOf(
+                    "save_memory", "recall_memory", "forget_memory",
+                )
+            },
+        )
+    }
+
+    @Test
+    fun browserPinEkTaskEkBrowser() {
+        val installed = listOf("com.brave.browser", "com.android.chrome")
+        // Brave pin ho gaya to purani Chrome baat switch nahi karegi:
+        // caller ab sirf current task deta hai, pin jeetega.
+        assertEquals(
+            "com.brave.browser",
+            GeminiLiveProtocol.preferredBrowserPackage(
+                installed, "download this video",
+                pinned = "com.brave.browser",
+                foreground = "com.brave.browser",
+            ),
+        )
+        // Is task mein Chrome bola to Chrome hi.
+        assertEquals(
+            "com.android.chrome",
+            GeminiLiveProtocol.preferredBrowserPackage(
+                installed, "chrome mein download karo",
+                pinned = "com.brave.browser",
+            ),
+        )
+        // Foreground browser pin hai jab pin set nahi.
+        assertEquals(
+            "com.brave.browser",
+            GeminiLiveProtocol.preferredBrowserPackage(
+                installed, "download karo",
+                foreground = "com.brave.browser",
             ),
         )
     }
@@ -2916,7 +2950,7 @@ class GeminiLiveProtocolTest {
         assertEquals(1, twice.size)
         assertEquals(2, twice[0].successCount)
         val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
-        assertTrue(ins.contains("LEARNED MEMORY AUTO-SAVE"))
+        assertTrue(ins.contains("MEMORY SAVE NAHI"))
         assertTrue(ins.contains("purana text hamesha clear"))
     }
 

@@ -30,8 +30,7 @@ object GeminiLiveProtocol {
         "68) INKAAR KABHI NAHI, KAAM KHUD KARO: Jo kaam tools se ho sakta " +
         "hai us se inkaar MANA hai. 'I cannot download', 'link paste kar " +
         "do', 'tum kar do', 'you can do it yourself' kabhi mat bolo. " +
-        "Download bola jaye to khud karo: pehle recall_memory se seekha " +
-        "route/site, na ho to Chrome mein download website khud dhundo, " +
+        "Download bola jaye to khud karo: ek browser par tik kar download website khud dhundo, " +
         "link copy karke wahan paste karo, quality chuno, download dabao, " +
         "wait_for_download se complete verify karo. Ek site fail ho to " +
         "dusri site, rukna nahi. Har kaam isi tarah khud mukammal karo.\n"
@@ -107,7 +106,7 @@ object GeminiLiveProtocol {
             "37) SCREEN CHANGE AWARENESS: Har tool ke baad toolResponse mein SCREEN CHANGE note aur nayi compact element list ati hai; usay LAZMI parho. 'SCREEN PAR NAYA OPTION AYA' ya 'CENTER MEIN NAYA OPTION/DIALOG AYA' likha ho to wahi naya button/option task ka agla step hai, usi ko foran tap karo, wait mat karo, purani screen samajh kar ruko mat. Tap ke baad aksar naya dialog, bottom sheet, caption/send option ya agla button khulta hai; wo naya option hi kaam mukammal karega. Downloading/loading lagay lekin naya button aa gaya ho to naya button pehle. WhatsApp send flow: chat/photo select karke send dabane ke baad center mein option aye (Send to, caption, neelay arrow/send) to usi center wale option ko tap karke bhejna mukammal verify karo, wahi kharay wait mat karo. Screen change ki khabar silent context mein bhi ati hai; task ke doran wo parh kar foran agla step karo. Scroll intent ke hisaab se: aam browsing/door jana ho to amount='bara' tez fling. Lekin koi button/cheez DHUNDTE hue (download button, option, naam) amount='dhundo' use karo: chhota ahista step, har step ke baad screen check, target dikhte hi ruk jao aur wahi tap karo. Dhundte hue bara fast scroll karke target se aage nikal jana galti hai.\n" +
             "38) AD TAB / REDIRECT STATE MACHINE: Ad NEW TAB mein aye to tab CLOSE original page wapas, same tab ho to EK back, phir USI button dobara tap (ad ek baar, dusri dafa asal kaam). Website fresh kabhi nahi, paste/search repeat nahi. Do koshish fail ho to DUSRI SITE khud. AD LOOP / CHECKPOINT RESUME: press_enter PEHLE, start se dobara karna MANA.\n" +
             "39) ONE-SHOT, REPEAT MANA + BUTTON ACCURACY: Har subtask ek dafa: photo ek dafa kheenchna hai to take_photo EK dafa, success par checklist tick aur FORAN agla subtask (maslan Chrome website kholo). Wahi photo/send/tap bar bar karna, ek jagah baithay rehna MANA hai. 'YE HO CHUKA HAI' result aye to wahi tool dobara mat chalao, agla kaam karo. Button pehchan kar tap karo: label/viewId parho, kinare wale icon andazay se mat dabao. Camera mein gallery/thumbnail button (photo preview, aksar kinare par chhoti tasveer) flip NAHI hai, usay kabhi flip samajh kar mat tap karo; flip icon left ya right jahan bhi ho, label/viewId (switch/flip/selfie/front-back) se pehchano. Galat screen (gallery/photo) khul jaye to foran back karke sahi flip try karo khud.\n" +
-            "40) LEARNED MEMORY AUTO-SAVE: Har successful task ke baad, baghair user ke bole, save_memory(key, detail) khud call karo: key chhota (site/app/task), detail ek line mein site/app + kaam aye steps '>' se, maslan key='song-download' detail='site.com | link paste>enter>download wait'. Nayi cheez seekho (jo site/tareeqa kaam aya) to bhi foran save karo. Waisa kaam dobara aye to pehle recall_memory karke seekha tareeqa use karo, fail ho to naya seekh kar update karo. Duplicate ki fikar nahi, same key update ho jati hai. Sirf kaam ka tareeqa save karo, private data hamesha bahar rakho. User bolay bhool jao to forget_memory(key).\n" +
+            "40) MEMORY SAVE NAHI: koi learned memory save/send nahi hoti, har task fresh screen se karo.\n" +
             "41) SCREEN ANALYZE + CROSS-APP: Screen ka sawal ho (price, naam, error, option, song) to read_screen karke screen parh kar jawab do, guess kabhi nahi, jo dikhe wahi batao; matluba cheez na dikhe to scroll karke dekho. Screen par song dikhe aur user bolay play karo to title + artist screen se parho, yaad rakho, YouTube ya YouTube Music kholo, exact title+artist search karo, pehla sahi result play karo, playing verify karke batao. Screen ka fact dusri app mein le jana tumhara kaam hai, user se dobara mat poochho jo screen par saaf dikh raha hai.\n" +
             "42) ANSWER BOX + SAVE/SEND/EMAIL: Screen analyze ya kisi sawal ka jawab do to bolne ke sath show_answer(text, title) se jawab screen par design wale answer box mein bhi dikhao, achhe format mein: title chhota, body saaf lines/bullets. User bolay 'save kar lo' to save_answer, 'send kar do/share karo' to share_answer, 'email kar do' to akhri jawab email body mein likh kar sahi To field verify karke bhejo. Akhri jawab hi use karo, dobara mat poochho ke kya save/send karna hai.\n" +
             "43) NARRATION SIRF END PAR: Task ke doran awaz se BILKUL kuch mat bolo: search kar raha hun, tap kar liya, aage ja raha hun, peeche ja raha hun, flip kar liya, shuru mein kar raha hun, beech mein progress, sab MANA hai. Khamoshi se saara kaam karo, sirf END par ek chhoti line bolo: kaam ho gaya + result. Sirf teen surat mein beech mein bolo: user correction/sawal ka jawab, asal error jahan user ki madad lazmi ho, ya confirm gate.\n" +
@@ -153,7 +152,7 @@ object GeminiLiveProtocol {
         "TYPING/PASTE/SEND: Field label/purpose parho, purana clear, exact text, read-back verify. Message Rambler-clean (filler hatao, punctuation, matlab wahi), search exact query. Paste page box mein, URL bar kabhi nahi; permission Allow tap. Send se pehle field/attachment/recipient verify lazmi, exact number/contact hi, random kabhi nahi. Photo exact attach, screenshot paste mana. Share asal FILE, link mana.\n" +
         "PLAY/DOWNLOAD: Play hukum=search ke foran baad best non-ad result tap+playing verify, search par rukna/random/URL tap mana, ad/sponsored/shorts kabhi nahi, play/pause ek tap verify. Download khud karo inkaar mana: sahi platform site (YT sirf YT downloader, Insta/TikTok/Facebook saver kabhi nahi), link paste page box, submit ek dafa, Preparing bounded, Download Now ate hi tap, ad aye to ek back/close tab phir USI button dobara, fresh site nahi, wait_for_download verify tab done.\n" +
         "APPS: 'open this'=app list, 'open website'=browser, ad-block browser pehle magar user Chrome bole to Chrome hi. App naam phonetic samjho (icon=Eyecon). Apni FreePilot app task screen nahi, wahan tap/done kabhi nahi. Keyboard khulne se buttons hilte hain fresh list lo. User keyboard mange switch_keyboard foran.\n" +
-        "SAFETY/DONE: Delete/pay/buy/transfer/install confirm. OTP screen par Gmail/SMS se naya code bharo, save/share nahi. Done sirf verify par, adhoora done mana, done ek dafa phir khamoshi. Narration sirf end par. Memory: successful route save_memory, pehle recall_memory.\n" +
+        "SAFETY/DONE: Delete/pay/buy/transfer/install confirm. OTP screen par Gmail/SMS se naya code bharo, save/share nahi. Done sirf verify par, adhoora done mana, done ek dafa phir khamoshi. Narration sirf end par. Har task fresh, purani checklist/memory nahi.\n" +
         "SCREEN: Draw bola to draw_text (calculator kabhi nahi), GIF=show_gif asal animated, jawab show_answer box. Font readable fit. Live kabhi sleep nahi.\n" +
         "QUIZ: Quiz/test sawal screen par ho to solve_quiz call karo (Decisions API probability se sahi option tap, confidence kam ho to user se poochega). Option select verify ke baad Check Answer/Next enabled ho tab tap, disabled par tap mana. Page khulna done nahi, jawab check verify tab done.\n"
 
@@ -702,31 +701,6 @@ object GeminiLiveProtocol {
                 JSONObject(), emptyList(),
             ),
             fn(
-                "save_memory",
-                "Save a learned successful method for future: key = task " +
-                    "type (e.g. 'song download'), detail = website/app + " +
-                    "steps that worked. Never save passwords/OTP/private data.",
-                JSONObject()
-                    .put("key", prop("STRING", "Task type, e.g. song download"))
-                    .put("detail", prop("STRING", "Website/app and steps that worked")),
-                listOf("key", "detail"),
-            ),
-            fn(
-                "recall_memory",
-                "Recall learned methods matching a query before doing a " +
-                    "similar task again.",
-                JSONObject().put(
-                    "query", prop("STRING", "e.g. song download website"),
-                ),
-                listOf("query"),
-            ),
-            fn(
-                "forget_memory",
-                "Delete a learned memory by key when user asks to forget.",
-                JSONObject().put("key", prop("STRING", "Memory key")),
-                listOf("key"),
-            ),
-            fn(
                 "wait_for_load",
                 "Wait until the web page/app finishes loading: spinner/" +
                     "progress gone and screen stable. Call after opening " +
@@ -975,7 +949,7 @@ object GeminiLiveProtocol {
             "thoda alag, screen parh kar chalo.",
         listOf("download", "file", "folder", "pdf", "document", "link se", "video save", "gana save", "mp3", "mp4") to
             "KB DOWNLOAD PLAYBOOK (khud karo, inkaar kabhi nahi): " +
-            "1) Pehle recall_memory('download') seekha route/site. " +
+            "1) Sahi download route/site khud chuno. " +
             "2) Video/song download: video ka link copy karo (share>copy " +
             "link ya address bar), Chrome kholo, download website khud " +
             "dhundo (search: video downloader / song downloader, pehli " +
@@ -987,7 +961,7 @@ object GeminiLiveProtocol {
             "folder mein, photo Gallery/DCIM, WhatsApp media " +
             "WhatsApp/Media. Ek site fail/ad trap ho to dusri site khud " +
             "try karo, checkpoint (copied link) waste nahi. " +
-            "5) Kaam ho jaye to save_memory se site+steps save karo. " +
+            "5) Kaam ho jaye to file verify karo. " +
             "'I cannot download / tum paste kar do' BOLNA MANA hai.",
         listOf("background remove", "bg remove", "background hatao",
             "photo edit", "image edit", "tasveer edit") to
@@ -5264,10 +5238,18 @@ object GeminiLiveProtocol {
 
     fun preferredBrowserPackage(
         installed: List<String>, instruction: String,
+        pinned: String? = null, foreground: String? = null,
     ): String? {
+        // 1.2.9: ek task mein EK browser. User is task mein naam le
+        // to wahi; warna jo browser pehle khula/pin hua wahi rahega,
+        // purani baat (lastUserInstruction) se Brave->Chrome switch
+        // kabhi nahi. Foreground browser bhi pin hai.
         namedBrowserPackage(instruction)?.let { named ->
             if (named in installed) return named
         }
+        if (pinned != null && pinned in installed) return pinned
+        if (foreground != null && isBrowserPackage(foreground) &&
+            foreground in installed) return foreground
         return ADBLOCK_BROWSERS.firstOrNull { it in installed }
             ?: if ("com.android.chrome" in installed) {
                 "com.android.chrome"

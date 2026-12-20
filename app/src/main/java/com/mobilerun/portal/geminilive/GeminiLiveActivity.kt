@@ -372,7 +372,9 @@ class GeminiLiveActivity : AppCompatActivity() {
         }
         selectNav(GeminiLiveProtocol.NavTab.HOME)
         showScreen(GeminiLiveProtocol.NavTab.HOME)
-        setupMemorySection()
+        // Learned memory save/send hata diya gaya (1.2.9).
+        findViewById<android.view.View>(R.id.section_memory)?.visibility =
+            android.view.View.GONE
         startEntranceAnimations()
     }
 
@@ -693,13 +695,12 @@ class GeminiLiveActivity : AppCompatActivity() {
             GeminiLiveProtocol.NavTab.TASKS ->
                 setOf(R.id.section_header, R.id.section_log)
             GeminiLiveProtocol.NavTab.HISTORY -> setOf(
-                R.id.section_header, R.id.section_memory,
-                R.id.section_log,
+                R.id.section_header, R.id.section_log,
             )
             GeminiLiveProtocol.NavTab.MORE -> setOf(
                 R.id.section_header, R.id.section_permissions,
                 R.id.section_api, R.id.section_model,
-                R.id.section_settings, R.id.section_memory,
+                R.id.section_settings,
             )
         }
         listOf(

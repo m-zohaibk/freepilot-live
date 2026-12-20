@@ -210,6 +210,44 @@ class GeminiLiveService : Service() {
     // Task continuation watchdog state.
     @Volatile private var taskActive = false
 
+    /**
+     * 1.2.9: naya task/session = purani checklist/state bilkul saaf.
+     * Purana download checklist play task mein leak hona aur
+     * expectedPackage Brave reh jana isi se tha: state session
+     * start/done/stop par clear hi nahi hoti thi.
+     */
+    private fun resetTaskState(clearInstruction: Boolean = true) {
+        checkpoints = emptyList()
+        siteWorkflows = emptyMap()
+        taskLink = ""
+        stepsDone.clear()
+        recentToolSignatures.clear()
+        toolSuccessCounts.clear()
+        signatureSuccessCounts.clear()
+        repeatBlockCounts.clear()
+        successfulActionsThisTask = 0
+        awaitingUserAnswer = false
+        adRecoveriesThisTask = 0
+        adState = GeminiLiveProtocol.AdRedirectState()
+        expectedPackage = null
+        taskBrowserPackage = null
+        deliberateBrowserUntilMs = 0L
+        playAttemptedAt.clear()
+        playSearchSubmittedAtMs = 0L
+        playSearchQuery = ""
+        playSearchDoneForTask = ""
+        doneRejectsThisTask = 0
+        consecutiveToolFailures = 0
+        lastToolResult = ""
+        lastKnowledgeTask = ""
+        streamedFirstClause = ""
+        if (clearInstruction) {
+            taskInstruction = ""
+            lastUserInstruction = ""
+            userSpeechBuffer = ""
+        }
+    }
+
     /** Task state + cursor working indicator ek sath. */
     private fun setTaskActive(active: Boolean) {
         taskActive = active
@@ -268,6 +306,10 @@ class GeminiLiveService : Service() {
     @Volatile private var lastAdRecoveryMs = 0L
     // Khud khola hua browser (open_url) ad redirect nahi hai.
     @Volatile private var deliberateBrowserUntilMs = 0L
+    // 1.2.9: ek task/session mein ek hi browser pin.
+    @Volatile private var taskBrowserPackage: String? = null
+    private val repeatBlockCounts =
+        java.util.concurrent.ConcurrentHashMap<String, Int>()
     // Kheenchhi/download hui exact photo ki pehchan (id+naam+time),
     // taake send/share par koi aur photo select na ho jaye.
     @Volatile private var capturedImage:
@@ -370,15 +412,20 @@ class GeminiLiveService : Service() {
             "Selected model: $model, silent mode=" +
                 if (silentMode) "ON (bolna band, sirf kaam+text, playback off)" else "OFF (awaz on)",
         )
-        // Resumption handle persisted across reconnects/restarts (10 min TTL;
-        // a stale handle just makes setup step down a stage and retry).
-        val savedHandle = prefs.getString(KEY_RESUMPTION_HANDLE, null)
-        val savedAt = prefs.getLong(KEY_RESUMPTION_AT, 0L)
-        if (!savedHandle.isNullOrEmpty() &&
-            System.currentTimeMillis() - savedAt < 10 * 60 * 1000L
-        ) {
-            resumptionHandle = savedHandle
-        }
+        // 1.2.9: manual Start = bilkul fresh session. Purana
+        // resumption handle purana task context (download checklist)
+        // naye play task mein le ata tha, is liye manual start par
+        // resume kabhi nahi; reconnect isi session ke andar hi hoga.
+        // Learned memory save/send hata diya gaya hai (Zohaib order):
+        // purani saved memory bhi delete, model ko kabhi nahi jayegi.
+        resetTaskState()
+        everConnected = false
+        resumptionHandle = null
+        prefs.edit()
+            .remove(KEY_RESUMPTION_HANDLE)
+            .remove(KEY_RESUMPTION_AT)
+            .remove(KEY_LEARNED_MEMORY)
+            .apply()
         // User khud touch kare to agent taps 2s ruk jayen (apne gesture
         // ko user touch na samjho: tool chal raha ho ya abhi gesture
         // bheja ho to ignore).
@@ -931,17 +978,6 @@ class GeminiLiveService : Service() {
                             "(UI mein show nahi hota)",
                     )
                 }
-                val memories = loadMemories()
-                if (memories.isNotEmpty()) {
-                    webSocket?.send(
-                        GeminiLiveProtocol.clientContentContext(
-                            GeminiLiveProtocol.compactMemoryContext(memories),
-                        ),
-                    )
-                    GeminiLiveLog.log(
-                        "Learned memory bheji: ${memories.size} entries",
-                    )
-                }
                 sendElementList(
                     GeminiLiveProtocol.ElementUpdateTrigger.SETUP, force = true,
                 )
@@ -1014,7 +1050,37 @@ class GeminiLiveService : Service() {
                                 signatureSuccessCounts[sig] ?: 0,
                                 taskInstruction,
                             )
-                        var result = if (workflowBlock != null) {
+                        // Repeat guard loop break (1.2.9): wahi blocked
+                        // tool baar baar aye to teesri dafa open_app/
+                        // open_url chala do (app samne nahi hai to
+                        // kholna hi agla step hai), loop nahi banega.
+                        val repeatWouldBlock = workflowBlock != null ||
+                            (!perSiteAllows &&
+                                GeminiLiveProtocol.shouldBlockRepeat(
+                                    call.name,
+                                    toolSuccessCounts[call.name] ?: 0,
+                                    signatureSuccessCounts[sig] ?: 0,
+                                    taskInstruction,
+                                ))
+                        val blocksSoFar = repeatBlockCounts[sig] ?: 0
+                        val breakRepeatLoop = repeatWouldBlock &&
+                            blocksSoFar >= 2 &&
+                            call.name in setOf("open_app", "open_url")
+                        if (repeatWouldBlock && !breakRepeatLoop) {
+                            repeatBlockCounts.merge(sig, 1, Int::plus)
+                        }
+                        if (breakRepeatLoop) {
+                            repeatBlockCounts.remove(sig)
+                            toolSuccessCounts.remove(call.name)
+                            signatureSuccessCounts.remove(sig)
+                            GeminiLiveLog.log(
+                                "Repeat guard loop toda: ${call.name} " +
+                                    "teesri dafa chala diya, agla step",
+                            )
+                        }
+                        var result = if (breakRepeatLoop) {
+                            executeTool(call.name, call.args)
+                        } else if (workflowBlock != null) {
                             GeminiLiveLog.log(
                                 "Workflow state: ${call.name} ho " +
                                     "chuka step dobara roka",
@@ -1159,9 +1225,9 @@ class GeminiLiveService : Service() {
                             frameAfterTool = false
                             frameExplicitCheck = false
                             lastScreenChangeMs = 0L
-                            autoSaveMemory(
-                                call.args.optString("summary"),
-                            )
+                            // 1.2.9: done par purani state saaf,
+                            // agla task fresh checklist se.
+                            resetTaskState()
                             GeminiLiveLog.log(
                                 "Task mukammal (done tool). Ab khamoshi: " +
                                     "watchdog/screen-push/frame band jab " +
@@ -1452,16 +1518,7 @@ class GeminiLiveService : Service() {
                                     audioTrack?.play()
                                 }
                             }
-                            checkpoints = emptyList()
-                            siteWorkflows = emptyMap()
-                            taskLink = ""
-                            successfulActionsThisTask = 0
-                            awaitingUserAnswer = false
-                            adRecoveriesThisTask = 0
-                            adState = GeminiLiveProtocol.AdRedirectState()
-                            recentToolSignatures.clear()
-                            toolSuccessCounts.clear()
-                            signatureSuccessCounts.clear()
+                            resetTaskState()
                             taskInstruction = newTaskAfterStop
                             actionTaskActive =
                                 GeminiLiveProtocol.isActionTask(newTaskAfterStop)
@@ -1491,9 +1548,7 @@ class GeminiLiveService : Service() {
                             pendingCorrection = userSpeechBuffer
                             correctionInterruptUntilMs =
                                 System.currentTimeMillis() + 4000
-                            checkpoints = emptyList()
-                            siteWorkflows = emptyMap()
-                            taskLink = ""
+                            resetTaskState()
                             setTaskActive(false)
                             actionTaskActive = false
                         } else if (userSpeechBuffer.isNotBlank()) {
@@ -1504,18 +1559,25 @@ class GeminiLiveService : Service() {
                                     "Task active: ${userSpeechBuffer.take(120)}",
                                 )
                             }
-                            if (taskInstruction != userSpeechBuffer) {
-                                successfulActionsThisTask = 0
-                            awaitingUserAnswer = false
-                                checkpoints = emptyList()
-                                siteWorkflows = emptyMap()
-                                taskLink = ""
-                                adRecoveriesThisTask = 0
-                                adState =
-                                    GeminiLiveProtocol.AdRedirectState()
-                                recentToolSignatures.clear()
-                                toolSuccessCounts.clear()
-                                signatureSuccessCounts.clear()
+                            // Naya task (purane ka fragment/continuation
+                            // nahi) ya pehla task: purani state saaf.
+                            // Fragment par reset karne se counts mit
+                            // jate thay aur repeat guard loop banta tha.
+                            val isContinuation =
+                                taskInstruction.isNotBlank() &&
+                                    (userSpeechBuffer.startsWith(
+                                        taskInstruction.take(24),
+                                    ) || taskInstruction.startsWith(
+                                        userSpeechBuffer.take(24),
+                                    ))
+                            if (taskInstruction != userSpeechBuffer &&
+                                !isContinuation
+                            ) {
+                                resetTaskState(clearInstruction = false)
+                                GeminiLiveLog.log(
+                                    "Naya task: purani checklist/state " +
+                                        "saaf kar di",
+                                )
                             }
                             // Sirf sawal-jawab ho to action task nahi:
                             // watchdog/screen-push band, jawab ek dafa,
@@ -1582,7 +1644,7 @@ class GeminiLiveService : Service() {
                                     "[INKAAR MANA HAI] Ye kaam tum " +
                                         "khud karo, user ko karne ko " +
                                         "mat bolo. Download hai to " +
-                                        "playbook: recall_memory, " +
+                                        "playbook: " +
                                         "Chrome download site khud " +
                                         "dhundo, link paste, quality, " +
                                         "download, wait_for_download " +
@@ -4397,11 +4459,6 @@ class GeminiLiveService : Service() {
                 )
                 "save_answer" -> saveAnswerTool()
                 "share_answer" -> shareAnswerTool()
-                "save_memory" -> saveMemoryTool(
-                    args.optString("key"), args.optString("detail"),
-                )
-                "recall_memory" -> recallMemoryTool(args.optString("query"))
-                "forget_memory" -> forgetMemoryTool(args.optString("key"))
                 "adjust_cursor_size" -> adjustCursorSize(args.optString("direction"))
                 "draw_text" -> drawText(args)
                 "player_speed" -> playerSpeed(args.optString("value", "2"))
@@ -4441,7 +4498,6 @@ class GeminiLiveService : Service() {
             if (name !in setOf(
                     "done", "calculate", "get_screen_elements",
                     "set_processing_text", "clipboard_get",
-                    "recall_memory", "forget_memory", "save_memory",
                     "read_screen", "verify_fields",
                 )
             ) {
@@ -6868,12 +6924,25 @@ class GeminiLiveService : Service() {
             val installedBrowsers = browsers.filter {
                 packageManager.getLaunchIntentForPackage(it) != null
             }
+            // 1.2.9: sirf IS task mein bola gaya browser naam jeetega,
+            // purani baat nahi. Ek dafa browser pin ho gaya (ya site
+            // pehle se kisi browser mein khuli hai) to wahi rahega:
+            // Brave download site ke baad Chrome switch band.
             GeminiLiveProtocol.preferredBrowserPackage(
                 installedBrowsers,
-                taskInstruction + " " + lastUserInstruction,
+                taskInstruction,
+                pinned = taskBrowserPackage,
+                foreground = currentPackage(),
             )?.let { browserPkg ->
                 viewIntent.setPackage(browserPkg)
                 expectedPackage = browserPkg
+                if (taskBrowserPackage != browserPkg) {
+                    GeminiLiveLog.log(
+                        "Browser pin: $browserPkg (is task mein " +
+                            "switch nahi hoga)",
+                    )
+                }
+                taskBrowserPackage = browserPkg
                 GeminiLiveLog.log("Browser priority: $browserPkg")
             }
             startActivity(viewIntent)
@@ -7149,6 +7218,19 @@ class GeminiLiveService : Service() {
         if (!taskActive || !actionTaskActive) return false
         val expected = expectedPackage ?: return false
         if (GeminiLiveProtocol.samePackage(expected, packageName)) return false
+        // 1.2.9: play/app task mein purana browser (Brave) task app
+        // nahi hai; wahan wapas bhejna galat tha. Browser sirf tab
+        // task app hai jab is task mein browser pin/site khuli ho.
+        if (GeminiLiveProtocol.isBrowserPackage(expected) &&
+            taskBrowserPackage == null
+        ) {
+            GeminiLiveLog.log(
+                "Own-app recovery: purana browser $expected task app " +
+                    "nahi, expected saaf kar diya",
+            )
+            expectedPackage = null
+            return false
+        }
         if (!ownScreenSuppressed()) return false
         val now = System.currentTimeMillis()
         if (now - lastOwnRecoveryMs < 4000) return false
@@ -9387,140 +9469,62 @@ class GeminiLiveService : Service() {
             "Music mein exact search karke play karo."
     }
 
-    // ---- Learned memory store (app private SharedPreferences JSON) ----
-    private fun loadMemories(): List<GeminiLiveProtocol.LearnedMemory> =
-        GeminiLiveProtocol.decodeMemories(
-            getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getString(KEY_LEARNED_MEMORY, null),
-        )
-
-    private fun storeMemories(
-        memories: List<GeminiLiveProtocol.LearnedMemory>,
-    ) {
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(
-                KEY_LEARNED_MEMORY,
-                GeminiLiveProtocol.encodeMemories(memories),
-            ).apply()
-    }
-
-    private fun saveMemoryTool(key: String, detail: String): String {
-        val updated = GeminiLiveProtocol.upsertMemory(
-            loadMemories(), key, detail, System.currentTimeMillis(),
-        ) ?: return "MEMORY SAVE NAHI HUI: key/detail khali hai ya " +
-            "private data (password/OTP/card) hai, wo kabhi save nahi hota"
-        storeMemories(updated)
-        GeminiLiveLog.log(
-            "Learned memory save: '${key.trim().lowercase()}' " +
-                "(total ${updated.size})",
-        )
-        return "memory save ho gayi: '${key.trim().lowercase()}' " +
-            "(total ${updated.size} yaadein)"
-    }
-
-    /**
-     * Done ke baad auto-save: successful task ka short record khud
-     * save, model ke save_memory bolne ka wait nahi. Duplicate same
-     * key par update hota hai, secrets kabhi save nahi hote.
-     */
-    private fun autoSaveMemory(summary: String) {
-        val record = GeminiLiveProtocol.autoMemoryForTask(
-            taskInstruction, checkpoints, stepsDone.toList(), summary,
-        ) ?: return
-        val updated = GeminiLiveProtocol.upsertMemory(
-            loadMemories(), record.key, record.detail,
-            System.currentTimeMillis(),
-        ) ?: return
-        storeMemories(updated)
-        GeminiLiveLog.log(
-            "Memory auto-save: '${record.key}' " +
-                "(total ${updated.size})",
-        )
-    }
-
-    private fun recallMemoryTool(query: String): String {
-        val found = GeminiLiveProtocol.recallMemories(loadMemories(), query)
-        GeminiLiveLog.log(
-            "Learned memory recall '$query': ${found.size} mili",
-        )
-        return if (found.isEmpty()) {
-            "is kaam ki koi seekhi hui memory nahi hai, naya tareeqa " +
-                "try karo aur success par save_memory karo"
-        } else {
-            "seekhi hui memory:\n" + found.joinToString("\n") {
-                "- ${it.key}: ${it.detail} (success x${it.successCount})"
-            } + "\nYehi tareeqa pehle use karo; fail ho to naya " +
-                "seekh kar save_memory se update karo."
-        }
-    }
-
-    private fun forgetMemoryTool(key: String): String {
-        val before = loadMemories()
-        val after = GeminiLiveProtocol.forgetMemory(before, key)
-        storeMemories(after)
-        return if (after.size < before.size) {
-            "memory bhool gaya: '${key.trim().lowercase()}'"
-        } else {
-            "aisi memory mili hi nahi: '${key.trim().lowercase()}'"
-        }
-    }
-
-    /** Launchable apps cache background mein; UI mein kabhi show nahi. */
-    private fun refreshAppCacheAsync() {
-        thread(name = "gemini-live-appcache", isDaemon = true) {
-            refreshAppCache()
-        }
-    }
-
+    /** Installed launchable apps cache + phonetic index (UI mein nahi). */
     private fun refreshAppCache(): List<GeminiLiveProtocol.CachedApp> {
         val started = System.currentTimeMillis()
+        val intent = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = runCatching {
-            val launchIntent = Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_LAUNCHER)
-            packageManager.queryIntentActivities(launchIntent, 0)
-                .map {
-                    GeminiLiveProtocol.CachedApp(
-                        label = it.loadLabel(packageManager).toString(),
-                        packageName = it.activityInfo.packageName,
-                    )
+            packageManager.queryIntentActivities(intent, 0)
+                .mapNotNull { info ->
+                    val label = info.loadLabel(packageManager)
+                        ?.toString()?.trim().orEmpty()
+                    val pkg = info.activityInfo?.packageName.orEmpty()
+                    if (label.isBlank() || pkg.isBlank()) null
+                    else GeminiLiveProtocol.CachedApp(label, pkg)
                 }
-                .filter { it.label.isNotBlank() }
                 .distinctBy { it.packageName }
                 .sortedBy { it.label.lowercase() }
+                .take(300)
         }.getOrDefault(emptyList())
-        if (apps.isNotEmpty()) {
-            appCache = apps
-            appIndex = GeminiLiveProtocol.buildAppIndex(apps)
-            GeminiLiveLog.log(
-                "App cache tayyar: ${apps.size} apps, phonetic index " +
-                    "${appIndex.size} keys " +
-                    "(${System.currentTimeMillis() - started}ms, " +
-                    "background, UI mein list nahi)",
+        appCache = apps
+        val index = mutableMapOf<String, GeminiLiveProtocol.CachedApp>()
+        apps.forEach { app ->
+            val label = app.label.lowercase()
+            index.putIfAbsent(label, app)
+            index.putIfAbsent(label.replace(" ", ""), app)
+            index.putIfAbsent(
+                GeminiLiveProtocol.phoneticKey(app.label), app,
             )
         }
-        return appCache
+        appIndex = index
+        GeminiLiveLog.log(
+            "App cache tayyar: ${apps.size} apps, phonetic index " +
+                "${index.size} keys (${System.currentTimeMillis() - started}ms, " +
+                "background, UI mein list nahi)",
+        )
+        return apps
+    }
+
+    private fun refreshAppCacheAsync() {
+        Thread { runCatching { refreshAppCache() } }.start()
     }
 
     private fun registerPackageReceiver() {
         if (packageReceiver != null) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                GeminiLiveLog.log("Package change, app cache refresh")
                 refreshAppCacheAsync()
             }
         }
-        packageReceiver = receiver
-        runCatching {
-            registerReceiver(
-                receiver,
-                IntentFilter().apply {
-                    addAction(Intent.ACTION_PACKAGE_ADDED)
-                    addAction(Intent.ACTION_PACKAGE_REMOVED)
-                    addAction(Intent.ACTION_PACKAGE_REPLACED)
-                    addDataScheme("package")
-                },
-            )
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
         }
+        runCatching { registerReceiver(receiver, filter) }
+            .onSuccess { packageReceiver = receiver }
     }
 
     private fun openApp(name: String): String {
