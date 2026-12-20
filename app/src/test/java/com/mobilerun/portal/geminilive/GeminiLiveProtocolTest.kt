@@ -676,17 +676,9 @@ class GeminiLiveProtocolTest {
         // Unchanged: only 5s heartbeat.
         assertFalse(GeminiLiveProtocol.shouldSendFrame(smart, false, 2000, false, false))
         assertTrue(GeminiLiveProtocol.shouldSendFrame(smart, false, 5000, false, false, taskActive = true))
-        // Latest-only 1fps (1.2.8): 400ms par frame nahi, warna
-        // server queue mein purani screen late jati hai.
-        assertFalse(GeminiLiveProtocol.shouldSendFrame(smart, false, 400, true, false, taskActive = true))
-        assertFalse(GeminiLiveProtocol.shouldSendFrame(smart, false, 400, false, true))
-        assertTrue(GeminiLiveProtocol.shouldSendFrame(smart, false, 1000, true, false, taskActive = true))
-        assertTrue(GeminiLiveProtocol.shouldSendFrame(
-            GeminiLiveProtocol.FrameMode.AUTO, true, 1000, false,
-            false, taskActive = true))
-        assertFalse(GeminiLiveProtocol.shouldSendFrame(
-            GeminiLiveProtocol.FrameMode.AUTO, true, 150, false,
-            false, taskActive = true))
+        // After tool / explicit check: 400ms debounce.
+        assertTrue(GeminiLiveProtocol.shouldSendFrame(smart, false, 400, true, false, taskActive = true))
+        assertTrue(GeminiLiveProtocol.shouldSendFrame(smart, false, 400, false, true))
         // Elements-only never sends frames.
         val el = GeminiLiveProtocol.FrameMode.ELEMENTS_ONLY
         assertFalse(GeminiLiveProtocol.shouldSendFrame(el, true, 60000, true, true))
@@ -2041,11 +2033,11 @@ class GeminiLiveProtocolTest {
         assertEquals(
             600L, GeminiLiveProtocol.nudgeThresholdMs(3, false, true),
         )
-        // Latest-only frame: changed frame 1s cap, idle band.
+        // Task ke doran changed frame 400ms, idle 1000ms.
         val smart = GeminiLiveProtocol.FrameMode.SMART
         assertTrue(
             GeminiLiveProtocol.shouldSendFrame(
-                smart, true, 1000, false, false, taskActive = true,
+                smart, true, 400, false, false, taskActive = true,
             ),
         )
         assertFalse(
@@ -2270,9 +2262,8 @@ class GeminiLiveProtocolTest {
         assertTrue(ctx.contains("seekhi hui memory"))
         assertTrue(ctx.lines().size <= 11) // top 10 + header
         val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
-        // 1.2.9: learned memory save/send hata diya gaya.
-        assertTrue(!ins.contains("save_memory"))
-        assertTrue(!ins.contains("recall_memory"))
+        assertTrue(ins.contains("LEARNED MEMORY"))
+        assertTrue(ins.contains("save_memory"))
         val names = GeminiLiveProtocol.functionDeclarations()
             .let { arr ->
                 (0 until arr.length()).map {
@@ -2280,110 +2271,8 @@ class GeminiLiveProtocolTest {
                 }
             }
         assertTrue(
-            names.none {
-                it in listOf(
-                    "save_memory", "recall_memory", "forget_memory",
-                )
-            },
-        )
-    }
-
-    @Test
-    fun browserPinEkTaskEkBrowser() {
-        val installed = listOf("com.brave.browser", "com.android.chrome")
-        // Brave pin ho gaya to purani Chrome baat switch nahi karegi:
-        // caller ab sirf current task deta hai, pin jeetega.
-        assertEquals(
-            "com.brave.browser",
-            GeminiLiveProtocol.preferredBrowserPackage(
-                installed, "download this video",
-                pinned = "com.brave.browser",
-                foreground = "com.brave.browser",
-            ),
-        )
-        // Is task mein Chrome bola to Chrome hi.
-        assertEquals(
-            "com.android.chrome",
-            GeminiLiveProtocol.preferredBrowserPackage(
-                installed, "chrome mein download karo",
-                pinned = "com.brave.browser",
-            ),
-        )
-        // Foreground browser pin hai jab pin set nahi.
-        assertEquals(
-            "com.brave.browser",
-            GeminiLiveProtocol.preferredBrowserPackage(
-                installed, "download karo",
-                foreground = "com.brave.browser",
-            ),
-        )
-    }
-
-    @Test
-    fun exactVideoUrlExtract() {
-        assertEquals(
-            "https://www.youtube.com/watch?v=abc123XYZ",
-            GeminiLiveProtocol.extractVideoUrl(
-                listOf("youtube.com", "https://www.youtube.com/watch?v=abc123XYZ&t=4"),
-            )?.substringBefore("&"),
-        )
-        assertEquals(
-            null,
-            GeminiLiveProtocol.extractVideoUrl(
-                listOf("https://example.com/page"),
-            ),
-        )
-        assertTrue(
-            GeminiLiveProtocol.isVideoUrl("https://youtu.be/abc123"),
-        )
-    }
-
-    @Test
-    fun truncatedUrlNeverPasted() {
-        // Zohaib: https://youtu.be/1OAjeECW90E kata paste hua tha.
-        assertTrue(
-            GeminiLiveProtocol.isTruncatedUrl(
-                "https://youtu.be/1OA...",
-            ),
-        )
-        assertTrue(
-            GeminiLiveProtocol.isTruncatedUrl(
-                "https://youtu.be/1OA\u2026",
-            ),
-        )
-        assertFalse(
-            GeminiLiveProtocol.isTruncatedUrl(
-                "https://youtu.be/1OAjeECW90E",
-            ),
-        )
-        assertEquals(
-            "https://youtu.be/1OAjeECW90E",
-            GeminiLiveProtocol.resolveTruncatedUrlText(
-                "https://youtu.be/1OA...",
-                listOf("https://youtu.be/1OAjeECW90E"),
-            ),
-        )
-        assertEquals(
-            null,
-            GeminiLiveProtocol.resolveTruncatedUrlText(
-                "https://youtu.be/1OA...",
-                listOf(""),
-            ),
-        )
-    }
-
-    @Test
-    fun searchResultsVerify() {
-        assertTrue(
-            GeminiLiveProtocol.searchResultsMatch(
-                "Serena Safari",
-                listOf("Serena - Safari (Official Video)"),
-            ),
-        )
-        assertFalse(
-            GeminiLiveProtocol.searchResultsMatch(
-                "Serena Safari",
-                listOf("Mix - Bollywood Mashups and more"),
+            names.containsAll(
+                listOf("save_memory", "recall_memory", "forget_memory"),
             ),
         )
     }
@@ -2534,7 +2423,7 @@ class GeminiLiveProtocolTest {
         // Explicit check par idle mein bhi frame jayega.
         assertTrue(
             GeminiLiveProtocol.shouldSendFrame(
-                smart, false, 1000, false, true, taskActive = false,
+                smart, false, 400, false, true, taskActive = false,
             ),
         )
         // Watchdog done ke baad (taskActive=false) kabhi nahi.
@@ -3019,7 +2908,7 @@ class GeminiLiveProtocolTest {
         assertEquals(1, twice.size)
         assertEquals(2, twice[0].successCount)
         val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
-        assertTrue(ins.contains("MEMORY SAVE NAHI"))
+        assertTrue(ins.contains("LEARNED MEMORY AUTO-SAVE"))
         assertTrue(ins.contains("purana text hamesha clear"))
     }
 
@@ -3143,14 +3032,9 @@ class GeminiLiveProtocolTest {
             GeminiLiveProtocol.parseFrameMode(null))
         assertEquals(GeminiLiveProtocol.FrameMode.AUTO,
             GeminiLiveProtocol.parseFrameMode("auto"))
-        // Latest-only 1fps: 300ms par purani queue wala frame nahi.
-        assertFalse(GeminiLiveProtocol.shouldSendFrame(
-            GeminiLiveProtocol.FrameMode.AUTO, screenChanged = true,
-            msSinceLastFrame = 300, afterTool = false,
-            explicitCheck = false, taskActive = true))
         assertTrue(GeminiLiveProtocol.shouldSendFrame(
             GeminiLiveProtocol.FrameMode.AUTO, screenChanged = true,
-            msSinceLastFrame = 1000, afterTool = false,
+            msSinceLastFrame = 300, afterTool = false,
             explicitCheck = false, taskActive = true))
         assertFalse(GeminiLiveProtocol.shouldSendFrame(
             GeminiLiveProtocol.FrameMode.AUTO, screenChanged = true,
@@ -3683,7 +3567,7 @@ class GeminiLiveProtocolTest {
         assertFalse(GeminiLiveProtocol.refusalDetected(
             "Video downloading hai, wait karo"))
         assertTrue(GeminiLiveProtocol.selectKnowledge(
-            "youtube video download karo").contains("DOWNLOAD WORKFLOW"))
+            "youtube video download karo").contains("DOWNLOAD PLAYBOOK"))
     }
 
     // ---- Ad-redirect state machine scenarios (1.1.3) ----
@@ -4250,39 +4134,6 @@ class GeminiLiveProtocolTest {
     }
 
     @Test
-    fun videoLinkCopyEkDafaRepeatBanned() {
-        // Copy checkpoint banta hai.
-        assertEquals(
-            "video link copy ho gaya",
-            GeminiLiveProtocol.checkpointForTool(
-                "copy_video_link", "{}",
-                "EXACT VIDEO LINK COPY HO GAYA (verify): " +
-                    "https://youtu.be/1OAjeECW90E",
-            ),
-        )
-        // Ek success ke baad copy dobara band (5 dafa wala bug).
-        assertTrue(GeminiLiveProtocol.shouldBlockRepeat(
-            "copy_video_link", 1, 1, "video download karo"))
-        assertFalse(GeminiLiveProtocol.shouldBlockRepeat(
-            "copy_video_link", 0, 0, "video download karo"))
-        // User khud dobara bole to jaiz.
-        assertFalse(GeminiLiveProtocol.shouldBlockRepeat(
-            "copy_video_link", 1, 1, "link dobara copy karo"))
-        val cp = listOf("video link copy ho gaya")
-        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
-            "copy_video_link", "{}", cp, 1,
-            "video download karo") != null)
-        // Share > Copy link tap se bhi repeat band.
-        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
-            "tap_by_label", "{label:Copy link}", cp, 0,
-            "video download karo") != null)
-        // Agla step (download) band nahi.
-        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
-            "download_video", "{}", cp, 0,
-            "video download karo") == null)
-    }
-
-    @Test
     fun workflowStateHoChukaStepDobaraNahi() {
         val cp = listOf("link paste ho gaya", "search submit (enter) ho gaya")
         // Search ho gaya, enter/search dobara roka.
@@ -4764,257 +4615,5 @@ class GeminiLiveProtocolTest {
             """{"answers":{"button":{"choice":"other",""" +
             """"confidence":0.8}}}""") == null)
         assertTrue(GeminiLiveProtocol.parseDecisionPick("bad") == null)
-    }
-
-    @Test
-    fun quizMode128AndScholarMateGuards() {
-        fun qel(
-            i: Int, label: String, clickable: Boolean = true,
-            checkable: Boolean = false, enabled: Boolean = true,
-        ) = GeminiLiveProtocol.ElementSummary(
-            i, label, "android.view.View", false, false,
-            rect = GeminiLiveProtocol.IntRect(0, i * 100, 900, i * 100 + 90),
-            clickable = clickable, checkable = checkable,
-            enabled = enabled,
-        )
-        // Quiz options: Check Answer disabled/home/submit option nahi.
-        val els = listOf(
-            qel(1, "Open home page"),
-            qel(2, "Photosynthesis", checkable = true),
-            qel(3, "Respiration", checkable = true),
-            qel(4, "Check Answer", enabled = false),
-            qel(5, "Next"),
-            qel(6, "blog.google"),
-        )
-        val opts = GeminiLiveProtocol.quizOptionCandidates(els)
-        assertEquals(listOf(2, 3, 6), opts.map { it.index })
-        // Quiz request/parse probability.
-        val req = JSONObject(GeminiLiveProtocol.quizDecisionRequest(
-            "quiz solve karo", "", opts.take(2), "aGVsbG8="))
-        assertEquals("gemini-decision-2", req.getString("model"))
-        val qq = req.getJSONObject("questions").getJSONObject("quiz")
-        assertEquals("choice", qq.getString("type"))
-        assertTrue(qq.getJSONObject("criteria").has("el_2"))
-        val pick = GeminiLiveProtocol.parseDecisionPick(
-            "{\"answers\":{\"quiz\":{\"choice\":\"el_2\"," +
-                "\"confidence\":0.92,\"probabilities\":" +
-                "{\"el_2\":0.9,\"el_3\":0.08,\"other\":0.02}}}}",
-            "quiz",
-        )
-        assertEquals(2, pick?.index)
-        assertTrue((pick?.probabilities?.get(3) ?: 1.0) < 0.1)
-        assertTrue(GeminiLiveProtocol.quizDecisionShouldTap(pick))
-        assertFalse(GeminiLiveProtocol.quizDecisionShouldTap(
-            GeminiLiveProtocol.DecisionPick(2, 0.4, 0.45)))
-        assertFalse(GeminiLiveProtocol.quizDecisionShouldTap(null))
-        // Stale candidate: expect quiz option, home candidate kabhi
-        // nahi, generic 'open' match kaafi nahi.
-        assertFalse(GeminiLiveProtocol.staleCandidateAllowed(
-            "open quiz option", els[0]))
-        assertFalse(GeminiLiveProtocol.candidateMatches(
-            "open quiz option", els[0]))
-        assertTrue(GeminiLiveProtocol.staleCandidateAllowed(
-            "photosynthesis option", els[1]))
-        assertFalse(GeminiLiveProtocol.staleCandidateAllowed(
-            "check answer", els[3])) // disabled
-        // Center dialog: blog.google link dialog nahi, asal action hai.
-        val prev = listOf(qel(1, "Search"))
-        val blog = GeminiLiveProtocol.ElementSummary(
-            7, "blog.google", "android.view.View", false, false,
-            rect = GeminiLiveProtocol.IntRect(340, 1100, 740, 1220),
-            clickable = true,
-        )
-        assertEquals(null, GeminiLiveProtocol.diffElements(
-            prev, prev + blog, 1080, 2400).centerDialog)
-        val allow = blog.copy(index = 8, label = "Allow")
-        assertEquals(8, GeminiLiveProtocol.diffElements(
-            prev, prev + allow, 1080, 2400).centerDialog?.index)
-        // Named browser: Chrome logged in bola to Chrome hi, Brave nahi.
-        assertEquals("com.android.chrome",
-            GeminiLiveProtocol.preferredBrowserPackage(
-                listOf("com.brave.browser", "com.android.chrome"),
-                "quiz solve karo Chrome logged in hai"))
-        assertEquals("com.android.chrome",
-            GeminiLiveProtocol.preferredBrowserPackage(
-                listOf("com.brave.browser", "com.android.chrome"),
-                "krom mein kholo"))
-        // Quiz page open_url repeat roka.
-        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
-            "open_url", "https://scholarmate.example/quiz",
-            listOf("link/site khul gayi"), 0,
-            "ScholarMate quiz solve karo") != null)
-        // Done premature: page khulna done nahi.
-        assertTrue(GeminiLiveProtocol.missingDoneMilestones(
-            "ScholarMate quiz solve karo",
-            listOf("link/site khul gayi"),
-            listOf("open_url: browser mein khul gaya"),
-        ).isNotEmpty())
-        assertTrue(GeminiLiveProtocol.missingDoneMilestones(
-            "ScholarMate quiz solve karo",
-            listOf("quiz jawab select verify ho gaya",
-                "check answer press ho gaya"),
-            emptyList(),
-        ).isEmpty())
-        // Disabled tag list mein.
-        val listText = GeminiLiveProtocol.formatElements(
-            els, screenW = 1080, screenH = 2400)
-        assertTrue(listText.contains("Check Answer"))
-        assertTrue(listText.contains("[disabled]"))
-        // solve_quiz tool declaration maujood, setup size had mein.
-        val decl = GeminiLiveProtocol.functionDeclarations()
-            .toString()
-        assertTrue(decl.contains("solve_quiz"))
-        assertTrue(GeminiLiveProtocol.setupMessage(
-            "gemini-live-1", true).toByteArray().size < 36000)
-    }
-
-    @Test
-    fun downloadWorkflowStepByStepAtaknaNahi() {
-        fun el(i: Int, label: String, editable: Boolean = false) =
-            GeminiLiveProtocol.ElementSummary(
-                i, label, "android.view.View", editable, false,
-                null, GeminiLiveProtocol.IntRect(100, i * 100, 900, i * 100 + 90),
-                clickable = true, webAction = true,
-            )
-        // Poora sequence order mein.
-        assertEquals(GeminiLiveProtocol.DownloadStep.COPY_LINK,
-            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState()))
-        assertEquals(GeminiLiveProtocol.DownloadStep.OPEN_SITE,
-            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(hasLink = true)))
-        assertEquals(GeminiLiveProtocol.DownloadStep.PASTE_LINK,
-            GeminiLiveProtocol.nextDownloadStep(
-                GeminiLiveProtocol.DownloadWorkflowState(hasLink = true, onDownloaderSite = true)))
-        assertEquals(GeminiLiveProtocol.DownloadStep.SELECT_FORMAT,
-            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
-                hasLink = true, onDownloaderSite = true,
-                fieldHasLink = true, formatVisible = true)))
-        assertEquals(GeminiLiveProtocol.DownloadStep.SUBMIT,
-            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
-                hasLink = true, onDownloaderSite = true,
-                fieldHasLink = true, formatVisible = true,
-                formatSelected = true)))
-        assertEquals(GeminiLiveProtocol.DownloadStep.WAIT_PREPARING,
-            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
-                hasLink = true, onDownloaderSite = true,
-                fieldHasLink = true, submitted = true,
-                preparing = true)))
-        assertEquals(GeminiLiveProtocol.DownloadStep.TAP_DOWNLOAD,
-            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
-                hasLink = true, onDownloaderSite = true,
-                fieldHasLink = true, submitted = true,
-                readyButton = true)))
-        assertEquals(GeminiLiveProtocol.DownloadStep.RECOVER_AD,
-            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
-                hasLink = true, onDownloaderSite = true,
-                fieldHasLink = true, submitted = true,
-                adPage = true, readyButton = true)))
-        assertEquals(GeminiLiveProtocol.DownloadStep.WAIT_FILE,
-            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
-                hasLink = true, downloadStarted = true)))
-        assertEquals(GeminiLiveProtocol.DownloadStep.DONE,
-            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
-                hasLink = true, fileVerified = true)))
-        // Atak jaye to scroll, phir site switch, ruke nahi.
-        assertEquals(GeminiLiveProtocol.DownloadStep.SCROLL_FIND,
-            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
-                hasLink = true, onDownloaderSite = true,
-                fieldHasLink = true, submitted = true,
-                stuckPolls = 5)))
-        assertEquals(GeminiLiveProtocol.DownloadStep.SWITCH_SITE,
-            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
-                hasLink = true, onDownloaderSite = true,
-                fieldHasLink = true, submitted = true,
-                preparing = true, stuckPolls = 40)))
-        // Format pehchan.
-        assertEquals("mp3", GeminiLiveProtocol
-            .desiredDownloadFormat("gana download karo"))
-        assertEquals("mp4", GeminiLiveProtocol
-            .desiredDownloadFormat("video download karo"))
-        assertEquals("mp3", GeminiLiveProtocol
-            .desiredDownloadFormat("video download", "mp3"))
-        // Downloader page pehchan, source/search/galatsite nahi.
-        val page = listOf(
-            el(1, "Paste video link here", editable = true),
-            el(2, "MP4"), el(3, "MP3"), el(4, "Convert"),
-            el(5, "Install Now"),
-        )
-        assertTrue(GeminiLiveProtocol.isDownloaderPage(
-            "yt-downloader.example", page,
-            listOf("YouTube downloader paste link"), "youtube"))
-        assertTrue(!GeminiLiveProtocol.isDownloaderPage(
-            "youtube.com", page, listOf("download"), "youtube"))
-        assertTrue(!GeminiLiveProtocol.isDownloaderPage(
-            "snapinsta.example", page,
-            listOf("instagram downloader"), "youtube"))
-        // Format exact, submit exact, ad kabhi nahi.
-        assertEquals(2, GeminiLiveProtocol
-            .pickFormatOption(page, "mp4")?.index)
-        assertEquals(3, GeminiLiveProtocol
-            .pickFormatOption(page, "mp3")?.index)
-        assertEquals(4, GeminiLiveProtocol
-            .pickSubmitButton(page)?.index)
-        // Search result saaf site, sponsored/galatsite nahi.
-        val results = listOf(
-            el(1, "Sponsored YouTube Downloader Install"),
-            el(2, "Instagram Video Downloader online free"),
-            el(3, "YouTube Video Downloader online free"),
-        )
-        assertEquals(3, GeminiLiveProtocol
-            .pickDownloaderSearchResult(results, "youtube")?.index)
-        // Training + tool + core mein download_video pehle.
-        assertTrue(GeminiLiveProtocol.DOWNLOAD_WORKFLOW_TRAINING
-            .contains("download_video"))
-        assertTrue(GeminiLiveProtocol.DOWNLOAD_WORKFLOW_TRAINING
-            .contains("PREPARING"))
-        assertTrue(GeminiLiveProtocol.CORE_INSTRUCTION
-            .contains("download_video"))
-        val decl = GeminiLiveProtocol.functionDeclarations().toString()
-        assertTrue(decl.contains("download_video"))
-        assertTrue(GeminiLiveProtocol.setupMessage(
-            "gemini-live-1", true).toByteArray().size < 36000)
-        // Research training: Gemini attach thumbnail, CapCut nahi,
-        // tree first refs expire.
-        val kb = GeminiLiveProtocol.selectKnowledge(
-            "photo background remove hairstyle edit")
-        assertTrue(kb.contains("thumbnail"))
-        assertTrue(kb.contains("CapCut"))
-        assertTrue(GeminiLiveProtocol.CORE_INSTRUCTION
-            .contains("refs/index screen badalte hi expire"))
-        assertTrue(GeminiLiveProtocol.CORE_INSTRUCTION
-            .contains("irrelevant app kabhi nahi"))
-    }
-
-    @Test
-    fun repoResearchIdeas132() {
-        // AndroidWorld trajectory summary.
-        assertEquals(null, GeminiLiveProtocol
-            .trajectorySummary(listOf("a:OK", "b:OK")))
-        val traj = GeminiLiveProtocol.trajectorySummary(
-            listOf("open_app:OK", "tap:FAIL", "scroll:OK"))
-        assertTrue(traj!!.contains("TRAJECTORY"))
-        assertTrue(traj.contains("tap:FAIL"))
-        assertTrue(GeminiLiveProtocol.trajectoryStep(
-            "tap_element", false, "button nahi mila")
-            .startsWith("tap_element:FAIL"))
-        // Confidence-gated reflection sirf 2+ fail par.
-        assertTrue(!GeminiLiveProtocol.shouldReflect(1))
-        assertTrue(GeminiLiveProtocol.shouldReflect(2))
-        val refl = GeminiLiveProtocol.reflectionAdvice(
-            "video download karo",
-            listOf("tap:FAIL", "tap:FAIL"),
-            listOf("link paste ho gaya"))
-        assertTrue(refl.contains("REFLECTION"))
-        assertTrue(refl.contains("DUSRA rasta"))
-        assertTrue(refl.contains("link paste"))
-        // Mobilerun sparse-tree vision fallback.
-        assertTrue(GeminiLiveProtocol.sparseTreeVisionNote(3)!!
-            .contains("VISION FALLBACK"))
-        assertEquals(null, GeminiLiveProtocol.sparseTreeVisionNote(20))
-        assertEquals(null, GeminiLiveProtocol.sparseTreeVisionNote(0))
-        // SeeAct grounding training core mein, setup size barkarar.
-        assertTrue(GeminiLiveProtocol.CORE_INSTRUCTION
-            .contains("GROUNDING+REFLECTION"))
-        assertTrue(GeminiLiveProtocol.setupMessage(
-            "gemini-live-1", true).toByteArray().size < 36000)
     }
 }

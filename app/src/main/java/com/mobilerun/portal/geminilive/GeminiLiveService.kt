@@ -190,11 +190,6 @@ class GeminiLiveService : Service() {
     @Volatile private var siteWorkflows:
         Map<String, GeminiLiveProtocol.SiteWorkflow> = emptyMap()
     @Volatile private var taskLink: String = ""
-    // Copy ek dafa (1.3.4): verified copy dobara nahi, fail try
-    // bhi had mein (5 dafa copy repeat ho raha tha).
-    @Volatile private var copiedLinkVerified = false
-    @Volatile private var copyLinkFailures = 0
-    @Volatile private var copyLinkFailPackage: String? = null
     @Volatile private var adRecoveriesThisTask = 0
     // Ad-redirect state machine (1.1.3): original page checkpoint,
     // banned ad button, new-tab ad close karke wapas.
@@ -204,8 +199,6 @@ class GeminiLiveService : Service() {
     @Volatile private var adRecoveryRunning = false
     @Volatile private var lastBrowserNavCheckMs = 0L
     private val recentToolSignatures = CopyOnWriteArrayList<String>()
-    // Trajectory summary (1.3.2): ho chukay steps ka chhota record.
-    private val trajectory = CopyOnWriteArrayList<String>()
     private val toolSuccessCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val signatureSuccessCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     @Volatile private var lastToolResult: String = ""
@@ -216,50 +209,6 @@ class GeminiLiveService : Service() {
     private val turnToolLatencies = CopyOnWriteArrayList<Long>()
     // Task continuation watchdog state.
     @Volatile private var taskActive = false
-
-    /**
-     * 1.2.9: naya task/session = purani checklist/state bilkul saaf.
-     * Purana download checklist play task mein leak hona aur
-     * expectedPackage Brave reh jana isi se tha: state session
-     * start/done/stop par clear hi nahi hoti thi.
-     */
-    private fun resetTaskState(clearInstruction: Boolean = true) {
-        checkpoints = emptyList()
-        siteWorkflows = emptyMap()
-        taskLink = ""
-        copiedLinkVerified = false
-        copyLinkFailures = 0
-        copyLinkFailPackage = null
-        stepsDone.clear()
-        recentToolSignatures.clear()
-        trajectory.clear()
-        toolSuccessCounts.clear()
-        signatureSuccessCounts.clear()
-        repeatBlockCounts.clear()
-        downloadStartedForLink = ""
-        downloadedForLink = ""
-        successfulActionsThisTask = 0
-        awaitingUserAnswer = false
-        adRecoveriesThisTask = 0
-        adState = GeminiLiveProtocol.AdRedirectState()
-        expectedPackage = null
-        taskBrowserPackage = null
-        deliberateBrowserUntilMs = 0L
-        playAttemptedAt.clear()
-        playSearchSubmittedAtMs = 0L
-        playSearchQuery = ""
-        playSearchDoneForTask = ""
-        doneRejectsThisTask = 0
-        consecutiveToolFailures = 0
-        lastToolResult = ""
-        lastKnowledgeTask = ""
-        streamedFirstClause = ""
-        if (clearInstruction) {
-            taskInstruction = ""
-            lastUserInstruction = ""
-            userSpeechBuffer = ""
-        }
-    }
 
     /** Task state + cursor working indicator ek sath. */
     private fun setTaskActive(active: Boolean) {
@@ -319,13 +268,6 @@ class GeminiLiveService : Service() {
     @Volatile private var lastAdRecoveryMs = 0L
     // Khud khola hua browser (open_url) ad redirect nahi hai.
     @Volatile private var deliberateBrowserUntilMs = 0L
-    // 1.2.9: ek task/session mein ek hi browser pin.
-    @Volatile private var taskBrowserPackage: String? = null
-    // Ek download ek dafa (1.3.0): wahi link dobara download nahi.
-    @Volatile private var downloadStartedForLink: String = ""
-    @Volatile private var downloadedForLink: String = ""
-    private val repeatBlockCounts =
-        java.util.concurrent.ConcurrentHashMap<String, Int>()
     // Kheenchhi/download hui exact photo ki pehchan (id+naam+time),
     // taake send/share par koi aur photo select na ho jaye.
     @Volatile private var capturedImage:
@@ -428,20 +370,15 @@ class GeminiLiveService : Service() {
             "Selected model: $model, silent mode=" +
                 if (silentMode) "ON (bolna band, sirf kaam+text, playback off)" else "OFF (awaz on)",
         )
-        // 1.2.9: manual Start = bilkul fresh session. Purana
-        // resumption handle purana task context (download checklist)
-        // naye play task mein le ata tha, is liye manual start par
-        // resume kabhi nahi; reconnect isi session ke andar hi hoga.
-        // Learned memory save/send hata diya gaya hai (Zohaib order):
-        // purani saved memory bhi delete, model ko kabhi nahi jayegi.
-        resetTaskState()
-        everConnected = false
-        resumptionHandle = null
-        prefs.edit()
-            .remove(KEY_RESUMPTION_HANDLE)
-            .remove(KEY_RESUMPTION_AT)
-            .remove(KEY_LEARNED_MEMORY)
-            .apply()
+        // Resumption handle persisted across reconnects/restarts (10 min TTL;
+        // a stale handle just makes setup step down a stage and retry).
+        val savedHandle = prefs.getString(KEY_RESUMPTION_HANDLE, null)
+        val savedAt = prefs.getLong(KEY_RESUMPTION_AT, 0L)
+        if (!savedHandle.isNullOrEmpty() &&
+            System.currentTimeMillis() - savedAt < 10 * 60 * 1000L
+        ) {
+            resumptionHandle = savedHandle
+        }
         // User khud touch kare to agent taps 2s ruk jayen (apne gesture
         // ko user touch na samjho: tool chal raha ho ya abhi gesture
         // bheja ho to ignore).
@@ -967,7 +904,6 @@ class GeminiLiveService : Service() {
                     GeminiLiveProtocol.clientContentContext(
                         GeminiLiveProtocol.hearingHintsContext(
                             appCache.map { it.label },
-                            languageSetting,
                         ),
                     ),
                 )
@@ -993,6 +929,17 @@ class GeminiLiveService : Service() {
                     GeminiLiveLog.log(
                         "App cache model ko bheja: ${appCache.size} apps " +
                             "(UI mein show nahi hota)",
+                    )
+                }
+                val memories = loadMemories()
+                if (memories.isNotEmpty()) {
+                    webSocket?.send(
+                        GeminiLiveProtocol.clientContentContext(
+                            GeminiLiveProtocol.compactMemoryContext(memories),
+                        ),
+                    )
+                    GeminiLiveLog.log(
+                        "Learned memory bheji: ${memories.size} entries",
                     )
                 }
                 sendElementList(
@@ -1067,37 +1014,7 @@ class GeminiLiveService : Service() {
                                 signatureSuccessCounts[sig] ?: 0,
                                 taskInstruction,
                             )
-                        // Repeat guard loop break (1.2.9): wahi blocked
-                        // tool baar baar aye to teesri dafa open_app/
-                        // open_url chala do (app samne nahi hai to
-                        // kholna hi agla step hai), loop nahi banega.
-                        val repeatWouldBlock = workflowBlock != null ||
-                            (!perSiteAllows &&
-                                GeminiLiveProtocol.shouldBlockRepeat(
-                                    call.name,
-                                    toolSuccessCounts[call.name] ?: 0,
-                                    signatureSuccessCounts[sig] ?: 0,
-                                    taskInstruction,
-                                ))
-                        val blocksSoFar = repeatBlockCounts[sig] ?: 0
-                        val breakRepeatLoop = repeatWouldBlock &&
-                            blocksSoFar >= 2 &&
-                            call.name in setOf("open_app", "open_url")
-                        if (repeatWouldBlock && !breakRepeatLoop) {
-                            repeatBlockCounts.merge(sig, 1, Int::plus)
-                        }
-                        if (breakRepeatLoop) {
-                            repeatBlockCounts.remove(sig)
-                            toolSuccessCounts.remove(call.name)
-                            signatureSuccessCounts.remove(sig)
-                            GeminiLiveLog.log(
-                                "Repeat guard loop toda: ${call.name} " +
-                                    "teesri dafa chala diya, agla step",
-                            )
-                        }
-                        var result = if (breakRepeatLoop) {
-                            executeTool(call.name, call.args)
-                        } else if (workflowBlock != null) {
+                        var result = if (workflowBlock != null) {
                             GeminiLiveLog.log(
                                 "Workflow state: ${call.name} ho " +
                                     "chuka step dobara roka",
@@ -1242,9 +1159,9 @@ class GeminiLiveService : Service() {
                             frameAfterTool = false
                             frameExplicitCheck = false
                             lastScreenChangeMs = 0L
-                            // 1.2.9: done par purani state saaf,
-                            // agla task fresh checklist se.
-                            resetTaskState()
+                            autoSaveMemory(
+                                call.args.optString("summary"),
+                            )
                             GeminiLiveLog.log(
                                 "Task mukammal (done tool). Ab khamoshi: " +
                                     "watchdog/screen-push/frame band jab " +
@@ -1258,38 +1175,6 @@ class GeminiLiveService : Service() {
                         }
                         lastToolResult = "${call.name}: $result"
                         stepsDone.add(lastToolResult)
-                        trajectory.add(
-                            GeminiLiveProtocol.trajectoryStep(
-                                call.name, toolSucceeded,
-                                result.substringBefore("\n").take(70),
-                            ),
-                        )
-                        while (trajectory.size > 12) {
-                            trajectory.removeAt(0)
-                        }
-                        if (call.name != "done" &&
-                            GeminiLiveProtocol.shouldReflect(
-                                consecutiveToolFailures,
-                            )
-                        ) {
-                            GeminiLiveLog.log(
-                                "Reflection: " +
-                                    "$consecutiveToolFailures fail, " +
-                                    "dusra rasta hidayat bheji",
-                            )
-                            result = result + "\n" +
-                                GeminiLiveProtocol.reflectionAdvice(
-                                    taskInstruction,
-                                    trajectory.toList(),
-                                    checkpoints,
-                                )
-                        } else if (call.name != "done" &&
-                            trajectory.size % 5 == 0
-                        ) {
-                            GeminiLiveProtocol.trajectorySummary(
-                                trajectory.toList(),
-                            )?.let { result = result + "\n" + it }
-                        }
                         while (stepsDone.size > 12) stepsDone.removeAt(0)
                         val toolMs = System.currentTimeMillis() - started
                         turnToolLatencies.add(toolMs)
@@ -1567,7 +1452,16 @@ class GeminiLiveService : Service() {
                                     audioTrack?.play()
                                 }
                             }
-                            resetTaskState()
+                            checkpoints = emptyList()
+                            siteWorkflows = emptyMap()
+                            taskLink = ""
+                            successfulActionsThisTask = 0
+                            awaitingUserAnswer = false
+                            adRecoveriesThisTask = 0
+                            adState = GeminiLiveProtocol.AdRedirectState()
+                            recentToolSignatures.clear()
+                            toolSuccessCounts.clear()
+                            signatureSuccessCounts.clear()
                             taskInstruction = newTaskAfterStop
                             actionTaskActive =
                                 GeminiLiveProtocol.isActionTask(newTaskAfterStop)
@@ -1597,7 +1491,9 @@ class GeminiLiveService : Service() {
                             pendingCorrection = userSpeechBuffer
                             correctionInterruptUntilMs =
                                 System.currentTimeMillis() + 4000
-                            resetTaskState()
+                            checkpoints = emptyList()
+                            siteWorkflows = emptyMap()
+                            taskLink = ""
                             setTaskActive(false)
                             actionTaskActive = false
                         } else if (userSpeechBuffer.isNotBlank()) {
@@ -1608,25 +1504,18 @@ class GeminiLiveService : Service() {
                                     "Task active: ${userSpeechBuffer.take(120)}",
                                 )
                             }
-                            // Naya task (purane ka fragment/continuation
-                            // nahi) ya pehla task: purani state saaf.
-                            // Fragment par reset karne se counts mit
-                            // jate thay aur repeat guard loop banta tha.
-                            val isContinuation =
-                                taskInstruction.isNotBlank() &&
-                                    (userSpeechBuffer.startsWith(
-                                        taskInstruction.take(24),
-                                    ) || taskInstruction.startsWith(
-                                        userSpeechBuffer.take(24),
-                                    ))
-                            if (taskInstruction != userSpeechBuffer &&
-                                !isContinuation
-                            ) {
-                                resetTaskState(clearInstruction = false)
-                                GeminiLiveLog.log(
-                                    "Naya task: purani checklist/state " +
-                                        "saaf kar di",
-                                )
+                            if (taskInstruction != userSpeechBuffer) {
+                                successfulActionsThisTask = 0
+                            awaitingUserAnswer = false
+                                checkpoints = emptyList()
+                                siteWorkflows = emptyMap()
+                                taskLink = ""
+                                adRecoveriesThisTask = 0
+                                adState =
+                                    GeminiLiveProtocol.AdRedirectState()
+                                recentToolSignatures.clear()
+                                toolSuccessCounts.clear()
+                                signatureSuccessCounts.clear()
                             }
                             // Sirf sawal-jawab ho to action task nahi:
                             // watchdog/screen-push band, jawab ek dafa,
@@ -1693,7 +1582,7 @@ class GeminiLiveService : Service() {
                                     "[INKAAR MANA HAI] Ye kaam tum " +
                                         "khud karo, user ko karne ko " +
                                         "mat bolo. Download hai to " +
-                                        "playbook: " +
+                                        "playbook: recall_memory, " +
                                         "Chrome download site khud " +
                                         "dhundo, link paste, quality, " +
                                         "download, wait_for_download " +
@@ -1858,9 +1747,9 @@ class GeminiLiveService : Service() {
             )
             @Suppress("MissingPermission")
             val record = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBuf * 2, 6400),
+                maxOf(minBuf, 3200),
             )
             audioRecord = record
             if (record.state != AudioRecord.STATE_INITIALIZED) {
@@ -1876,15 +1765,23 @@ class GeminiLiveService : Service() {
                     }
                 } else null
             }.getOrNull()
-            // NS/AGC double processing soft speech kha jata tha
-            // (voice recognition bohat kharab report). VOICE_
-            // RECOGNITION source + mild cleaner hi best hai;
-            // echo ke liye AEC + mic gate barkarar.
-            val ns: NoiseSuppressor? = null
+            val ns = runCatching {
+                if (NoiseSuppressor.isAvailable()) {
+                    NoiseSuppressor.create(record.audioSessionId)?.apply {
+                        enabled = true
+                    }
+                } else null
+            }.getOrNull()
             // AGC: door/qareeb ki awaz ek level par. VOICE_COMMUNICATION
             // source + AEC (speaker echo reference) + NS + AGC, upar
             // software AudioCleaner background dabata hai.
-            val agc: AutomaticGainControl? = null
+            val agc = runCatching {
+                if (AutomaticGainControl.isAvailable()) {
+                    AutomaticGainControl.create(record.audioSessionId)?.apply {
+                        enabled = true
+                    }
+                } else null
+            }.getOrNull()
             val cleaner = GeminiLiveProtocol.AudioCleaner()
             GeminiLiveLog.log(
                 "Mic saaf awaz: AEC=${if (aec != null) "on" else "n/a"} " +
@@ -1894,7 +1791,7 @@ class GeminiLiveService : Service() {
                     "(speaker awaz user nahi samjhi jayegi)",
             )
             record.startRecording()
-            val buffer = ByteArray(640) // 20ms, kam latency, pehle alfaaz saaf
+            val buffer = ByteArray(1600) // 50ms of 16kHz PCM16 mono
             var wasGated = false
             // Song/media chalte hue sunna: gate sirf model ki awaz par
             // hai, song par mic kabhi band nahi. Lekin tez song mein
@@ -2206,7 +2103,7 @@ class GeminiLiveService : Service() {
                 val checkNow = System.currentTimeMillis()
                 if (!screenEventDirty && !frameAfterTool &&
                     !frameExplicitCheck &&
-                    checkNow - lastSnapshotCheckMs < 80
+                    checkNow - lastSnapshotCheckMs < 300
                 ) {
                     continue
                 }
@@ -2309,23 +2206,6 @@ class GeminiLiveService : Service() {
                     lastSentElementHash = elementHash
                     lastRawDHash = rawDHash
                     hasRawDHash = true
-                    skippedThisMinute++; framesSkipped++
-                    continue
-                }
-                // Purani queue drop: socket queue bhari ho to ye
-                // frame mat bhejo, agla LATEST frame jayega.
-                // Queue mein para purana frame hi screen late
-                // karta tha.
-                val queueBytes = runCatching {
-                    webSocket?.queueSize() ?: 0L
-                }.getOrDefault(0L)
-                if (queueBytes > 262_144L) {
-                    GeminiLiveLog.log(
-                        "Frame drop: socket queue ${queueBytes}B " +
-                            "bhari hai, purana frame chhoda, " +
-                            "latest aglay second jayega",
-                    )
-                    lastSentMs = now
                     skippedThisMinute++; framesSkipped++
                     continue
                 }
@@ -2694,7 +2574,7 @@ class GeminiLiveService : Service() {
         // screen event na aya ho. Tool chain mein ye bar bar hota tha.
         val now = System.currentTimeMillis()
         if (!screenEventDirty && snapshotCache.isNotEmpty() &&
-            now - snapshotCacheAtMs < 40
+            now - snapshotCacheAtMs < 120
         ) return snapshotCache
         val fresh = captureSnapshotFresh()
         snapshotCache = fresh
@@ -2854,7 +2734,6 @@ class GeminiLiveService : Service() {
             checked = it.node.nodeInfo.isChecked,
             rangePercent = rangePercentOf(it.node),
             webAction = isWebActionLabelled(it.node),
-            enabled = it.node.nodeInfo.isEnabled,
         )
     }
 
@@ -2947,16 +2826,7 @@ class GeminiLiveService : Service() {
                 }
             }
         }
-        val visionNote =
-            GeminiLiveProtocol.sparseTreeVisionNote(snapshot.size)
-        if (visionNote != null) {
-            frameExplicitCheck = true
-            GeminiLiveLog.log(
-                "Vision fallback: sparse tree " +
-                    "elements=${snapshot.size}, detail frame",
-            )
-        }
-        val withNotes = listOfNotNull(result, hint, siteNote, visionNote)
+        val withNotes = listOfNotNull(result, hint, siteNote)
             .joinToString("\n")
         return GeminiLiveProtocol.toolResultWithScreen(
             withNotes,
@@ -2974,19 +2844,7 @@ class GeminiLiveService : Service() {
         val note = GeminiLiveProtocol.screenChangeNote(diff, screenW, screenH)
         lastKnownSummaries = sums
         lastScreenPushMs = System.currentTimeMillis()
-        if (note == null) {
-            // Latest list foran: diff note na ho tab bhi model ke
-            // paas purane naam na rahen. Sirf latest snapshot jata
-            // hai, beech wali purani queue drop (debounce caller).
-            webSocket?.send(
-                GeminiLiveProtocol.clientContentContext(
-                    "[latest screen - purani list/naam bhool jao, " +
-                        "yehi ab ki screen hai, jawab narrate mat " +
-                        "karo]\n" + compactListText(sums),
-                ),
-            )
-            return
-        }
+        if (note == null) return
         GeminiLiveLog.log(
             "Screen change push: " + note.replace("\n", " | ").take(220),
         )
@@ -3518,179 +3376,6 @@ class GeminiLiveService : Service() {
         }
     }
 
-    /**
-     * Quiz mode (1.2.8): fresh snapshot latest options, Decisions
-     * API gemini-decision-2 probability, confidence zyada ho to
-     * sahi option tap + select verify, kam ho to ask_user ruk kar
-     * pooche, guess kabhi nahi. Log probability/confidence.
-     */
-    private fun solveQuizTool(questionHint: String): String {
-        val snapshot = captureSnapshotFresh()
-        snapshotCache = snapshot
-        snapshotCacheAtMs = System.currentTimeMillis()
-        val sums = summaries(snapshot)
-        val options = GeminiLiveProtocol.quizOptionCandidates(sums)
-        if (options.size < 2) {
-            GeminiLiveLog.log(
-                "Quiz mode: options ${options.size} mile, " +
-                    "sawal screen par saaf nahi",
-            )
-            return "QUIZ OPTIONS NAHI MILE: screen par kam az " +
-                "kam 2 options nahi dikhe. Scroll karke sawal+" +
-                "options poori screen par lao, phir solve_quiz " +
-                "dobara call karo. Guess tap mat karo."
-        }
-        GeminiLiveLog.log(
-            "Quiz mode: ${options.size} options latest list se: " +
-                options.joinToString(", ") {
-                    "${it.index}:'${it.label.take(40)}'"
-                },
-        )
-        if (apiKey.isBlank()) {
-            return askUserTool(
-                "Quiz ka sahi jawab konsa hai? API key nahi hai, " +
-                    "guess nahi karunga.",
-                options.joinToString(", ") { it.label },
-            )
-        }
-        val frame = captureAnnotatedJpeg(snapshot, 900, 70)
-        val b64 = (frame as? FrameCaptureResult.Encoded)?.let {
-            Base64.encodeToString(it.jpeg, Base64.NO_WRAP)
-        }
-        val body = GeminiLiveProtocol.quizDecisionRequest(
-            taskInstruction.ifBlank { lastUserInstruction },
-            questionHint, options, b64,
-        )
-        val pick = runCatching {
-            val client = OkHttpClient.Builder()
-                .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-                .build()
-            val req = Request.Builder()
-                .url(GeminiLiveProtocol.DECISION_ENDPOINT)
-                .header("x-goog-api-key", apiKey)
-                .header("Content-Type", "application/json")
-                .post(body.toRequestBody(
-                    "application/json".toMediaType()))
-                .build()
-            val started = System.currentTimeMillis()
-            client.newCall(req).execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    GeminiLiveLog.log(
-                        "Quiz Decision API fail HTTP ${resp.code}",
-                    )
-                    return@use null
-                }
-                val parsed = GeminiLiveProtocol
-                    .parseDecisionPick(text, "quiz")
-                val probText = options.joinToString(", ") { o ->
-                    "${o.index}:'${o.label.take(30)}'=" +
-                        "%.2f".format(
-                            parsed?.probabilities?.get(o.index)
-                                ?: 0.0,
-                        )
-                }
-                GeminiLiveLog.log(
-                    "Quiz Decision API: pick=${parsed?.index} " +
-                        "prob=${parsed?.probability} " +
-                        "conf=${parsed?.confidence} " +
-                        "probabilities=[$probText] " +
-                        "(${System.currentTimeMillis() - started}ms)",
-                )
-                parsed
-            }
-        }.getOrElse {
-            GeminiLiveLog.log(
-                "Quiz Decision API error: ${it.message}",
-            )
-            null
-        }
-        val chosen = pick?.let { pk ->
-            options.firstOrNull { it.index == pk.index }
-        }
-        if (pick == null || chosen == null ||
-            !GeminiLiveProtocol.quizDecisionShouldTap(pick)
-        ) {
-            val probText = options.joinToString(", ") { o ->
-                "${o.label} (" + "%.0f%%".format(
-                    (pick?.probabilities?.get(o.index) ?: 0.0) * 100,
-                ) + ")"
-            }
-            GeminiLiveLog.log(
-                "Quiz confidence kam: pick=${pick?.index} " +
-                    "prob=${pick?.probability} " +
-                    "conf=${pick?.confidence}, ask_user se pooch " +
-                    "raha hun, guess tap nahi",
-            )
-            return askUserTool(
-                "Quiz jawab pakka nahi hai (confidence kam). " +
-                    "Sahi option konsa hai?",
-                probText,
-            ) + " Quiz probabilities: $probText"
-        }
-        // Tap se pehle fresh latest index verify: option ab bhi
-        // wahi number/label par hai?
-        val fresh = captureSnapshotFresh()
-        val latest = fresh.firstOrNull {
-            it.index == chosen.index &&
-                it.label.equals(chosen.label, ignoreCase = true) &&
-                it.node.nodeInfo.isEnabled
-        } ?: fresh.firstOrNull {
-            it.label.equals(chosen.label, ignoreCase = true) &&
-                it.node.nodeInfo.isEnabled
-        } ?: return "QUIZ PAGE BADAL GAYA: option " +
-            "'${chosen.label}' latest screen par nahi mila, " +
-            "purane number par tap nahi kiya. solve_quiz dobara " +
-            "call karo fresh screen par."
-        if (latest.index != chosen.index) {
-            GeminiLiveLog.log(
-                "Quiz latest index: option '${chosen.label}' " +
-                    "purana ${chosen.index} ab ${latest.index} hai",
-            )
-        }
-        val r = performTap(
-            latest, false, "Quiz option ${latest.index}",
-        )
-        Thread.sleep(350)
-        val after = summaries(captureSnapshotFresh())
-        val selected = after.any {
-            it.label.equals(chosen.label, ignoreCase = true) &&
-                it.checked
-        }
-        val checkAnswer = after.firstOrNull {
-            it.label.contains("check answer", ignoreCase = true)
-        }
-        GeminiLiveLog.log(
-            "Quiz jawab tap: index=${latest.index} " +
-                "'${chosen.label}' prob=${pick.probability} " +
-                "conf=${pick.confidence} selectedVerify=$selected " +
-                "checkAnswerEnabled=${checkAnswer?.enabled}",
-        )
-        return "QUIZ JAWAB: Decisions API probability " +
-            "${"%.2f".format(pick.probability)} confidence " +
-            "${"%.2f".format(pick.confidence)} se sahi option " +
-            "${latest.index} '${chosen.label}' tap kiya: $r " +
-            (if (selected) {
-                "option select verify ho gaya. "
-            } else {
-                "select screen par verify nahi hua, fresh list " +
-                    "dekh kar confirm karo. "
-            }) +
-            (when {
-                checkAnswer == null ->
-                    "Ab Next/submit enabled ho to wahi tap karo, " +
-                        "phir agla sawal solve_quiz se."
-                checkAnswer.enabled ->
-                    "Check Answer enabled hai index " +
-                        "${checkAnswer.index}, ab wahi tap karke " +
-                        "result verify karo, done mat bolo pehle."
-                else ->
-                    "Check Answer abhi disabled hai, us par tap " +
-                        "mat karo, option select dobara verify karo."
-            })
-    }
-
     /** Confusion par sawal screen box mein, guess nahi. */
     private fun askUserTool(question: String, options: String): String {
         if (question.isBlank()) return "sawal khali hai"
@@ -3919,38 +3604,6 @@ class GeminiLiveService : Service() {
             "Site workflow $host step=$step checklist=" +
                 siteWorkflows[host].toString(),
         )
-    }
-
-    /**
-     * Kata hua URL (https://youtu.be/1OA...) kabhi paste/type
-     * nahi hoga: taskLink/clipboard/instruction ke poore URL se
-     * badlo, poora na mile to block (null).
-     */
-    private fun resolveExactUrlText(text: String, tool: String): String? {
-        if (!GeminiLiveProtocol.isTruncatedUrl(text)) return text
-        val clip = runCatching {
-            getSystemService(ClipboardManager::class.java).primaryClip
-                ?.takeIf { it.itemCount > 0 }
-                ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-        }.getOrDefault("")
-        val resolved = GeminiLiveProtocol.resolveTruncatedUrlText(
-            text,
-            listOf(taskLink, clip, taskInstruction, lastUserInstruction),
-        )
-        if (resolved == null) {
-            GeminiLiveLog.log(
-                "Truncated URL roka ($tool): '$text' poora link " +
-                    "nahi mila, copy_video_link lazmi",
-            )
-            return null
-        }
-        val url = Regex("""https?://[^\s"'<>]+""").find(resolved)?.value
-        if (url != null) taskLink = url
-        GeminiLiveLog.log(
-            "Truncated URL theek kiya ($tool): '$text' -> " +
-                "'$resolved' (${resolved.length} chars, ellipsis nahi)",
-        )
-        return resolved
     }
 
     private fun executeTool(name: String, args: JSONObject): String {
@@ -4316,77 +3969,14 @@ class GeminiLiveService : Service() {
                 }
             }
             when (name) {
-                "tap_by_label" -> run {
-                    val label = args.optString("label", "")
-                    val snap = captureSnapshotFresh()
-                    val cand = GeminiLiveProtocol.bestCandidates(
-                        label, summaries(snap),
-                    ).firstOrNull { it.second >= 30 }
-                    if (cand == null) {
-                        GeminiLiveLog.log(
-                            "Tap by label: '$label' fresh tree mein " +
-                                "nahi mila, number fallback ya scroll",
-                        )
-                        "LABEL NAHI MILA: '$label' screen par nahi " +
-                            "hai. Scroll karo ya fresh list se " +
-                            "tap_element fallback use karo, andaza " +
-                            "tap mana hai."
-                    } else {
-                        GeminiLiveLog.log(
-                            "Tap by label semantic: '$label' -> " +
-                                "index=${cand.first.index} " +
-                                "'${cand.first.label}' score=" +
-                                cand.second,
-                        )
-                        tapElement(
-                            cand.first.index, longPress = false,
-                            expect = label,
-                        )
-                    }
-                }
-                "tap_element" -> run {
-                    val expect = args.optString("expect", "")
-                    val isDownloadTap = expect.contains(
-                        "download", ignoreCase = true,
-                    )
-                    if (isDownloadTap && taskLink.isNotBlank() &&
-                        downloadedForLink == taskLink
-                    ) {
-                        GeminiLiveLog.log(
-                            "Download repeat roka: ye link pehle hi " +
-                                "download+verify ho chuka hai",
-                        )
-                        "DOWNLOAD HO CHUKA HAI (verified): wahi " +
-                            "video dobara download mat karo. Agla " +
-                            "step karo ya done bolo."
-                    } else if (isDownloadTap && taskLink.isNotBlank() &&
-                        downloadStartedForLink == taskLink
-                    ) {
-                        GeminiLiveLog.log(
-                            "Download repeat roka: download chal " +
-                                "raha hai, wait verify karo",
-                        )
-                        "DOWNLOAD CHAL RAHA HAI: dobara download " +
-                            "button mat dabao. wait_for_download se " +
-                            "ek dafa verify karo."
-                    } else {
-                        val r = tapElement(
-                            args.optInt("index", -1),
-                            longPress = false, expect = expect,
-                        )
-                        if (isDownloadTap && taskLink.isNotBlank() &&
-                            r.contains("TAP KAAM KIYA")
-                        ) {
-                            downloadStartedForLink = taskLink
-                        }
-                        r
-                    }
-                }
+                "tap_element" -> tapElement(
+                    args.optInt("index", -1), longPress = false,
+                    expect = args.optString("expect", ""),
+                )
                 "zoom_crop" -> zoomCrop(args.optInt("index", -1))
                 "long_press_element" -> tapElement(args.optInt("index", -1), longPress = true)
                 "tap" -> run {
-                    val freshSnap = captureSnapshotFresh()
-                    val freshMap = freshSnap.associate {
+                    val freshMap = captureSnapshot().associate {
                         it.index to (it.label to it.intRect())
                     }
                     if (GeminiLiveProtocol.screenShiftedSinceSent(
@@ -4410,22 +4000,6 @@ class GeminiLiveService : Service() {
                     // 0-1000 maps directly onto screenW/screenH pixels.
                     val x = GeminiLiveProtocol.relativeToPixel(args.optInt("x"), screenW)
                     val y = GeminiLiveProtocol.relativeToPixel(args.optInt("y"), screenH)
-                    // Disabled jagah coord tap bhi mana.
-                    val atCoord = freshSnap.firstOrNull {
-                        val r = it.intRect()
-                        x in r.left..r.right && y in r.top..r.bottom &&
-                            !it.node.nodeInfo.isEnabled
-                    }
-                    if (atCoord != null) {
-                        GeminiLiveLog.log(
-                            "Coord tap roka disabled: " +
-                                "'${atCoord.label}' disabled hai",
-                        )
-                        return@run "DISABLED BUTTON: " +
-                            "'${atCoord.label}' disabled hai, tap " +
-                            "nahi kiya. Pehle option select karo, " +
-                            "enabled ho tab tap karo."
-                    }
                     val before = screenHash()
                     cursor?.moveToAndPulse(x, y)
                     val ok = dispatchGestureAwait(
@@ -4439,15 +4013,11 @@ class GeminiLiveService : Service() {
                     )
                     if (ok) "tapped" else "tap failed (gesture cancelled)"
                 }
-                "type_text" -> resolveExactUrlText(
-                    args.optString("text"), "type_text",
-                )?.let { exact -> typeText(
-                    exact,
+                "type_text" -> typeText(
+                    args.optString("text"),
                     if (args.has("submit")) args.optBoolean("submit") else null,
                     if (args.has("clear")) args.optBoolean("clear") else true,
-                ) } ?: "TRUNCATED LINK ROKA: kata hua link type nahi " +
-                    "kiya. Pehle copy_video_link se poora link copy " +
-                    "karo, phir paste karo, ellipsis wala kabhi nahi."
+                )
                 "tap_send" -> tapSend()
                 "press_enter" -> pressEnter("search") +
                     deterministicPlayAfterSearch("", true)
@@ -4466,9 +4036,6 @@ class GeminiLiveService : Service() {
                     args.optString("target", ""),
                 )
                 "show_gif" -> showGifTool(args.optString("query"))
-                "solve_quiz" -> solveQuizTool(
-                    args.optString("question"),
-                )
                 "ask_user" -> askUserTool(
                     args.optString("question"),
                     args.optString("options"),
@@ -4547,20 +4114,9 @@ class GeminiLiveService : Service() {
                 "volume_down" -> adjustVolume(AudioManager.ADJUST_LOWER, "volume down")
                 "volume_mute" -> adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE, "mute toggle")
                 "flashlight" -> setFlashlight(args.optBoolean("on", true))
-                "copy_video_link" -> copyVideoLink()
-                "download_video" -> downloadVideo(
-                    args.optString("format"), args.optString("site"),
-                )
-                "clipboard_set" -> resolveExactUrlText(
-                    args.optString("text"), "clipboard_set",
-                )?.let { clipboardSet(it) }
-                    ?: "TRUNCATED LINK ROKA: kata link clipboard mein nahi dala"
+                "clipboard_set" -> clipboardSet(args.optString("text"))
                 "clipboard_get" -> clipboardGet()
-                "paste" -> resolveExactUrlText(
-                    args.optString("text"), "paste",
-                )?.let { pasteIntoField(it) }
-                    ?: "TRUNCATED LINK ROKA: kata hua link paste nahi " +
-                    "kiya. copy_video_link se poora link lo."
+                "paste" -> pasteIntoField(args.optString("text"))
                 "select_all" -> selectAllInField()
                 "copy_selection" -> fieldAction(
                     AccessibilityNodeInfo.ACTION_COPY, "copy selection",
@@ -4570,10 +4126,7 @@ class GeminiLiveService : Service() {
                 "drag_element" -> dragElement(
                     args.optInt("index", -1), args.optString("direction", "down"),
                 )
-                "open_url" -> resolveExactUrlText(
-                    args.optString("url"), "open_url",
-                )?.let { openUrl(it) }
-                    ?: "TRUNCATED LINK ROKA: kata URL nahi khola"
+                "open_url" -> openUrl(args.optString("url"))
                 "dial_number" -> dialNumber(args.optString("number"))
                 "share_text" -> shareText(args.optString("text"))
                 "set_alarm" -> setAlarm(
@@ -4621,6 +4174,11 @@ class GeminiLiveService : Service() {
                 )
                 "save_answer" -> saveAnswerTool()
                 "share_answer" -> shareAnswerTool()
+                "save_memory" -> saveMemoryTool(
+                    args.optString("key"), args.optString("detail"),
+                )
+                "recall_memory" -> recallMemoryTool(args.optString("query"))
+                "forget_memory" -> forgetMemoryTool(args.optString("key"))
                 "adjust_cursor_size" -> adjustCursorSize(args.optString("direction"))
                 "draw_text" -> drawText(args)
                 "player_speed" -> playerSpeed(args.optString("value", "2"))
@@ -4660,6 +4218,7 @@ class GeminiLiveService : Service() {
             if (name !in setOf(
                     "done", "calculate", "get_screen_elements",
                     "set_processing_text", "clipboard_get",
+                    "recall_memory", "forget_memory", "save_memory",
                     "read_screen", "verify_fields",
                 )
             ) {
@@ -5228,20 +4787,6 @@ class GeminiLiveService : Service() {
                 val el = snapshot.firstOrNull {
                     it.index == pick.index
                 } ?: return@runCatching null
-                // Home/back ya disabled pick kabhi tap nahi.
-                if (!el.node.nodeInfo.isEnabled ||
-                    (GeminiLiveProtocol.isNavEscapeCandidate(
-                        el.label, el.node.nodeInfo.viewIdResourceName,
-                    ) && !GeminiLiveProtocol.expectWantsNavEscape(
-                        expect.ifBlank { taskInstruction },
-                    ))
-                ) {
-                    GeminiLiveLog.log(
-                        "Decision API pick roka: index ${el.index} " +
-                            "'${el.label}' home/back ya disabled hai",
-                    )
-                    return@runCatching null
-                }
                 el to pick
             }
         }.getOrElse {
@@ -5288,13 +4833,9 @@ class GeminiLiveService : Service() {
         expect: String = "",
     ): String {
         if (index <= 0) return "invalid index"
-        // HAR TAP SE PEHLE fresh snapshot: purana number kabhi
-        // nahi, latest index verify lazmi (page badal gaya tha).
-        // Cache wala snapshot tap par kabhi nahi.
-        val snapshot = captureSnapshotFresh()
-        snapshotCache = snapshot
-        snapshotCacheAtMs = System.currentTimeMillis()
-        var element = snapshot.firstOrNull { it.index == index }
+        // Re-resolve against a FRESH flattened snapshot at execution time.
+        val snapshot = captureSnapshot()
+        val element = snapshot.firstOrNull { it.index == index }
             ?: run {
                 // Stale index: fresh list khud bhejo, expect se sahi
                 // candidate mile to wahi tap kar do, model ko dobara
@@ -5302,11 +4843,7 @@ class GeminiLiveService : Service() {
                 val freshSums = summaries(snapshot)
                 val cand = if (expect.isNotBlank()) {
                     GeminiLiveProtocol.bestCandidates(expect, freshSums)
-                        .firstOrNull { (c, _) ->
-                            GeminiLiveProtocol.staleCandidateAllowed(
-                                expect, c,
-                            )
-                        }
+                        .firstOrNull()
                 } else null
                 val candElement = cand?.let { c ->
                     snapshot.firstOrNull { it.index == c.first.index }
@@ -5353,50 +4890,6 @@ class GeminiLiveService : Service() {
                     compactListText(freshSums)
             }
         val sent = lastSentSnapshot[index]
-        // Latest index verify: model ne jo label dekha tha, fresh
-        // snapshot mein usi number par wahi label hai? Page badal
-        // gaya ho to purane number par tap KABHI nahi; wahi label
-        // fresh list mein naye number par mile to latest number
-        // khud use karo, warna tap roko fresh list do.
-        if (sent != null && sent.first.isNotBlank() &&
-            !sent.first.equals(element.label, ignoreCase = true)
-        ) {
-            val latest = snapshot.firstOrNull { el ->
-                el.label.equals(sent.first, ignoreCase = true) &&
-                    el.node.nodeInfo.isEnabled
-            } ?: if (expect.isNotBlank()) {
-                GeminiLiveProtocol.bestCandidates(
-                    expect, summaries(snapshot),
-                ).firstOrNull { (c, _) ->
-                    GeminiLiveProtocol.staleCandidateAllowed(expect, c)
-                }?.let { (c, _) ->
-                    snapshot.firstOrNull { it.index == c.index }
-                }
-            } else null
-            if (latest == null) {
-                GeminiLiveLog.log(
-                    "Tap index $index roka: page badal gaya, model " +
-                        "ne '${sent.first}' dekha tha ab is number " +
-                        "par '${element.label}' hai, latest list " +
-                        "mein asal button nahi mila, tap nahi kiya",
-                )
-                val freshSums = summaries(snapshot)
-                lastSentSnapshot = snapshot.associate {
-                    it.index to (it.label to it.intRect())
-                }
-                return "STALE INDEX: page badal gaya hai, purana " +
-                    "number $index ab '${element.label}' hai, " +
-                    "'${sent.first}' nahi. Tap nahi kiya. FRESH " +
-                    "LIST se latest number expect ke sath tap " +
-                    "karo:\n" + compactListText(freshSums)
-            }
-            GeminiLiveLog.log(
-                "Tap latest index: purana $index '${sent.first}' " +
-                    "ab fresh number ${latest.index} par hai, " +
-                    "latest number tap kar raha hun",
-            )
-            element = latest
-        }
         when (
             GeminiLiveProtocol.checkIndex(
                 sent?.first, sent?.second, element.label, element.intRect(),
@@ -5417,37 +4910,17 @@ class GeminiLiveService : Service() {
             }
             GeminiLiveProtocol.IndexCheck.LABEL_CHANGED_SAME_PLACE ->
                 GeminiLiveLog.log(
-                    "Tap index ${element.index}: latest verify ke " +
-                        "baad label '${element.label}' confirm hai",
+                    "Tap index $index: label badla '${sent?.first}' -> " +
+                        "'${element.label}', jagah wahi hai, tap kar raha hun",
                 )
             GeminiLiveProtocol.IndexCheck.OK -> Unit
         }
-        if (!element.node.nodeInfo.isEnabled) {
-            // Disabled button tap kabhi nahi (Check Answer option
-            // select se pehle disabled tha, phir bhi tap attempts
-            // hue). Pehle option select karo, enabled verify karo.
+        if (!element.node.nodeInfo.isEnabled || !element.node.nodeInfo.isVisibleToUser) {
             GeminiLiveLog.log(
-                "Tap roka disabled: index ${element.index} " +
-                    "'${element.label}' disabled hai, tap nahi kiya",
+                "Tap index $index '${element.label}': enabled=" +
+                    "${element.node.nodeInfo.isEnabled} visible=" +
+                    "${element.node.nodeInfo.isVisibleToUser}",
             )
-            return "DISABLED BUTTON: '${element.label}' abhi " +
-                "disabled hai, tap nahi kiya. Pehle sahi option " +
-                "select karo (quiz ho to solve_quiz), phir fresh " +
-                "list mein [disabled] hat jaye tab hi ye tap karo."
-        }
-        if (!element.node.nodeInfo.isVisibleToUser) {
-            GeminiLiveLog.log(
-                "Tap roka invisible: index ${element.index} " +
-                    "'${element.label}' visible nahi, tap nahi kiya",
-            )
-            val freshSums = summaries(snapshot)
-            lastSentSnapshot = snapshot.associate {
-                it.index to (it.label to it.intRect())
-            }
-            return "STALE INDEX: '${element.label}' screen par " +
-                "visible nahi, tap nahi kiya. FRESH LIST se " +
-                "latest number tap karo:\n" +
-                compactListText(freshSums)
         }
         // Tap se pehle verify: expect LAZMI (label ho to baghair
         // expect tap nahi), expect se match na ho to galat button mat
@@ -5571,12 +5044,7 @@ class GeminiLiveService : Service() {
             val fresh = captureSnapshot()
             val next = GeminiLiveProtocol
                 .bestCandidates(expect, summaries(fresh))
-                .firstOrNull { (c, _) ->
-                    c.index != index &&
-                        GeminiLiveProtocol.staleCandidateAllowed(
-                            expect, c,
-                        )
-                }
+                .firstOrNull { it.first.index != index }
             val nextElement = next?.let { n ->
                 fresh.firstOrNull { it.index == n.first.index }
             }
@@ -5987,22 +5455,7 @@ class GeminiLiveService : Service() {
         if (!autoSubmit) return "typed, field mein ab hai: '${actual ?: text}'"
         Thread.sleep(150)
         val submitResult = pressEnter("search")
-        GeminiLiveLog.log("Search auto-submit ek dafa: $submitResult")
-        // Result verify: query ke alfaaz screen par aye ya nahi.
-        var searchVerified = false
-        repeat(10) {
-            Thread.sleep(250)
-            val texts = allElementTexts() +
-                captureSnapshot().map { it.label }
-            if (GeminiLiveProtocol.searchResultsMatch(text, texts)) {
-                searchVerified = true
-                return@repeat
-            }
-        }
-        GeminiLiveLog.log(
-            "Search VERIFY: query='$text' resultsMatch=" +
-                "$searchVerified (submit ek dafa, dobara nahi)",
-        )
+        GeminiLiveLog.log("Search auto-submit: $submitResult")
         // Play hukum ho to deterministic: results aate hi best
         // result khud tap + playing verify, model wait nahi.
         val playStep = deterministicPlayAfterSearch(text, true)
@@ -6753,533 +6206,6 @@ class GeminiLiveService : Service() {
         return ok
     }
 
-    /**
-     * Exact current video link copy + verify (1.3.0): Brave download
-     * mein link sahi copy hi nahi ho raha tha, har step user ko help
-     * karni pari. Ab deterministic: address bar URL mile to wahi,
-     * warna Share > Copy link khud, clipboard URL verify lazmi.
-     * Guess/type kiya link kabhi nahi.
-     */
-    private fun copyVideoLink(): String {
-        fun clipboardText(): String {
-            val cm = getSystemService(ClipboardManager::class.java)
-            return cm.primaryClip?.takeIf { it.itemCount > 0 }
-                ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-        }
-        // 1) Browser address bar / screen par exact URL dikh raha ho.
-        val screenUrl = GeminiLiveProtocol.extractVideoUrl(
-            allElementTexts() +
-                captureSnapshotFresh().map { it.label },
-        )
-        val explicitRedo = listOf(
-            "dobara copy", "copy again", "link dobara",
-        ).any {
-            (taskInstruction + " " + lastUserInstruction)
-                .lowercase().contains(it)
-        }
-        // Copy ho chuka hai aur screen par naya alag video nahi:
-        // dobara copy/Share bilkul nahi, seedha agla step.
-        if (copiedLinkVerified && taskLink.isNotBlank() &&
-            !explicitRedo &&
-            (screenUrl == null || screenUrl == taskLink)
-        ) {
-            GeminiLiveLog.log(
-                "Copy video link repeat roka: ek dafa verify " +
-                    "ho chuka, agla step",
-            )
-            return "YE HO CHUKA HAI: video link ek dafa copy+" +
-                "verify ho chuka hai: $taskLink. Dobara copy " +
-                "MANA hai. AGLA STEP SIRF: download_video call " +
-                "karo ya download site par yahi link paste karo."
-        }
-        // Fail try had mein: wahi screen par 2 fail ke baad Share
-        // baar baar nahi khulega. App/screen badal jaye to nayi
-        // koshish jaiz hai.
-        if (screenUrl == null && copyLinkFailures >= 2 &&
-            currentPackage() == copyLinkFailPackage
-        ) {
-            GeminiLiveLog.log(
-                "Copy video link repeat roka: 2 fail try ho " +
-                    "chuki, wahi screen",
-            )
-            return "YE HO CHUKA HAI: link copy 2 dafa try ho " +
-                "chuka aur verify nahi hua. Wahi screen par " +
-                "dobara copy/Share MANA hai. Video page kholo " +
-                "ya user se bolo video khol kar dobara bole, " +
-                "link guess mat karo."
-        }
-        if (screenUrl != null) {
-            setClipboardVerified(screenUrl)
-            taskLink = screenUrl
-            copiedLinkVerified = true
-            copyLinkFailures = 0
-            GeminiLiveLog.log(
-                "Copy video link VERIFY: screen se exact URL $screenUrl",
-            )
-            return "EXACT VIDEO LINK COPY HO GAYA (verify): $screenUrl. " +
-                "Ab download website par yahi link paste karo, " +
-                "dusra link type mat karo."
-        }
-        // 2) Share > Copy link deterministic.
-        fun findAndTap(vararg labels: String): Boolean {
-            val el = captureSnapshotFresh().firstOrNull { e ->
-                labels.any { e.label.contains(it, ignoreCase = true) }
-            } ?: return false
-            GeminiLiveLog.log(
-                "Copy video link: '${el.label}' index=${el.index} tap",
-            )
-            tapElement(el.index, false, el.label)
-            return true
-        }
-        if (!findAndTap("Share", "share")) {
-            copyLinkFailures++
-            copyLinkFailPackage = currentPackage()
-            return "LINK COPY NAHI HUA: Share button screen par nahi " +
-                "mila. Video kholo, phir copy_video_link dobara call " +
-                "karo. Link guess/type mat karo."
-        }
-        Thread.sleep(900)
-        val copied = findAndTap(
-            "Copy link", "Copy URL", "Copy", "Link copy",
-        )
-        if (!copied) {
-            copyLinkFailures++
-            copyLinkFailPackage = currentPackage()
-            return "LINK COPY NAHI HUA: share sheet mein Copy link " +
-                "option nahi mila, screen parh kar wahi option tap " +
-                "karo. Link guess/type mat karo."
-        }
-        repeat(10) {
-            Thread.sleep(300)
-            val clip = clipboardText().trim()
-            val url = GeminiLiveProtocol.extractVideoUrl(listOf(clip))
-            if (url != null) {
-                taskLink = url
-                copiedLinkVerified = true
-                copyLinkFailures = 0
-                GeminiLiveLog.log(
-                    "Copy video link VERIFY: clipboard exact URL $url",
-                )
-                return "EXACT VIDEO LINK COPY HO GAYA (clipboard " +
-                    "verify): $url. Ab download website par yahi " +
-                    "link paste karo, dusra link type mat karo."
-            }
-        }
-        copyLinkFailures++
-        copyLinkFailPackage = currentPackage()
-        return "LINK COPY VERIFY NAHI HUA: clipboard mein video URL " +
-            "nahi aya. Dobara copy_video_link call karo, guess link " +
-            "paste mat karo."
-    }
-
-    /**
-     * Download workflow deterministic (1.3.1): Zohaib ne kaha
-     * training mein downloading properly sikhao, atak jata hai, ek
-     * video bhi sahi download nahi hui. Model ke alag alag tap ki
-     * jagah ek hi tool poora sequence chalata hai: exact link ->
-     * sahi site -> page box paste -> format -> submit ek dafa ->
-     * Preparing bounded -> Download Now -> ad ek back+usi button ->
-     * progress/file verify. Atke to scroll/popup/site switch khud.
-     */
-    private fun downloadVideo(formatArg: String, siteArg: String): String {
-        val instruction = taskInstruction.ifBlank { lastUserInstruction }
-        val format = GeminiLiveProtocol.desiredDownloadFormat(
-            instruction, formatArg,
-        )
-        cursor?.setProcessingText(
-            if (format == "mp3") "Song downloading..."
-            else "Video downloading...",
-        )
-        GeminiLiveLog.log(
-            "Download workflow shuru: format=$format siteArg='$siteArg'",
-        )
-        // 1) Exact link: instruction/taskLink pehle, warna copy tool.
-        if (taskLink.isBlank()) {
-            GeminiLiveProtocol.extractVideoUrl(listOf(instruction))
-                ?.let { taskLink = it }
-        }
-        if (taskLink.isBlank()) {
-            val copied = copyVideoLink()
-            GeminiLiveLog.log("Download workflow step=COPY_LINK: $copied")
-            if (taskLink.isBlank()) {
-                return "DOWNLOAD RUKA step=LINK: exact video link " +
-                    "copy nahi hua. Video khol kar download_video " +
-                    "dobara call karo, link guess mat karo. $copied"
-            }
-        }
-        if (downloadedForLink == taskLink &&
-            downloadedFileName.isNotBlank()
-        ) {
-            return waitForDownload(10, "")
-        }
-        val platform = GeminiLiveProtocol.downloadPlatformOf(taskLink)
-            ?: GeminiLiveProtocol.downloadPlatformOf(instruction)
-        val deadline = System.currentTimeMillis() + 300_000
-        var siteAttempts = 0
-        var adRecoveries = 0
-        var downloadTaps = 0
-        val triedResults = mutableSetOf<String>()
-        val submittedHosts = mutableSetOf<String>()
-        val formatHosts = mutableSetOf<String>()
-        var lastSignature = ""
-        var stuckPolls = 0
-        var preparingSinceMs = 0L
-
-        fun fieldHasLink(
-            snap: List<SnapshotElement>, texts: List<String>,
-        ): Boolean {
-            val id = Regex("""(?:v=|youtu\.be/|shorts/|reel/|/p/)"""
-                + """([A-Za-z0-9_-]{6,})""")
-                .find(taskLink)?.groupValues?.getOrNull(1)
-            val hay = (texts + snap.map {
-                it.label + " " + (it.node.nodeInfo.hintText ?: "")
-            }).joinToString(" ")
-            return hay.contains(taskLink) ||
-                (id != null && snap.any {
-                    it.node.nodeInfo.isEditable &&
-                        it.label.contains(id)
-                })
-        }
-
-        fun openSearchSite(): String {
-            siteAttempts++
-            val query = GeminiLiveProtocol.downloadSearchQuery(
-                platform, format,
-            )
-            val url = "https://www.google.com/search?q=" +
-                java.net.URLEncoder.encode(query, "UTF-8")
-            GeminiLiveLog.log(
-                "Download workflow step=OPEN_SITE attempt=" +
-                    "$siteAttempts query='$query'",
-            )
-            // Switch jaiz hai jab pehli site asal fail ho chuki ho.
-            if (siteAttempts > 1) {
-                adState = adState.copy(failuresOnSite = 2)
-            }
-            val opened = openUrl(url)
-            waitForLoad(15)
-            // Search result: pehli saaf downloader site, ad nahi,
-            // pehle try ki hui dobara nahi.
-            repeat(8) {
-                val snap = captureSnapshotFresh()
-                val sums = summaries(snap)
-                val pick = GeminiLiveProtocol
-                    .pickDownloaderSearchResult(
-                        sums.filter {
-                            it.label.lowercase() !in triedResults
-                        },
-                        platform,
-                    )
-                if (pick != null) {
-                    triedResults.add(pick.label.lowercase())
-                    val el = snap.firstOrNull { it.index == pick.index }
-                    if (el != null) {
-                        GeminiLiveLog.log(
-                            "Download workflow site result tap: " +
-                                "'${el.label.take(80)}' index=${el.index}",
-                        )
-                        performTap(el, false, "Download site result")
-                        waitForLoad(15)
-                        return opened
-                    }
-                }
-                scrollTool("down", -1, "dhundo")
-                Thread.sleep(350)
-            }
-            return opened
-        }
-
-        // User ne site boli ho to wahi, warna maujooda downloader
-        // page use karo, warna search se sahi site kholo.
-        if (siteArg.isNotBlank()) {
-            GeminiLiveLog.log(
-                "Download workflow step=OPEN_SITE user site=$siteArg",
-            )
-            openUrl(siteArg)
-            waitForLoad(15)
-            siteAttempts = 1
-        } else {
-            val snap0 = captureSnapshotFresh()
-            val host0 = currentPageCheckpoint().host
-            val onSite = GeminiLiveProtocol.isBrowserPackage(
-                currentPackage(),
-            ) && GeminiLiveProtocol.isDownloaderPage(
-                host0, summaries(snap0), allElementTexts(), platform,
-            )
-            if (!onSite) openSearchSite()
-        }
-
-        while (running.get() && !userStopped &&
-            System.currentTimeMillis() < deadline
-        ) {
-            lastActivityMs = System.currentTimeMillis()
-            val snap = captureSnapshotFresh()
-            val sums = summaries(snap)
-            val texts = allElementTexts()
-            val page = currentPageCheckpoint()
-            val host = page.host ?: ""
-            val signature = host + "|" + sums.joinToString("|") {
-                it.label
-            }.hashCode()
-            if (signature == lastSignature) {
-                stuckPolls++
-            } else {
-                lastSignature = signature
-                stuckPolls = 0
-            }
-            val onSite = GeminiLiveProtocol.isBrowserPackage(
-                currentPackage(),
-            ) && GeminiLiveProtocol.isDownloaderPage(
-                host, sums, texts, platform,
-            )
-            val hasLinkInField = fieldHasLink(snap, texts)
-            val submitted = host in submittedHosts ||
-                siteWorkflows[host]?.submitted == true
-            val preparing = GeminiLiveProtocol.isPreparingText(
-                texts + sums.map { it.label },
-            )
-            if (preparing) {
-                if (preparingSinceMs == 0L) {
-                    preparingSinceMs = System.currentTimeMillis()
-                }
-            } else {
-                preparingSinceMs = 0L
-            }
-            val preparingStuck = if (preparingSinceMs > 0) {
-                ((System.currentTimeMillis() - preparingSinceMs) / 700)
-                    .toInt()
-            } else {
-                0
-            }
-            val readyPick = if (hasLinkInField || submitted) {
-                GeminiLiveProtocol.pickReadyDownloadButton(
-                    sums, texts, afterPreparing = submitted,
-                )
-            } else {
-                null
-            }
-            val formatPick = GeminiLiveProtocol.pickFormatOption(
-                sums, format,
-            )
-            val formatSelected = host in formatHosts ||
-                GeminiLiveProtocol.formatAlreadySelected(
-                    sums, texts, format,
-                )
-            val pageState = GeminiLiveProtocol.downloadPageState(
-                sums, texts, host, adState.original?.host,
-                afterPreparing = submitted,
-            )
-            val step = GeminiLiveProtocol.nextDownloadStep(
-                GeminiLiveProtocol.DownloadWorkflowState(
-                    hasLink = taskLink.isNotBlank(),
-                    onDownloaderSite = onSite,
-                    fieldHasLink = hasLinkInField,
-                    formatVisible = formatPick != null,
-                    formatSelected = formatSelected,
-                    submitted = submitted,
-                    preparing = preparing,
-                    readyButton = readyPick != null,
-                    adPage = pageState ==
-                        GeminiLiveProtocol.DownloadPageState.AD_PAGE,
-                    downloadStarted = downloadStartedForLink == taskLink &&
-                        downloadTaps > 0,
-                    fileVerified = downloadedForLink == taskLink &&
-                        downloadedFileName.isNotBlank(),
-                    stuckPolls = maxOf(stuckPolls, preparingStuck),
-                    siteFailures = siteAttempts,
-                ),
-            )
-            GeminiLiveLog.log(
-                "Download workflow step=$step host=$host " +
-                    "fieldLink=$hasLinkInField submitted=$submitted " +
-                    "preparing=$preparing ready=${readyPick?.label} " +
-                    "format=${formatPick?.label} stuck=$stuckPolls",
-            )
-            when (step) {
-                GeminiLiveProtocol.DownloadStep.DONE ->
-                    return waitForDownload(10, "")
-                GeminiLiveProtocol.DownloadStep.COPY_LINK -> {
-                    copyVideoLink()
-                    if (taskLink.isBlank()) {
-                        return "DOWNLOAD RUKA step=LINK: exact link " +
-                            "nahi mila, video khol kar dobara " +
-                            "download_video call karo."
-                    }
-                }
-                GeminiLiveProtocol.DownloadStep.RECOVER_AD -> {
-                    adRecoveries++
-                    if (adRecoveries > 3) {
-                        if (siteAttempts >= 2) {
-                            return "DOWNLOAD RUKA step=AD: do site " +
-                                "par ad trap, file verify nahi hui. " +
-                                "download_video dobara call karo, " +
-                                "done mat bolo."
-                        }
-                        openSearchSite()
-                    } else {
-                        // Ek back/ad tab close, original page, phir
-                        // loop wahi working button dobara tap karega.
-                        val note = closeAdTabTool()
-                        GeminiLiveLog.log(
-                            "Download workflow ad recovery " +
-                                "$adRecoveries: $note",
-                        )
-                        Thread.sleep(700)
-                    }
-                }
-                GeminiLiveProtocol.DownloadStep.OPEN_SITE -> {
-                    if (siteAttempts >= 2) {
-                        return "DOWNLOAD RUKA step=SITE: sahi " +
-                            "downloader site nahi khuli (host=$host). " +
-                            "download_video dobara call karo ya site " +
-                            "ka naam batao, done mat bolo."
-                    }
-                    openSearchSite()
-                }
-                GeminiLiveProtocol.DownloadStep.PASTE_LINK -> {
-                    val pasted = pasteIntoField(taskLink)
-                    GeminiLiveLog.log(
-                        "Download workflow paste: $pasted",
-                    )
-                    siteWorkflows = GeminiLiveProtocol.recordSiteStep(
-                        siteWorkflows, host,
-                        GeminiLiveProtocol.SiteStep.PASTE,
-                    )
-                    Thread.sleep(500)
-                    val snap2 = captureSnapshotFresh()
-                    if (!fieldHasLink(snap2, allElementTexts()) &&
-                        stuckPolls >= 3
-                    ) {
-                        dismissPopup()
-                    }
-                }
-                GeminiLiveProtocol.DownloadStep.SELECT_FORMAT -> {
-                    val el = formatPick?.let { pk ->
-                        snap.firstOrNull { it.index == pk.index }
-                    }
-                    if (el == null) {
-                        scrollTool("down", -1, "dhundo")
-                    } else {
-                        GeminiLiveLog.log(
-                            "Download workflow format select: " +
-                                "'${el.label}' index=${el.index}",
-                        )
-                        performTap(el, false, "Download format $format")
-                        formatHosts.add(host)
-                        Thread.sleep(600)
-                    }
-                }
-                GeminiLiveProtocol.DownloadStep.SUBMIT -> {
-                    val submitPick = GeminiLiveProtocol
-                        .pickSubmitButton(sums)
-                    val el = submitPick?.let { pk ->
-                        snap.firstOrNull { it.index == pk.index }
-                    }
-                    if (el == null) {
-                        // Submit button na mile to enter ek dafa.
-                        val entered = pressEnter("search")
-                        GeminiLiveLog.log(
-                            "Download workflow submit enter: $entered",
-                        )
-                    } else {
-                        GeminiLiveLog.log(
-                            "Download workflow submit ek dafa: " +
-                                "'${el.label}' index=${el.index}",
-                        )
-                        performTap(el, false, "Download submit")
-                    }
-                    submittedHosts.add(host)
-                    siteWorkflows = GeminiLiveProtocol.recordSiteStep(
-                        siteWorkflows, host,
-                        GeminiLiveProtocol.SiteStep.SUBMIT,
-                    )
-                    Thread.sleep(900)
-                }
-                GeminiLiveProtocol.DownloadStep.WAIT_PREPARING -> {
-                    // Preparing bounded: ready ate hi loop tap karega.
-                    Thread.sleep(700)
-                }
-                GeminiLiveProtocol.DownloadStep.TAP_DOWNLOAD -> {
-                    val el = readyPick?.let { pk ->
-                        snap.firstOrNull { it.index == pk.index }
-                    }
-                    if (el == null) {
-                        Thread.sleep(500)
-                        continue
-                    }
-                    downloadTaps++
-                    GeminiLiveLog.log(
-                        "Download workflow Download Now tap " +
-                            "$downloadTaps: '${el.label}' " +
-                            "index=${el.index}",
-                    )
-                    performTap(el, false, "Download Now workflow")
-                    downloadStartedForLink = taskLink
-                    siteWorkflows = GeminiLiveProtocol.recordSiteStep(
-                        siteWorkflows, host,
-                        GeminiLiveProtocol.SiteStep.DOWNLOAD_CLICK,
-                    )
-                    Thread.sleep(900)
-                    val waited = waitForDownload(180, "")
-                    GeminiLiveLog.log(
-                        "Download workflow wait result: " +
-                            waited.take(160),
-                    )
-                    if (waited.contains("DOWNLOAD MUKAMMAL")) {
-                        return waited
-                    }
-                    // Ad/preparing/no-download: loop khud agla step
-                    // (ek back+usi button ya ready tap) karega.
-                    downloadStartedForLink = ""
-                    if (downloadTaps >= 4 && siteAttempts >= 2) {
-                        return "DOWNLOAD RUKA step=FILE: download " +
-                            "button tap hua lekin file verify nahi " +
-                            "hui. $waited download_video dobara " +
-                            "call karo, done mat bolo."
-                    }
-                    if (downloadTaps >= 3 && siteAttempts < 2) {
-                        downloadTaps = 0
-                        openSearchSite()
-                    }
-                }
-                GeminiLiveProtocol.DownloadStep.WAIT_FILE -> {
-                    val waited = waitForDownload(180, "")
-                    if (waited.contains("DOWNLOAD MUKAMMAL")) {
-                        return waited
-                    }
-                    downloadStartedForLink = ""
-                }
-                GeminiLiveProtocol.DownloadStep.SCROLL_FIND -> {
-                    val popup = dismissPopup()
-                    GeminiLiveLog.log(
-                        "Download workflow atak gaya, popup: " +
-                            popup.take(100),
-                    )
-                    scrollTool("down", -1, "dhundo")
-                    Thread.sleep(400)
-                    stuckPolls = 0
-                    lastSignature = ""
-                }
-                GeminiLiveProtocol.DownloadStep.SWITCH_SITE -> {
-                    if (siteAttempts >= 2) {
-                        return "DOWNLOAD RUKA step=SITE: do site " +
-                            "try ho gayi, file verify nahi hui " +
-                            "(host=$host). download_video dobara " +
-                            "call karo, done mat bolo."
-                    }
-                    GeminiLiveLog.log(
-                        "Download workflow site switch: $host fail",
-                    )
-                    downloadTaps = 0
-                    preparingSinceMs = 0L
-                    openSearchSite()
-                }
-            }
-        }
-        return "DOWNLOAD RUKA: waqt khatam/Live band, file verify " +
-            "nahi hui. download_video dobara call karo, done mat bolo."
-    }
-
     private fun clipboardSet(text: String): String {
         if (text.isEmpty()) return "empty text"
         val verified = setClipboardVerified(text)
@@ -7449,25 +6375,6 @@ class GeminiLiveService : Service() {
             }
             return "paste fail: field mein ab " +
                 "'${readBackFieldText(service, target)}' hai, type_text try karo"
-        }
-        // Bina text lekin taskLink poora hai aur clipboard kata
-        // ho to poora taskLink hi paste hoga.
-        if (text.isEmpty() && taskLink.isNotBlank()) {
-            val clipNow = runCatching {
-                getSystemService(ClipboardManager::class.java)
-                    .primaryClip?.takeIf { it.itemCount > 0 }
-                    ?.getItemAt(0)?.coerceToText(this)
-                    ?.toString().orEmpty()
-            }.getOrDefault("")
-            if (GeminiLiveProtocol.isTruncatedUrl(clipNow) ||
-                (clipNow.contains("http") && clipNow != taskLink)
-            ) {
-                GeminiLiveLog.log(
-                    "Paste exact link: clipboard kata/alag tha, " +
-                        "poora taskLink (${taskLink.length} chars) paste",
-                )
-                return pasteIntoField(taskLink)
-            }
         }
         // Bina text: maujooda clipboard, escalation se paste karo.
         // Purana pehle clear (append sirf user kahe to).
@@ -7647,25 +6554,11 @@ class GeminiLiveService : Service() {
             val installedBrowsers = browsers.filter {
                 packageManager.getLaunchIntentForPackage(it) != null
             }
-            // 1.2.9: sirf IS task mein bola gaya browser naam jeetega,
-            // purani baat nahi. Ek dafa browser pin ho gaya (ya site
-            // pehle se kisi browser mein khuli hai) to wahi rahega:
-            // Brave download site ke baad Chrome switch band.
             GeminiLiveProtocol.preferredBrowserPackage(
-                installedBrowsers,
-                taskInstruction,
-                pinned = taskBrowserPackage,
-                foreground = currentPackage(),
+                installedBrowsers, taskInstruction,
             )?.let { browserPkg ->
                 viewIntent.setPackage(browserPkg)
                 expectedPackage = browserPkg
-                if (taskBrowserPackage != browserPkg) {
-                    GeminiLiveLog.log(
-                        "Browser pin: $browserPkg (is task mein " +
-                            "switch nahi hoga)",
-                    )
-                }
-                taskBrowserPackage = browserPkg
                 GeminiLiveLog.log("Browser priority: $browserPkg")
             }
             startActivity(viewIntent)
@@ -7941,19 +6834,6 @@ class GeminiLiveService : Service() {
         if (!taskActive || !actionTaskActive) return false
         val expected = expectedPackage ?: return false
         if (GeminiLiveProtocol.samePackage(expected, packageName)) return false
-        // 1.2.9: play/app task mein purana browser (Brave) task app
-        // nahi hai; wahan wapas bhejna galat tha. Browser sirf tab
-        // task app hai jab is task mein browser pin/site khuli ho.
-        if (GeminiLiveProtocol.isBrowserPackage(expected) &&
-            taskBrowserPackage == null
-        ) {
-            GeminiLiveLog.log(
-                "Own-app recovery: purana browser $expected task app " +
-                    "nahi, expected saaf kar diya",
-            )
-            expectedPackage = null
-            return false
-        }
         if (!ownScreenSuppressed()) return false
         val now = System.currentTimeMillis()
         if (now - lastOwnRecoveryMs < 4000) return false
@@ -8900,17 +7780,6 @@ class GeminiLiveService : Service() {
      * log mein, success sirf file verify honay par.
      */
     private fun waitForDownload(timeoutSec: Int, nameHint: String): String {
-        if (taskLink.isNotBlank() && downloadedForLink == taskLink &&
-            downloadedFileName.isNotBlank()
-        ) {
-            GeminiLiveLog.log(
-                "Download ek dafa verify: wahi link dobara nahi, " +
-                    "file=$downloadedFileName",
-            )
-            return "DOWNLOAD MUKAMMAL HO GAYA (pehle hi verified " +
-                "file: $downloadedFileName). Wahi video dobara " +
-                "download mat karo, agla step/done."
-        }
         val timeoutMs = timeoutSec.coerceIn(10, 600) * 1000L
         val startMs = System.currentTimeMillis()
         val startSec = startMs / 1000
@@ -9025,12 +7894,8 @@ class GeminiLiveService : Service() {
                                     target.intRect(),
                                 )
                             val nowMs = System.currentTimeMillis()
-                            // Ek download ek dafa: READY button
-                            // ek hi tap; dobara sirf 60s baad jab
-                            // koi download nazar hi na aya ho.
                             if (sig != readyTapSignature ||
-                                (!sawActiveOrPending &&
-                                    nowMs - readyTapAtMs >= 60_000)
+                                nowMs - readyTapAtMs >= 15_000
                             ) {
                                 readyTapSignature = sig
                                 readyTapAtMs = nowMs
@@ -9045,9 +7910,6 @@ class GeminiLiveService : Service() {
                                     target, false,
                                     "Ready download ${target.index}",
                                 )
-                                if (taskLink.isNotBlank()) {
-                                    downloadStartedForLink = taskLink
-                                }
                                 Thread.sleep(700)
                             }
                         }
@@ -9187,9 +8049,6 @@ class GeminiLiveService : Service() {
                             "Exact downloaded file yaad: ${f.name} " +
                                 "mime=${f.mime}",
                         )
-                    }
-                    if (taskLink.isNotBlank()) {
-                        downloadedForLink = taskLink
                     }
                     GeminiLiveLog.log(
                         "Tool wait_for_download: COMPLETE file=${f?.name} " +
@@ -10213,62 +9072,140 @@ class GeminiLiveService : Service() {
             "Music mein exact search karke play karo."
     }
 
-    /** Installed launchable apps cache + phonetic index (UI mein nahi). */
-    private fun refreshAppCache(): List<GeminiLiveProtocol.CachedApp> {
-        val started = System.currentTimeMillis()
-        val intent = Intent(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = runCatching {
-            packageManager.queryIntentActivities(intent, 0)
-                .mapNotNull { info ->
-                    val label = info.loadLabel(packageManager)
-                        ?.toString()?.trim().orEmpty()
-                    val pkg = info.activityInfo?.packageName.orEmpty()
-                    if (label.isBlank() || pkg.isBlank()) null
-                    else GeminiLiveProtocol.CachedApp(label, pkg)
-                }
-                .distinctBy { it.packageName }
-                .sortedBy { it.label.lowercase() }
-                .take(300)
-        }.getOrDefault(emptyList())
-        appCache = apps
-        val index = mutableMapOf<String, GeminiLiveProtocol.CachedApp>()
-        apps.forEach { app ->
-            val label = app.label.lowercase()
-            index.putIfAbsent(label, app)
-            index.putIfAbsent(label.replace(" ", ""), app)
-            index.putIfAbsent(
-                GeminiLiveProtocol.phoneticKey(app.label), app,
-            )
-        }
-        appIndex = index
-        GeminiLiveLog.log(
-            "App cache tayyar: ${apps.size} apps, phonetic index " +
-                "${index.size} keys (${System.currentTimeMillis() - started}ms, " +
-                "background, UI mein list nahi)",
+    // ---- Learned memory store (app private SharedPreferences JSON) ----
+    private fun loadMemories(): List<GeminiLiveProtocol.LearnedMemory> =
+        GeminiLiveProtocol.decodeMemories(
+            getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_LEARNED_MEMORY, null),
         )
-        return apps
+
+    private fun storeMemories(
+        memories: List<GeminiLiveProtocol.LearnedMemory>,
+    ) {
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(
+                KEY_LEARNED_MEMORY,
+                GeminiLiveProtocol.encodeMemories(memories),
+            ).apply()
     }
 
+    private fun saveMemoryTool(key: String, detail: String): String {
+        val updated = GeminiLiveProtocol.upsertMemory(
+            loadMemories(), key, detail, System.currentTimeMillis(),
+        ) ?: return "MEMORY SAVE NAHI HUI: key/detail khali hai ya " +
+            "private data (password/OTP/card) hai, wo kabhi save nahi hota"
+        storeMemories(updated)
+        GeminiLiveLog.log(
+            "Learned memory save: '${key.trim().lowercase()}' " +
+                "(total ${updated.size})",
+        )
+        return "memory save ho gayi: '${key.trim().lowercase()}' " +
+            "(total ${updated.size} yaadein)"
+    }
+
+    /**
+     * Done ke baad auto-save: successful task ka short record khud
+     * save, model ke save_memory bolne ka wait nahi. Duplicate same
+     * key par update hota hai, secrets kabhi save nahi hote.
+     */
+    private fun autoSaveMemory(summary: String) {
+        val record = GeminiLiveProtocol.autoMemoryForTask(
+            taskInstruction, checkpoints, stepsDone.toList(), summary,
+        ) ?: return
+        val updated = GeminiLiveProtocol.upsertMemory(
+            loadMemories(), record.key, record.detail,
+            System.currentTimeMillis(),
+        ) ?: return
+        storeMemories(updated)
+        GeminiLiveLog.log(
+            "Memory auto-save: '${record.key}' " +
+                "(total ${updated.size})",
+        )
+    }
+
+    private fun recallMemoryTool(query: String): String {
+        val found = GeminiLiveProtocol.recallMemories(loadMemories(), query)
+        GeminiLiveLog.log(
+            "Learned memory recall '$query': ${found.size} mili",
+        )
+        return if (found.isEmpty()) {
+            "is kaam ki koi seekhi hui memory nahi hai, naya tareeqa " +
+                "try karo aur success par save_memory karo"
+        } else {
+            "seekhi hui memory:\n" + found.joinToString("\n") {
+                "- ${it.key}: ${it.detail} (success x${it.successCount})"
+            } + "\nYehi tareeqa pehle use karo; fail ho to naya " +
+                "seekh kar save_memory se update karo."
+        }
+    }
+
+    private fun forgetMemoryTool(key: String): String {
+        val before = loadMemories()
+        val after = GeminiLiveProtocol.forgetMemory(before, key)
+        storeMemories(after)
+        return if (after.size < before.size) {
+            "memory bhool gaya: '${key.trim().lowercase()}'"
+        } else {
+            "aisi memory mili hi nahi: '${key.trim().lowercase()}'"
+        }
+    }
+
+    /** Launchable apps cache background mein; UI mein kabhi show nahi. */
     private fun refreshAppCacheAsync() {
-        Thread { runCatching { refreshAppCache() } }.start()
+        thread(name = "gemini-live-appcache", isDaemon = true) {
+            refreshAppCache()
+        }
+    }
+
+    private fun refreshAppCache(): List<GeminiLiveProtocol.CachedApp> {
+        val started = System.currentTimeMillis()
+        val apps = runCatching {
+            val launchIntent = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+            packageManager.queryIntentActivities(launchIntent, 0)
+                .map {
+                    GeminiLiveProtocol.CachedApp(
+                        label = it.loadLabel(packageManager).toString(),
+                        packageName = it.activityInfo.packageName,
+                    )
+                }
+                .filter { it.label.isNotBlank() }
+                .distinctBy { it.packageName }
+                .sortedBy { it.label.lowercase() }
+        }.getOrDefault(emptyList())
+        if (apps.isNotEmpty()) {
+            appCache = apps
+            appIndex = GeminiLiveProtocol.buildAppIndex(apps)
+            GeminiLiveLog.log(
+                "App cache tayyar: ${apps.size} apps, phonetic index " +
+                    "${appIndex.size} keys " +
+                    "(${System.currentTimeMillis() - started}ms, " +
+                    "background, UI mein list nahi)",
+            )
+        }
+        return appCache
     }
 
     private fun registerPackageReceiver() {
         if (packageReceiver != null) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
+                GeminiLiveLog.log("Package change, app cache refresh")
                 refreshAppCacheAsync()
             }
         }
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_PACKAGE_ADDED)
-            addAction(Intent.ACTION_PACKAGE_REMOVED)
-            addAction(Intent.ACTION_PACKAGE_REPLACED)
-            addDataScheme("package")
+        packageReceiver = receiver
+        runCatching {
+            registerReceiver(
+                receiver,
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_PACKAGE_ADDED)
+                    addAction(Intent.ACTION_PACKAGE_REMOVED)
+                    addAction(Intent.ACTION_PACKAGE_REPLACED)
+                    addDataScheme("package")
+                },
+            )
         }
-        runCatching { registerReceiver(receiver, filter) }
-            .onSuccess { packageReceiver = receiver }
     }
 
     private fun openApp(name: String): String {

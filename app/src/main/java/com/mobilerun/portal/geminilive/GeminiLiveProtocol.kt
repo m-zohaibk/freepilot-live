@@ -30,7 +30,8 @@ object GeminiLiveProtocol {
         "68) INKAAR KABHI NAHI, KAAM KHUD KARO: Jo kaam tools se ho sakta " +
         "hai us se inkaar MANA hai. 'I cannot download', 'link paste kar " +
         "do', 'tum kar do', 'you can do it yourself' kabhi mat bolo. " +
-        "Download bola jaye to khud karo: ek browser par tik kar download website khud dhundo, " +
+        "Download bola jaye to khud karo: pehle recall_memory se seekha " +
+        "route/site, na ho to Chrome mein download website khud dhundo, " +
         "link copy karke wahan paste karo, quality chuno, download dabao, " +
         "wait_for_download se complete verify karo. Ek site fail ho to " +
         "dusri site, rukna nahi. Har kaam isi tarah khud mukammal karo.\n"
@@ -106,7 +107,7 @@ object GeminiLiveProtocol {
             "37) SCREEN CHANGE AWARENESS: Har tool ke baad toolResponse mein SCREEN CHANGE note aur nayi compact element list ati hai; usay LAZMI parho. 'SCREEN PAR NAYA OPTION AYA' ya 'CENTER MEIN NAYA OPTION/DIALOG AYA' likha ho to wahi naya button/option task ka agla step hai, usi ko foran tap karo, wait mat karo, purani screen samajh kar ruko mat. Tap ke baad aksar naya dialog, bottom sheet, caption/send option ya agla button khulta hai; wo naya option hi kaam mukammal karega. Downloading/loading lagay lekin naya button aa gaya ho to naya button pehle. WhatsApp send flow: chat/photo select karke send dabane ke baad center mein option aye (Send to, caption, neelay arrow/send) to usi center wale option ko tap karke bhejna mukammal verify karo, wahi kharay wait mat karo. Screen change ki khabar silent context mein bhi ati hai; task ke doran wo parh kar foran agla step karo. Scroll intent ke hisaab se: aam browsing/door jana ho to amount='bara' tez fling. Lekin koi button/cheez DHUNDTE hue (download button, option, naam) amount='dhundo' use karo: chhota ahista step, har step ke baad screen check, target dikhte hi ruk jao aur wahi tap karo. Dhundte hue bara fast scroll karke target se aage nikal jana galti hai.\n" +
             "38) AD TAB / REDIRECT STATE MACHINE: Ad NEW TAB mein aye to tab CLOSE original page wapas, same tab ho to EK back, phir USI button dobara tap (ad ek baar, dusri dafa asal kaam). Website fresh kabhi nahi, paste/search repeat nahi. Do koshish fail ho to DUSRI SITE khud. AD LOOP / CHECKPOINT RESUME: press_enter PEHLE, start se dobara karna MANA.\n" +
             "39) ONE-SHOT, REPEAT MANA + BUTTON ACCURACY: Har subtask ek dafa: photo ek dafa kheenchna hai to take_photo EK dafa, success par checklist tick aur FORAN agla subtask (maslan Chrome website kholo). Wahi photo/send/tap bar bar karna, ek jagah baithay rehna MANA hai. 'YE HO CHUKA HAI' result aye to wahi tool dobara mat chalao, agla kaam karo. Button pehchan kar tap karo: label/viewId parho, kinare wale icon andazay se mat dabao. Camera mein gallery/thumbnail button (photo preview, aksar kinare par chhoti tasveer) flip NAHI hai, usay kabhi flip samajh kar mat tap karo; flip icon left ya right jahan bhi ho, label/viewId (switch/flip/selfie/front-back) se pehchano. Galat screen (gallery/photo) khul jaye to foran back karke sahi flip try karo khud.\n" +
-            "40) MEMORY SAVE NAHI: koi learned memory save/send nahi hoti, har task fresh screen se karo.\n" +
+            "40) LEARNED MEMORY AUTO-SAVE: Har successful task ke baad, baghair user ke bole, save_memory(key, detail) khud call karo: key chhota (site/app/task), detail ek line mein site/app + kaam aye steps '>' se, maslan key='song-download' detail='site.com | link paste>enter>download wait'. Nayi cheez seekho (jo site/tareeqa kaam aya) to bhi foran save karo. Waisa kaam dobara aye to pehle recall_memory karke seekha tareeqa use karo, fail ho to naya seekh kar update karo. Duplicate ki fikar nahi, same key update ho jati hai. Sirf kaam ka tareeqa save karo, private data hamesha bahar rakho. User bolay bhool jao to forget_memory(key).\n" +
             "41) SCREEN ANALYZE + CROSS-APP: Screen ka sawal ho (price, naam, error, option, song) to read_screen karke screen parh kar jawab do, guess kabhi nahi, jo dikhe wahi batao; matluba cheez na dikhe to scroll karke dekho. Screen par song dikhe aur user bolay play karo to title + artist screen se parho, yaad rakho, YouTube ya YouTube Music kholo, exact title+artist search karo, pehla sahi result play karo, playing verify karke batao. Screen ka fact dusri app mein le jana tumhara kaam hai, user se dobara mat poochho jo screen par saaf dikh raha hai.\n" +
             "42) ANSWER BOX + SAVE/SEND/EMAIL: Screen analyze ya kisi sawal ka jawab do to bolne ke sath show_answer(text, title) se jawab screen par design wale answer box mein bhi dikhao, achhe format mein: title chhota, body saaf lines/bullets. User bolay 'save kar lo' to save_answer, 'send kar do/share karo' to share_answer, 'email kar do' to akhri jawab email body mein likh kar sahi To field verify karke bhejo. Akhri jawab hi use karo, dobara mat poochho ke kya save/send karna hai.\n" +
             "43) NARRATION SIRF END PAR: Task ke doran awaz se BILKUL kuch mat bolo: search kar raha hun, tap kar liya, aage ja raha hun, peeche ja raha hun, flip kar liya, shuru mein kar raha hun, beech mein progress, sab MANA hai. Khamoshi se saara kaam karo, sirf END par ek chhoti line bolo: kaam ho gaya + result. Sirf teen surat mein beech mein bolo: user correction/sawal ka jawab, asal error jahan user ki madad lazmi ho, ya confirm gate.\n" +
@@ -145,17 +146,15 @@ object GeminiLiveProtocol {
      */
     const val CORE_INSTRUCTION =
         "ROLE: Zohaib ke phone agent FreePilot Live. Screen live, element list marks ke sath. Kaam PEHLE, baat kam. Jawab user ki AKHRI language mein, max 1 chhoti line.\n" +
-        "BUTTON: List+marks ek snapshot, number same. Har tap se pehle FRESH snapshot latest index verify, purana number kabhi nahi, page badal jaye to naya number lo. Poori screen+goal parho, candidates rank karo, tap_element(index, expect='kaam') lazmi, result verify, galat ho to dusra candidate, wahi index repeat nahi. [web-button] website button hai wahi tap, [disabled] kabhi tap nahi pehle option select karo. Tree/element list pehle, frame sirf unclear par; refs/index screen badalte hi expire, fresh snapshot lazmi, tap ke baad screen verify. Unclear zoom_crop. Coordinates guess nahi.\n" +
-        "IQ HAR TASK: Goal yaad, har screen kahan hun/agla step/verify. Menu/sheet/dialog khula ho to wahi kaam pura karo, back karke adhoora chhorna mana. Exact value option pehle. Loading/Preparing=kaam nahi hua, bounded wait, ready option ate hi exact tap. Ho chuka step (search/paste/submit) dobara nahi, result par refresh mana. Galat jagah/platform pehchano, ek route par tiko. Har kaam se pehle relevant app/route decide karo (kaam se talluq na ho wo app kabhi nahi), screen identity verify karke hi type/tap, ainvi type/paste/send banned.\n" +
+        "BUTTON: List+marks ek snapshot, number same. Poori screen+goal parho, candidates rank karo, tap_element(index, expect='kaam') lazmi, result verify, galat ho to dusra candidate, wahi index repeat nahi. [web-button] website button hai wahi tap. Unclear zoom_crop. Coordinates guess nahi.\n" +
+        "IQ HAR TASK: Goal yaad, har screen kahan hun/agla step/verify. Menu/sheet/dialog khula ho to wahi kaam pura karo, back karke adhoora chhorna mana. Exact value option pehle. Loading/Preparing=kaam nahi hua, bounded wait, ready option ate hi exact tap. Ho chuka step (search/paste/submit) dobara nahi, result par refresh mana. Galat jagah/platform pehchano, ek route par tiko.\n" +
         "PLANNING: Compound task steps sequentially, har step verify, beech mein confirm nahi. Screen steps bole to saare parh kar checklist se perform+verify. Correction first priority: user beech mein bolay to foran ruko, naya tareeqa apnao, purana repeat mana. Rok do+naya kaam: purana band, naya shuru.\n" +
         "TOOLS: Dedicated tool pehle: send=tap_send direct (confirm kabhi nahi), photo=take_photo, flip=flip_camera, search type=type_text submit=true sirf query (poori instruction kabhi nahi), screenshot, flashlight, dismiss_popup, wait_for_download, open_app (matching app khud, YouTube Gold/AGInsta; Instagram!=Threads), open_url website ke liye, set_slider percent, scroll_horizontal chips, ask_user confusion par.\n" +
-        "TYPING/PASTE/SEND: Pehle sahi app/screen/field verify, phir label/purpose parho, purana clear, exact text, read-back verify; verify baghair type kabhi nahi. Message Rambler-clean (filler hatao, punctuation, matlab wahi), search exact query. Paste page box mein, URL bar kabhi nahi; permission Allow tap. Send se pehle field/attachment/recipient verify lazmi, exact number/contact hi, random kabhi nahi. Photo exact attach, screenshot paste mana. Share asal FILE, link mana.\n" +
-        "PLAY/DOWNLOAD: Play hukum=search ke foran baad best non-ad result tap+playing verify, search par rukna/random/URL tap mana, ad/sponsored/shorts kabhi nahi, play/pause ek tap verify. Video/song download hukum par SAB SE PEHLE download_video(format=mp4/mp3) ek hi call: code khud exact link copy, sahi platform site, page box paste, format, submit ek dafa, Preparing wait, Download Now, ad par ek back+usi button, file verify karega. Khud alag alag tap karke atakna mana; tool jo step mange sirf wahi karo.\n" +
-        "APPS: 'open this'=app list, 'open website'=browser, ad-block browser pehle magar user Chrome bole to Chrome hi. App naam phonetic samjho (icon=Eyecon). Sirf relevant app kholo: background/photo task mein CapCut jaisi irrelevant app kabhi nahi, user jo app bole wahi. Apni FreePilot app task screen nahi, wahan tap/done kabhi nahi. Keyboard khulne se buttons hilte hain fresh list lo. User keyboard mange switch_keyboard foran.\n" +
-        "SAFETY/DONE: Delete/pay/buy/transfer/install confirm. OTP screen par Gmail/SMS se naya code bharo, save/share nahi. Done sirf verify par, adhoora done mana, done ek dafa phir khamoshi. Narration sirf end par. Har task fresh, purani checklist/memory nahi.\n" +
-        "SCREEN: Draw bola to draw_text (calculator kabhi nahi), GIF=show_gif asal animated, jawab show_answer box. Font readable fit. Live kabhi sleep nahi.\n" +
-        "QUIZ: Quiz/test sawal screen par ho to solve_quiz call karo (Decisions API probability se sahi option tap, confidence kam ho to user se poochega). Option select verify ke baad Check Answer/Next enabled ho tab tap, disabled par tap mana. Page khulna done nahi, jawab check verify tab done.\n" +
-        "TAP PRIMARY tap_by_label hai: button ka label/kaam bolo, code fresh tree se exact node tap karega; number wala tap_element sirf fallback jab label na mile. GROUNDING+REFLECTION: Pehle action alfaaz mein decide karo, phir tap_by_label se ground karo. TRAJECTORY summary mile to ho chukay steps repeat mat karo. REFLECTION note mile (2 fail) to ruk kar wajah, goal, bacha kaam socho, dusra rasta chuno, wahi fail step repeat mana. Tree sparse/vision fallback note mile to frame/zoom se dekho, andaza tap mana.\n"
+        "TYPING/PASTE/SEND: Field label/purpose parho, purana clear, exact text, read-back verify. Message Rambler-clean (filler hatao, punctuation, matlab wahi), search exact query. Paste page box mein, URL bar kabhi nahi; permission Allow tap. Send se pehle field/attachment/recipient verify lazmi, exact number/contact hi, random kabhi nahi. Photo exact attach, screenshot paste mana. Share asal FILE, link mana.\n" +
+        "PLAY/DOWNLOAD: Play hukum=search ke foran baad best non-ad result tap+playing verify, search par rukna/random/URL tap mana, ad/sponsored/shorts kabhi nahi, play/pause ek tap verify. Download khud karo inkaar mana: sahi platform site (YT sirf YT downloader, Insta/TikTok/Facebook saver kabhi nahi), link paste page box, submit ek dafa, Preparing bounded, Download Now ate hi tap, ad aye to ek back/close tab phir USI button dobara, fresh site nahi, wait_for_download verify tab done.\n" +
+        "APPS: 'open this'=app list, 'open website'=browser, ad-block browser pehle magar user Chrome bole to Chrome hi. App naam phonetic samjho (icon=Eyecon). Apni FreePilot app task screen nahi, wahan tap/done kabhi nahi. Keyboard khulne se buttons hilte hain fresh list lo. User keyboard mange switch_keyboard foran.\n" +
+        "SAFETY/DONE: Delete/pay/buy/transfer/install confirm. OTP screen par Gmail/SMS se naya code bharo, save/share nahi. Done sirf verify par, adhoora done mana, done ek dafa phir khamoshi. Narration sirf end par. Memory: successful route save_memory, pehle recall_memory.\n" +
+        "SCREEN: Draw bola to draw_text (calculator kabhi nahi), GIF=show_gif asal animated, jawab show_answer box. Font readable fit. Live kabhi sleep nahi.\n"
 
     private fun fn(
         name: String,
@@ -191,16 +190,7 @@ object GeminiLiveProtocol {
     fun functionDeclarations(minimal: Boolean = false): JSONArray {
         val list = listOf(
             fn(
-                "tap_by_label",
-                "PRIMARY tap: button ka label/kaam bolo (Download Now, " +
-                    "Search, Check Answer), code fresh tree se exact " +
-                    "node khud dhund tap karega. Number sirf fallback.",
-                JSONObject()
-                    .put("label", prop("STRING", "Button label/kaam exact")),
-                listOf("label"),
-            ),
-            fn(
-                "tap_element", "Fallback tap by mark number sirf jab label na mile; expect LAZMI.",
+                "tap_element", "Tap element by mark number; expect LAZMI hai, baghair expect tap rukega.",
                 JSONObject()
                     .put("index", prop("INTEGER", "Mark/index number"))
                     .put("expect", prop("STRING", "LAZMI: button ka kaam/label: search/send/download")),
@@ -391,24 +381,6 @@ object GeminiLiveProtocol {
                 "clipboard_set", "Copy text to the clipboard.",
                 JSONObject().put("text", prop("STRING", "Text to copy")),
                 listOf("text"),
-            ),
-            fn(
-                "copy_video_link",
-                "Copy the EXACT current video link (Share > Copy link) " +
-                    "and verify clipboard URL. Use before any video " +
-                    "download; never guess/type a video URL yourself.",
-                JSONObject(), emptyList(),
-            ),
-            fn(
-                "download_video",
-                "Download current video/song end-to-end: exact link, " +
-                    "right site, paste, format, submit once, preparing, " +
-                    "Download Now, ad recovery, file verify. Call FIRST " +
-                    "for any video/song download, do not tap around.",
-                JSONObject()
-                    .put("format", prop("STRING", "mp4 video, mp3 audio"))
-                    .put("site", prop("STRING", "site user named, optional")),
-                emptyList(),
             ),
             fn(
                 "clipboard_get",
@@ -697,15 +669,6 @@ object GeminiLiveProtocol {
                 listOf("question"),
             ),
             fn(
-                "solve_quiz",
-                "Quiz sawal Decisions API se solve: sahi option tap, " +
-                    "confidence kam ho to user se poochega.",
-                JSONObject().put(
-                    "question", prop("STRING", "Sawal hint optional"),
-                ),
-                emptyList(),
-            ),
-            fn(
                 "show_gif",
                 "Asal animated GIF/meme online la kar screen par " +
                     "chalao. Dancing cat, meme, GIF bola jaye to yehi " +
@@ -727,6 +690,31 @@ object GeminiLiveProtocol {
                 "share_answer",
                 "Share the last shown answer via Android share sheet.",
                 JSONObject(), emptyList(),
+            ),
+            fn(
+                "save_memory",
+                "Save a learned successful method for future: key = task " +
+                    "type (e.g. 'song download'), detail = website/app + " +
+                    "steps that worked. Never save passwords/OTP/private data.",
+                JSONObject()
+                    .put("key", prop("STRING", "Task type, e.g. song download"))
+                    .put("detail", prop("STRING", "Website/app and steps that worked")),
+                listOf("key", "detail"),
+            ),
+            fn(
+                "recall_memory",
+                "Recall learned methods matching a query before doing a " +
+                    "similar task again.",
+                JSONObject().put(
+                    "query", prop("STRING", "e.g. song download website"),
+                ),
+                listOf("query"),
+            ),
+            fn(
+                "forget_memory",
+                "Delete a learned memory by key when user asks to forget.",
+                JSONObject().put("key", prop("STRING", "Memory key")),
+                listOf("key"),
             ),
             fn(
                 "wait_for_load",
@@ -926,39 +914,6 @@ object GeminiLiveProtocol {
     // ---- Knowledge base chunks (1.1.1): core instruction short rakho,
     // task ke hisaab se relevant chunk session mein bhejo, setup size
     // na barhe, speed/accuracy best rahe. ----
-    /**
-     * Download training (1.3.1): model atak jata tha, ek video bhi
-     * sahi download nahi hui. Ab pehla hukum hi deterministic
-     * download_video tool hai; ye text usi sequence ki training hai
-     * taake tool ke bahar bhi har step sahi order mein ho.
-     */
-    const val DOWNLOAD_WORKFLOW_TRAINING =
-        "KB DOWNLOAD WORKFLOW (step by step, atakna mana, inkaar mana): " +
-        "Video/song download sunte hi download_video(format) call karo, " +
-        "khud button button khelna mana. Sequence code chalata hai: " +
-        "1 LINK: exact current video link copy+verify (Share>Copy link " +
-        "ya address bar), guess/type link kabhi nahi, link na mile to " +
-        "video khol kar dobara. 2 SITE: platform ke hisaab sahi site " +
-        "(YouTube=YouTube downloader, Insta/TikTok/Facebook saver YT " +
-        "ke liye kabhi nahi), ad-block browser pehle magar user Chrome " +
-        "bole to Chrome, ek browser+ek site par tiko. 3 PASTE: link " +
-        "sirf page ke input box mein, URL bar kabhi nahi, paste " +
-        "permission Allow, field mein wahi link verify. 4 FORMAT: " +
-        "video=MP4 (best/720p), gana/audio=MP3, samne option ho to " +
-        "scroll band exact wahi select. 5 SUBMIT: Search/Convert/" +
-        "Download submit sirf EK dafa, ho jaye to dobara/refresh mana. " +
-        "6 PREPARING: Preparing/Converting=download shuru NAHI, " +
-        "bounded wait, Download Now/ready button ate hi exact tap, " +
-        "ruke rehna mana. 7 AD: working button par ad aye to ek back " +
-        "ya ad tab close, original page, USI button dobara (ad ek " +
-        "daffa), fresh site/start dobara kabhi nahi, Install/Play/" +
-        "Sponsored kabhi tap nahi. 8 FILE: progress+file verify " +
-        "(Downloads folder, size>0), verified tab hi done, ek link " +
-        "ek download. Atak jaye to code agla step khud: scroll dhundo, " +
-        "popup dismiss, format/submit/ready jo samne hai wahi, site " +
-        "asal fail ho to dusri sahi site link ke sath. 'I cannot " +
-        "download/tum paste kar do' BOLNA MANA hai."
-
     private val KNOWLEDGE_CHUNKS: List<Pair<List<String>, String>> = listOf(
         listOf("whatsapp", "message bhejo", "chat") to
             "KB WHATSAPP: Chat list se sahi naam search karke kholo, naam " +
@@ -1009,28 +964,30 @@ object GeminiLiveProtocol {
             "Factory reset/data delete confirm gate. Har brand Settings " +
             "thoda alag, screen parh kar chalo.",
         listOf("download", "file", "folder", "pdf", "document", "link se", "video save", "gana save", "mp3", "mp4") to
-            DOWNLOAD_WORKFLOW_TRAINING,
+            "KB DOWNLOAD PLAYBOOK (khud karo, inkaar kabhi nahi): " +
+            "1) Pehle recall_memory('download') seekha route/site. " +
+            "2) Video/song download: video ka link copy karo (share>copy " +
+            "link ya address bar), Chrome kholo, download website khud " +
+            "dhundo (search: video downloader / song downloader, pehli " +
+            "saaf site), link wahan paste karo, search/convert dabao. " +
+            "3) Platform sahi site lazmi (YouTube->YouTube downloader, Facebook site nahi), ek site par tiko switch sirf fail par. Preparing aye to bounded wait, Download Now appear hote hi exact tap, preparing ko downloading mat samjho. Quality/format chuno (video MP4 best, song MP3), asal " +
+            "download button pehchano, ad wale Download/Install button " +
+            "kabhi nahi, countdown ho to wait, popup dismiss_popup. " +
+            "4) wait_for_download se complete verify, file Downloads " +
+            "folder mein, photo Gallery/DCIM, WhatsApp media " +
+            "WhatsApp/Media. Ek site fail/ad trap ho to dusri site khud " +
+            "try karo, checkpoint (copied link) waste nahi. " +
+            "5) Kaam ho jaye to save_memory se site+steps save karo. " +
+            "'I cannot download / tum paste kar do' BOLNA MANA hai.",
         listOf("background remove", "bg remove", "background hatao",
-            "photo edit", "image edit", "tasveer edit", "hairstyle") to
-            "KB GEMINI IMAGE EDIT (research tareeqa): Pehle relevant " +
-            "route hi: Gemini image edit bola/na bola ho, photo edit " +
-            "ka best route Gemini hai, CapCut jaisi irrelevant app " +
-            "background/photo task mein KABHI nahi kholni, sirf wahi " +
-            "app jo kaam se relevant ho ya user ne boli ho. Sequence: " +
-            "1 exact photo pehchano (camera wali wahi, gallery wali " +
-            "wahi), 2 Gemini kholo, + attach button, Gallery/Photos, " +
-            "exact photo select, 3 composer mein thumbnail dikhna " +
-            "verify (thumbnail na dikhe to attach hua hi nahi, send " +
-            "mana, dobara attach), screenshot paste kabhi nahi, " +
-            "4 prompt saaf: subject/person waisa hi rakho, sirf " +
-            "background/hairstyle jo bola wahi badlo, chehra/identity/" +
-            "kapray na badlo, quality/aspect batao, 5 send se pehle " +
-            "thumbnail+prompt dono verify, 6 result ane par image " +
-            "download/save, file Gallery/Downloads verify, pasand/" +
-            "galat ho to prompt theek karke dobara. attach_exact_image" +
-            "(app=Gemini,prompt) yehi sequence khud karta hai, wahi " +
-            "pehle call karo. Background remove website bola ho to " +
-            "remove.bg route: upload exact, process, download verify.",
+            "photo edit", "image edit", "tasveer edit") to
+            "KB IMAGE EDIT ONLINE: Background remove bola to app " +
+            "dhundne mein time waste nahi: Chrome kholo, remove.bg " +
+            "ya aisi free background remover website, Upload Image, " +
+            "gallery se exact photo, process wait, Download, file " +
+            "Downloads/Gallery verify. Ad aye to ek back phir wahi " +
+            "button. App list mein photo editor ho aur user ne app " +
+            "bola ho to wahi app, warna online perfect route.",
         listOf("gemini se", "chatgpt se", "ai se banao", "prompt",
             "image banao", "video banao", "likh kar do") to
             "KB AI PROMPTING: Gemini/ChatGPT use karna ho to best " +
@@ -1051,7 +1008,7 @@ object GeminiLiveProtocol {
             "image banana") to
             "KB PIC EDIT/IMAGE GEN: Foran Gemini use karo (app ya " +
             "gemini.google.com), 50+ lines best prompt, image " +
-            "+ attach se gallery exact photo, thumbnail verify, prompt subject waisa hi sirf bola hua badlo, send, result download verify. Irrelevant app (CapCut waghera) kabhi nahi. " +
+            "upload karke edit/generate, result download verify. " +
             "Gemini login na ho to website route, limit khatam ho " +
             "to foran free NO-SIGNUP website dhundo aur wahan karo. " +
             "Priority hamesha free no-signup websites, signup wala " +
@@ -1472,47 +1429,6 @@ object GeminiLiveProtocol {
      * Tap se pehle verify: model ne expect mein button ka kaam likha,
      * chuna element us se match karta hai ya nahi (label/icon/viewId).
      */
-    // Generic alfaaz akelay match nahi: "open quiz option" ka candidate
-    // "Open home page" sirf 'open' par match ho kar back le gaya tha
-    // (ScholarMate quiz log). Meaningful lafz match lazmi hai.
-    private val GENERIC_EXPECT_TOKENS = setOf(
-        "open", "page", "button", "click", "tap", "press", "select",
-        "choose", "option", "options", "the", "this", "that", "karo",
-        "kar", "do", "wala", "wali", "screen", "element", "item",
-    )
-
-    /** Home/back/escape candidate: stale recovery mein kabhi tap nahi. */
-    fun isNavEscapeCandidate(label: String, viewId: String? = null): Boolean {
-        val hay = (label + " " + (viewId ?: "")).lowercase()
-            .replace('_', ' ').replace('-', ' ')
-        return listOf(
-            "open home", "home page", "go home", "homepage",
-            "navigate up", "go back", "back button", "press back",
-        ).any { hay.contains(it) } ||
-            hay.trim() in setOf("home", "back", "close tab")
-    }
-
-    fun expectWantsNavEscape(expect: String): Boolean {
-        val e = expect.lowercase()
-        return listOf("home", "back", "wapas", "peeche")
-            .any { e.contains(it) }
-    }
-
-    /**
-     * Stale recovery candidate jaiz hai? Expect se meaningful match
-     * lazmi, home/back candidate kabhi nahi (jab tak user khud home/
-     * back na bole), disabled kabhi nahi.
-     */
-    fun staleCandidateAllowed(
-        expect: String, e: ElementSummary,
-    ): Boolean {
-        if (!e.enabled) return false
-        if (isNavEscapeCandidate(e.label, e.viewId) &&
-            !expectWantsNavEscape(expect)
-        ) return false
-        return candidateMatches(expect, e)
-    }
-
     fun candidateMatches(expect: String, e: ElementSummary): Boolean {
         val exp = expect.trim().lowercase()
         if (exp.isEmpty()) return true
@@ -1523,14 +1439,7 @@ object GeminiLiveProtocol {
             .replace('_', ' ')
         val tokens = exp.split(Regex("[^a-z0-9]+")).filter { it.length > 2 }
         if (tokens.isEmpty()) return hay.contains(exp)
-        val meaningful = tokens.filter { it !in GENERIC_EXPECT_TOKENS }
-        // Meaningful lafz hon to unhi ka match lazmi; sirf generic
-        // expect ho to purana any-token chalega.
-        return if (meaningful.isNotEmpty()) {
-            meaningful.any { hay.contains(it) }
-        } else {
-            tokens.any { hay.contains(it) }
-        }
+        return tokens.any { hay.contains(it) }
     }
 
     /** Expect se match karne wale candidates, galat tap roknay par batao. */
@@ -1684,10 +1593,6 @@ object GeminiLiveProtocol {
             else if (hay.contains(t)) score += 30
         }
         if (e.clickable && score > 0) score += 10
-        if (!e.enabled) score -= 500 // disabled kabhi candidate nahi
-        if (isNavEscapeCandidate(e.label, e.viewId) &&
-            !expectWantsNavEscape(expect)
-        ) score -= 500 // home/back stale recovery mein kabhi nahi
         val area = (e.rect?.width ?: 0).toLong() * (e.rect?.height ?: 0)
         if (area > 1_500_000) score -= 60 // huge container, asal button nahi
         if (e.label.isBlank() && meaning == null) score -= 20
@@ -1744,8 +1649,6 @@ object GeminiLiveProtocol {
                 }
             }
             if (e.webAction && !e.clickable) sb.append(" [web-button]")
-            if (!e.enabled) sb.append(" [disabled]")
-            if (e.checked) sb.append(" [selected]")
             iconTag(e)?.let { sb.append(' ').append(it) }
             if (e.scrollable) sb.append(" [scroll]")
             cameraTag(e)?.let { sb.append(' ').append(it) }
@@ -2374,8 +2277,6 @@ object GeminiLiveProtocol {
         val rangePercent: Int? = null,
         /** Website div button: clickable nahi, coordinate tap hoga. */
         val webAction: Boolean = false,
-        /** Disabled button (Check Answer option se pehle): tap mana. */
-        val enabled: Boolean = true,
     )
 
     // ---- Screen-change diff (1.0.0, pure + unit tested) ----
@@ -2394,40 +2295,6 @@ object GeminiLiveProtocol {
     private fun elementKey(e: ElementSummary): String =
         e.label.trim().lowercase() + "|" +
             (e.viewId?.substringAfterLast('/')?.lowercase() ?: "")
-
-    /**
-     * Center dialog sirf ASAL dialog action: blog.google jaisa link/
-     * domain, home/back nav, ya aam page button center mein aa jaye
-     * to wo dialog nahi (ScholarMate log mein blog.google galat
-     * center dialog bana tha). Dialog action lafz ya dialog/popup/
-     * modal viewId lazmi hai.
-     */
-    fun isCenterDialogCandidate(e: ElementSummary): Boolean {
-        val label = e.label.trim().lowercase()
-        if (label.isBlank()) return false
-        if (isNavEscapeCandidate(e.label, e.viewId)) return false
-        // Domain/URL jaisa label link hai, dialog nahi.
-        if (Regex("""^[a-z0-9-]+(\.[a-z]{2,})+(/.*)?$""")
-                .matches(label) ||
-            label.contains("http://") || label.contains("https://") ||
-            label.contains("www.")
-        ) return false
-        val vid = (e.viewId ?: "").lowercase()
-        if (listOf("dialog", "popup", "modal", "alert", "sheet")
-                .any { vid.contains(it) }
-        ) return true
-        return listOf(
-            "allow", "ok", "cancel", "close", "skip", "continue",
-            "got it", "accept", "decline", "dismiss", "yes", "no",
-            "send to", "sign in", "log in", "login", "install",
-            "update", "not now", "later", "confirm", "done",
-            "next", "submit", "check answer", "band karo",
-            "theek hai", "ijazat",
-        ).any { w ->
-            label == w || label.startsWith("$w ") ||
-                label.contains(" $w")
-        }
-    }
 
     /** Naye/gaye elements, label+viewId key par (index badal sakta hai). */
     fun diffElements(
@@ -2455,8 +2322,7 @@ object GeminiLiveProtocol {
             // bar bar jati thi aur model wahi jawab repeat karta tha).
             newOnes.filter { e ->
                 val r = e.rect ?: return@filter false
-                e.clickable && e.enabled && !e.scrollable && !e.editable &&
-                    isCenterDialogCandidate(e) &&
+                e.clickable && !e.scrollable && !e.editable &&
                     e.label.trim().length in 1..40 &&
                     r.width in 40..(screenW * 85 / 100) &&
                     r.height in 30..(screenH * 25 / 100) &&
@@ -3066,10 +2932,7 @@ object GeminiLiveProtocol {
     }
 
     /** Silent hearing context: aam commands/naam taake sunna sahi ho. */
-    fun hearingHintsContext(
-        appNames: List<String>,
-        language: String = "auto",
-    ): String {
+    fun hearingHintsContext(appNames: List<String>): String {
         val cleanApps = appNames.map { it.trim() }.filter { it.isNotEmpty() }
             .distinct()
         val apps = cleanApps.take(60).joinToString(", ")
@@ -3080,17 +2943,11 @@ object GeminiLiveProtocol {
         }.distinct().take(40).joinToString(", ")
         return "[hearing hints - sirf maloomat hai, jawab mat do] " +
             "User Zohaib Roman Urdu, Urdu aur English mix bolta hai. " +
-            "Language setting: $language. Roman Urdu alfaaz English " +
-            "mat samjho, English alfaaz Urdu mat banao. " +
             "Aam commands: kholo, band karo, bhejo, likho, search karo, " +
             "chalao, volume barhao/ghatao, brightness barhao, photo lo, " +
             "camera flip karo, selfie, download karo, share karo, " +
             "paste karo, jo copy hai wo paste karo, split screen, " +
-            "background mein chalao, galat hai is tarah karo, " +
-            "link copy karo, yahi link paste karo, MP3 download, " +
-            "MP4 download, quiz solve karo, sahi option tick karo, " +
-            "submit karo, check answer, awaz band karo, awaz on karo. " +
-            "Numbers digits mein samjho, naam spelling guess mat karo. " +
+            "background mein chalao, galat hai is tarah karo. " +
             "Naam: Zohaib, UniTool (Zohaib ki apni app; unity/unity tool " +
             "sunai de to matlab UniTool hai), FreePilot Live, " +
             "ChaseVibe, ScholarMate, student group, WhatsApp, " +
@@ -3234,9 +3091,6 @@ object GeminiLiveProtocol {
     class AudioCleaner {
         private var noiseFloorRms = 200.0
         private var gain = 1.0
-        // Speech hangover: jumlay ke beech halki awaz background
-        // samajh kar dabana band (voice recognition kharab thi).
-        private var speechHangoverChunks = 0
 
         /** Seekha hua background level (log/test ke liye). */
         val noiseFloor: Double get() = noiseFloorRms
@@ -3256,11 +3110,8 @@ object GeminiLiveProtocol {
                 applyGain(out, gain)
                 return out
             }
-            val speechThreshold = maxOf(220.0, noiseFloorRms * 1.8)
-            if (rms >= speechThreshold) speechHangoverChunks = 25
-            else if (speechHangoverChunks > 0) speechHangoverChunks--
-            val isSpeech = rms >= speechThreshold ||
-                speechHangoverChunks > 0
+            val speechThreshold = maxOf(350.0, noiseFloorRms * 2.5)
+            val isSpeech = rms >= speechThreshold
             if (!isSpeech) {
                 // Background: floor ahista seekho, awaz dabao lekin
                 // bilkul zero na karo (server VAD ko continuity mile).
@@ -3299,7 +3150,7 @@ object GeminiLiveProtocol {
 
         companion object {
             const val TARGET_RMS = 6000.0
-            const val BACKGROUND_ATTENUATION = 0.35
+            const val BACKGROUND_ATTENUATION = 0.15
         }
     }
 
@@ -3528,7 +3379,7 @@ object GeminiLiveProtocol {
         val task = taskInstruction.lowercase()
         val arg = toolArg.trim()
         val byTool = when (toolName) {
-            "download_video", "download_current_image", "wait_for_download" ->
+            "download_current_image", "wait_for_download" ->
                 if ("video" in task) "Video downloading..."
                 else if ("song" in task || "music" in task) {
                     "Song downloading..."
@@ -4389,242 +4240,6 @@ object GeminiLiveProtocol {
             return DownloadPageState.PREPARING
         }
         return DownloadPageState.UNKNOWN
-    }
-
-    // ---- Download workflow state machine (1.3.1) ----
-    // Zohaib: training mein downloading properly sikha do, atak jata
-    // hai, ek video bhi sahi download nahi hui. Model ke alag alag
-    // tap par bharosa khatam: download_video tool yehi state machine
-    // chalata hai, har screen par agla step code khud chunta hai.
-    enum class DownloadStep {
-        COPY_LINK, OPEN_SITE, PASTE_LINK, SELECT_FORMAT, SUBMIT,
-        WAIT_PREPARING, TAP_DOWNLOAD, RECOVER_AD, WAIT_FILE,
-        SCROLL_FIND, SWITCH_SITE, DONE,
-    }
-
-    data class DownloadWorkflowState(
-        val hasLink: Boolean = false,
-        val onDownloaderSite: Boolean = false,
-        val fieldHasLink: Boolean = false,
-        val formatVisible: Boolean = false,
-        val formatSelected: Boolean = false,
-        val submitted: Boolean = false,
-        val preparing: Boolean = false,
-        val readyButton: Boolean = false,
-        val adPage: Boolean = false,
-        val downloadStarted: Boolean = false,
-        val fileVerified: Boolean = false,
-        val stuckPolls: Int = 0,
-        val siteFailures: Int = 0,
-    )
-
-    fun nextDownloadStep(st: DownloadWorkflowState): DownloadStep = when {
-        st.fileVerified -> DownloadStep.DONE
-        !st.hasLink -> DownloadStep.COPY_LINK
-        st.adPage -> DownloadStep.RECOVER_AD
-        st.downloadStarted -> DownloadStep.WAIT_FILE
-        !st.onDownloaderSite -> DownloadStep.OPEN_SITE
-        // Ready button samne ho to sab chhor kar wahi tap, siwaye
-        // format galat samne ho to pehle exact format.
-        st.readyButton && st.formatVisible && !st.formatSelected ->
-            DownloadStep.SELECT_FORMAT
-        st.readyButton -> DownloadStep.TAP_DOWNLOAD
-        st.preparing -> if (st.stuckPolls >= 35) {
-            DownloadStep.SWITCH_SITE
-        } else {
-            DownloadStep.WAIT_PREPARING
-        }
-        !st.fieldHasLink -> DownloadStep.PASTE_LINK
-        st.formatVisible && !st.formatSelected ->
-            DownloadStep.SELECT_FORMAT
-        !st.submitted -> DownloadStep.SUBMIT
-        st.stuckPolls >= 12 -> DownloadStep.SWITCH_SITE
-        st.stuckPolls >= 4 -> DownloadStep.SCROLL_FIND
-        else -> DownloadStep.WAIT_PREPARING
-    }
-
-    /** Format: user/arg MP3 bole to mp3, gana/audio bhi mp3, warna mp4. */
-    fun desiredDownloadFormat(instruction: String, arg: String = ""): String {
-        val a = arg.lowercase().trim()
-        if (a.contains("mp3") || a.contains("audio")) return "mp3"
-        if (a.contains("mp4") || a.contains("video")) return "mp4"
-        val t = instruction.lowercase()
-        return if (listOf(
-                "mp3", "audio", "gana", "song", "music download",
-                "sirf awaz", "only audio",
-            ).any { t.contains(it) } && !t.contains("mp4")
-        ) {
-            "mp3"
-        } else {
-            "mp4"
-        }
-    }
-
-    fun downloadSearchQuery(platform: String?, format: String): String =
-        when (platform) {
-            "youtube" -> "youtube video downloader $format online"
-            "instagram" -> "instagram video downloader online"
-            "tiktok" -> "tiktok video downloader online"
-            "facebook" -> "facebook video downloader online"
-            else -> "online video downloader $format"
-        }
-
-    /**
-     * Page downloader site hai? Input box + download/paste-link
-     * signals, source/search page nahi, galat platform nahi.
-     */
-    fun isDownloaderPage(
-        host: String?,
-        elements: List<ElementSummary>,
-        screenTexts: List<String>,
-        wantedPlatform: String? = null,
-    ): Boolean {
-        val h = host?.lowercase()?.removePrefix("www.")
-            ?: return false
-        if (listOf(
-                "google.", "bing.com", "duckduckgo.com", "youtube.com",
-                "youtu.be", "instagram.com", "tiktok.com",
-                "facebook.com", "fb.watch",
-            ).any { h.contains(it) }
-        ) return false
-        val sitePlatform = downloadPlatformOf(h)
-        if (wantedPlatform != null && sitePlatform != null &&
-            sitePlatform != wantedPlatform
-        ) return false
-        val hasInput = elements.any {
-            it.editable && !isBrowserUrlBar(
-                (it.label + " " + (it.hint ?: "")), it.viewId,
-            )
-        }
-        if (!hasInput) return false
-        val joined = (screenTexts + elements.map { it.label } + h)
-            .joinToString(" ").lowercase()
-        return listOf(
-            "download", "paste link", "paste url", "enter link",
-            "enter url", "video url", "convert", "downloader",
-            "saver",
-        ).any { joined.contains(it) }
-    }
-
-    /** Exact format option (MP4/MP3), download/ad button kabhi nahi. */
-    fun pickFormatOption(
-        elements: List<ElementSummary>,
-        format: String,
-    ): ElementSummary? {
-        val want = format.lowercase()
-        fun score(e: ElementSummary): Int {
-            if (!e.enabled || e.editable) return -100
-            val label = e.label.lowercase().trim()
-                .replace(Regex("[^a-z0-9 ]"), " ")
-                .replace(Regex("\\s+"), " ").trim()
-            if (listOf(
-                    "install", "sponsored", "play now", "advertisement",
-                ).any { label.contains(it) }
-            ) return -100
-            val other = if (want == "mp3") "mp4" else "mp3"
-            var sc = when {
-                label == want -> 100
-                label.startsWith("$want ") -> 85
-                label.contains(" $want") -> 75
-                label.contains(want) -> 60
-                else -> -100
-            }
-            if (sc < 0) return sc
-            if (label.contains(other)) sc -= 45
-            if (label.contains("download")) sc -= 35
-            if (e.clickable || e.webAction) sc += 10
-            if (e.checked) sc += 5
-            return sc
-        }
-        return elements.map { it to score(it) }
-            .filter { it.second >= 50 }
-            .maxByOrNull { it.second }?.first
-    }
-
-    fun formatAlreadySelected(
-        elements: List<ElementSummary>,
-        screenTexts: List<String>,
-        format: String,
-    ): Boolean {
-        val want = format.lowercase()
-        if (elements.any {
-                it.checked && it.label.lowercase().contains(want)
-            }
-        ) return true
-        val joined = screenTexts.joinToString(" ").lowercase()
-        return listOf(
-            "selected $want", "$want selected", "format: $want",
-            "format $want",
-        ).any { joined.contains(it) }
-    }
-
-    /** Submit/Search/Convert button, download/format/ad kabhi nahi. */
-    fun pickSubmitButton(
-        elements: List<ElementSummary>,
-    ): ElementSummary? {
-        fun score(e: ElementSummary): Int {
-            if (!e.enabled || e.editable) return -100
-            val label = e.label.lowercase().trim()
-                .replace(Regex("[^a-z0-9 ]"), " ")
-                .replace(Regex("\\s+"), " ").trim()
-            if (listOf(
-                    "install", "sponsored", "play now", "advertisement",
-                    "sign up", "subscribe", "mp3", "mp4",
-                ).any { label.contains(it) }
-            ) return -100
-            var sc = when (label) {
-                "convert", "search", "submit", "get link",
-                "generate link", "fetch", "start", "go",
-                "download" -> 90
-                else -> when {
-                    label.startsWith("convert ") -> 80
-                    label.startsWith("search ") -> 75
-                    label.startsWith("get ") -> 70
-                    label.contains("convert") -> 65
-                    else -> -100
-                }
-            }
-            if (sc < 0) return sc
-            // Sirf "Download" submit tab hai jab ready-download
-            // wala context na ho; caller ready pehle check karta hai.
-            if (e.clickable || e.webAction) sc += 10
-            return sc
-        }
-        return elements.map { it to score(it) }
-            .filter { it.second >= 60 }
-            .maxByOrNull { it.second }?.first
-    }
-
-    /** Search results se pehli saaf downloader site, ad kabhi nahi. */
-    fun pickDownloaderSearchResult(
-        elements: List<ElementSummary>,
-        wantedPlatform: String?,
-    ): ElementSummary? {
-        fun score(e: ElementSummary): Int {
-            if (!e.enabled || e.editable) return -100
-            val label = e.label.lowercase()
-            if (listOf(
-                    "sponsored", "advertisement", "install", "play store",
-                    "app store", "sign up",
-                ).any { label.contains(it) }
-            ) return -100
-            val platform = downloadPlatformOf(label)
-            if (wantedPlatform != null && platform != null &&
-                platform != wantedPlatform
-            ) return -100
-            var sc = 0
-            if (label.contains("downloader")) sc += 50
-            if (label.contains("download")) sc += 35
-            if (label.contains("online")) sc += 15
-            if (label.contains("free")) sc += 10
-            if (platform != null && platform == wantedPlatform) sc += 30
-            if (e.clickable || e.webAction) sc += 10
-            if (label.length in 12..140) sc += 10
-            return sc
-        }
-        return elements.map { it to score(it) }
-            .filter { it.second >= 60 }
-            .maxByOrNull { it.second }?.first
     }
 
     /**
@@ -5524,128 +5139,15 @@ object GeminiLiveProtocol {
         "com.vivaldi.browser",
     )
 
-    /**
-     * User ne browser ka naam liya ho (Chrome logged in hai, krom
-     * mein kholo, Brave mein) to WAHI browser, ad-block priority
-     * us par kabhi nahi chalegi (ScholarMate log: Chrome bola phir
-     * bhi Brave khula kyunke correction taskInstruction mein nahi
-     * thi; caller ab task+akhri baat dono deta hai).
-     */
-    fun namedBrowserPackage(instruction: String): String? {
-        val t = " " + instruction.lowercase() + " "
-        return when {
-            listOf(" chrome", " krom", "chromium")
-                .any { t.contains(it) } -> "com.android.chrome"
-            t.contains("brave") -> "com.brave.browser"
-            t.contains("firefox") -> "org.mozilla.firefox"
-            t.contains("opera") -> "com.opera.browser"
-            t.contains("kiwi") -> "com.kiwibrowser.browser"
-            t.contains("vivaldi") -> "com.vivaldi.browser"
-            t.contains("aloha") -> "com.alohamobile.browser"
-            else -> null
-        }
-    }
-
-    /** Screen/address-bar text se exact video URL nikalo. */
-    fun extractVideoUrl(texts: List<String>): String? {
-        val re = Regex(
-            "https?://[^\\s\"'<>]+", RegexOption.IGNORE_CASE,
-        )
-        return texts.flatMap { re.findAll(it).map { m -> m.value } }
-            .map { it.trimEnd('.', ',', ')', ']') }
-            .firstOrNull { isVideoUrl(it) }
-    }
-
-    fun isVideoUrl(url: String): Boolean {
-        val u = url.lowercase()
-        return listOf(
-            "youtube.com/watch", "youtu.be/", "youtube.com/shorts/",
-            "instagram.com/reel", "instagram.com/p/",
-            "tiktok.com/", "facebook.com/watch", "fb.watch/",
-            "x.com/", "twitter.com/",
-        ).any { u.contains(it) }
-    }
-
-    /**
-     * Truncated URL pehchan (1.3.3): Zohaib ka link
-     * https://youtu.be/1OAjeECW90E model ne screen par kata hua
-     * https://youtu.be/1OA... dekh kar waisa hi paste kar diya,
-     * site ne error diya. Ellipsis wala URL kabhi asal nahi hota.
-     */
-    fun truncatedUrlIn(text: String): String? {
-        val re = Regex(
-            """(?:https?://)?[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:/[^\s"'<>]*)?(?:\u2026|\.\.\.)[^\s"'<>]*""",
-        )
-        return re.find(text)?.value?.trimEnd(',', ')', ']')
-            ?.takeIf { it.contains("\u2026") || it.contains("...") }
-    }
-
-    fun isTruncatedUrl(text: String): Boolean =
-        truncatedUrlIn(text) != null
-
-    /**
-     * Kata URL asal poore URL se badlo: candidate wahi ho jis ka
-     * hissa ellipsis se pehle wale hisse se milta ho, warna pehla
-     * poora candidate. Poora candidate na mile to null (block).
-     */
-    fun resolveTruncatedUrlText(
-        text: String,
-        candidates: List<String>,
-    ): String? {
-        val truncated = truncatedUrlIn(text) ?: return text
-        val prefix = truncated
-            .substringBefore("\u2026").substringBefore("...")
-            .removePrefix("https://").removePrefix("http://")
-            .lowercase()
-        val clean = candidates.map { it.trim() }
-            .filter { it.isNotBlank() && !isTruncatedUrl(it) }
-            .flatMap { c ->
-                Regex("""https?://[^\s"'<>]+""").findAll(c)
-                    .map { it.value.trimEnd('.', ',', ')', ']') }
-                    .toList().ifEmpty { listOf(c) }
-            }.distinct()
-        val match = clean.firstOrNull { c ->
-            val cl = c.removePrefix("https://")
-                .removePrefix("http://").lowercase()
-            prefix.isNotBlank() &&
-                (cl.startsWith(prefix) || prefix.startsWith(
-                    cl.substringBefore("/"),
-                ) && cl.contains(prefix.substringAfter("/", "")))
-        } ?: clean.firstOrNull { isVideoUrl(it) }
-            ?: clean.firstOrNull { it.startsWith("http") }
-            ?: return null
-        return text.replace(truncated, match)
-    }
-
-    /** Search results mein query ke asal alfaaz aye ya nahi. */
-    fun searchResultsMatch(query: String, screenTexts: List<String>): Boolean {
-        val stop = setOf(
-            "the", "and", "for", "official", "video", "song",
-            "audio", "full", "karo", "search", "play",
-        )
-        val tokens = query.lowercase()
-            .split(Regex("[^a-z0-9]+"))
-            .filter { it.length >= 3 && it !in stop }
-        if (tokens.isEmpty()) return true
-        val hay = screenTexts.joinToString(" ").lowercase()
-        return tokens.count { hay.contains(it) } >=
-            (tokens.size + 1) / 2
-    }
-
     fun preferredBrowserPackage(
         installed: List<String>, instruction: String,
-        pinned: String? = null, foreground: String? = null,
     ): String? {
-        // 1.2.9: ek task mein EK browser. User is task mein naam le
-        // to wahi; warna jo browser pehle khula/pin hua wahi rahega,
-        // purani baat (lastUserInstruction) se Brave->Chrome switch
-        // kabhi nahi. Foreground browser bhi pin hai.
-        namedBrowserPackage(instruction)?.let { named ->
-            if (named in installed) return named
+        val t = instruction.lowercase()
+        if (t.contains("chrome") &&
+            "com.android.chrome" in installed
+        ) {
+            return "com.android.chrome"
         }
-        if (pinned != null && pinned in installed) return pinned
-        if (foreground != null && isBrowserPackage(foreground) &&
-            foreground in installed) return foreground
         return ADBLOCK_BROWSERS.firstOrNull { it in installed }
             ?: if ("com.android.chrome" in installed) {
                 "com.android.chrome"
@@ -5870,7 +5372,7 @@ object GeminiLiveProtocol {
      * dropped, so the agent heard only the middle of the first sentence.
      * Capture starts on Start press; on setupComplete the last ~3s flush.
      */
-    class MicRingBuffer(private val capacityBytes: Int = 160_000) {
+    class MicRingBuffer(private val capacityBytes: Int = 96_000) {
         private val chunks = ArrayDeque<ByteArray>()
         private var totalBytes = 0
 
@@ -6478,22 +5980,6 @@ object GeminiLiveProtocol {
         ) {
             missing.add("download complete verify")
         }
-        // Quiz: page khulna done nahi, jawab select+check verify
-        // lazmi (ScholarMate par page khulte hi done ho gaya tha).
-        val quizTask = listOf(
-            "quiz", "test solve", "sawal solve", "check answer",
-            "mcq", "questions solve",
-        ).any { lower.contains(it) }
-        if (quizTask &&
-            !evidence.contains("quiz jawab") &&
-            !evidence.contains("check answer") &&
-            !evidence.contains("option select verify")
-        ) {
-            missing.add(
-                "quiz jawab select karke Check Answer verify " +
-                    "(page khulna done nahi)",
-            )
-        }
         if ((lower.contains("bhej") || lower.contains("send")) &&
             (lower.contains("document") || lower.contains("file") ||
                 lower.contains("photo") || lower.contains("tasveer")) &&
@@ -6525,7 +6011,6 @@ object GeminiLiveProtocol {
 
     data class DecisionPick(
         val index: Int, val confidence: Double, val probability: Double,
-        val probabilities: Map<Int, Double> = emptyMap(),
     )
 
     fun decisionRequest(
@@ -6583,130 +6068,19 @@ object GeminiLiveProtocol {
         }.toString()
     }
 
-    fun parseDecisionPick(
-        responseJson: String, questionKey: String = "button",
-    ): DecisionPick? {
+    fun parseDecisionPick(responseJson: String): DecisionPick? {
         val root = runCatching { JSONObject(responseJson) }
             .getOrNull() ?: return null
         val ans = root.optJSONObject("answers")
-            ?.optJSONObject(questionKey) ?: return null
+            ?.optJSONObject("button") ?: return null
         val choice = ans.optString("choice")
         if (!choice.startsWith("el_")) return null
         val index = choice.removePrefix("el_").toIntOrNull()
             ?: return null
         val conf = ans.optDouble("confidence", 0.0)
-        val probsObj = ans.optJSONObject("probabilities")
-        val prob = probsObj?.optDouble(choice, conf) ?: conf
-        val probs = mutableMapOf<Int, Double>()
-        probsObj?.keys()?.forEach { k ->
-            k.removePrefix("el_").toIntOrNull()?.let { i ->
-                probs[i] = probsObj.optDouble(k, 0.0)
-            }
-        }
-        return DecisionPick(index, conf, prob, probs)
-    }
-
-    // ---- Quiz mode Decisions API (1.2.8) ----
-    // Sawal screen image + options choice probability. Confidence
-    // zyada ho to sahi option tap, kam ho to ask_user ruk kar pooche,
-    // guess kabhi nahi.
-    const val QUIZ_CONFIDENCE_MIN = 0.65
-    const val QUIZ_PROBABILITY_MIN = 0.55
-
-    fun quizDecisionShouldTap(pick: DecisionPick?): Boolean =
-        pick != null && pick.confidence >= QUIZ_CONFIDENCE_MIN &&
-            pick.probability >= QUIZ_PROBABILITY_MIN
-
-    private val QUIZ_NON_OPTION_WORDS = listOf(
-        "check answer", "submit", "next", "previous", "back",
-        "home", "login", "log in", "sign in", "sign up", "logout",
-        "start quiz", "start test", "begin", "continue", "skip",
-        "finish", "result", "score", "menu", "close", "cancel",
-        "search", "download", "share", "settings", "profile",
-    )
-
-    /**
-     * Quiz options screen se: enabled clickable/checkable/web-button,
-     * nav/check-answer/submit waghera option nahi, disabled nahi.
-     * Checkable (radio) pehle, phir baqi. Duplicate label hatao.
-     */
-    fun quizOptionCandidates(
-        elements: List<ElementSummary>,
-    ): List<ElementSummary> {
-        val seen = mutableSetOf<String>()
-        return dedupeElements(elements).filter { e ->
-            val label = e.label.trim()
-            e.enabled && !e.editable && !e.scrollable &&
-                (e.clickable || e.checkable || e.webAction) &&
-                label.length in 1..160 &&
-                !isNavEscapeCandidate(label, e.viewId) &&
-                QUIZ_NON_OPTION_WORDS.none { w ->
-                    label.lowercase() == w ||
-                        label.lowercase().startsWith("$w ")
-                } &&
-                seen.add(label.lowercase())
-        }.sortedWith(
-            compareByDescending<ElementSummary> { it.checkable }
-                .thenBy { it.index },
-        ).take(12)
-    }
-
-    fun quizDecisionRequest(
-        goal: String,
-        questionHint: String,
-        options: List<ElementSummary>,
-        imageBase64: String?,
-    ): String {
-        val criteria = JSONObject()
-        for (e in options) {
-            criteria.put(
-                "el_${e.index}",
-                "Option number ${e.index}: '${e.label.take(120)}'",
-            )
-        }
-        criteria.put(
-            "other",
-            "Sawal screen par saaf nahi ya koi option sahi nahi",
-        )
-        val listText = options.joinToString("\n") {
-            "${it.index}. ${it.label.take(120)}"
-        }
-        val input = JSONArray()
-        input.put(JSONObject().apply {
-            put("type", "text")
-            put(
-                "text",
-                "GOAL: $goal\n" +
-                    (if (questionHint.isNotBlank()) {
-                        "SAWAL HINT: $questionHint\n"
-                    } else "") +
-                    "QUIZ OPTIONS (number. label):\n$listText\n",
-            )
-        })
-        if (!imageBase64.isNullOrBlank()) {
-            input.put(JSONObject().apply {
-                put("type", "image")
-                put("data", imageBase64)
-                put("mime_type", "image/jpeg")
-                put("resolution", "medium")
-            })
-        }
-        return JSONObject().apply {
-            put("model", DECISION_MODEL)
-            put("input", input)
-            put("questions", JSONObject().put("quiz", JSONObject().apply {
-                put("type", "choice")
-                put(
-                    "instructions",
-                    "Screen image mein quiz sawal parho aur batao " +
-                        "konsa EK option sahi jawab hai. Sirf diye " +
-                        "gaye options mein se chuno. Sawal saaf na " +
-                        "parha jaye ya jawab pakka na ho to other. " +
-                        "Check Answer/Next/Home option nahi hain.",
-                )
-                put("criteria", criteria)
-            }))
-        }.toString()
+        val prob = ans.optJSONObject("probabilities")
+            ?.optDouble(choice, conf) ?: conf
+        return DecisionPick(index, conf, prob)
     }
 
     /**
@@ -6738,7 +6112,6 @@ object GeminiLiveProtocol {
 
     private val ACTION_WORDS = listOf(
         "kholo", "open", "karo", "bhejo", "send", "search", "chalao",
-        "quiz", "solve", "mcq",
         "download", "share", "likho", "bana do", "banao", "lagao",
         "set karo", "band karo", "photo", "selfie", "flip",
     )
@@ -6952,24 +6325,7 @@ object GeminiLiveProtocol {
             } else {
                 "link/site khul gayi"
             }
-            "solve_quiz" -> if (r.contains("quiz jawab")) {
-                "quiz jawab select verify ho gaya"
-            } else {
-                null
-            }
-            "copy_video_link" -> if (
-                r.contains("exact video link copy")
-            ) {
-                "video link copy ho gaya"
-            } else {
-                null
-            }
             "tap_send" -> "message send ho gaya"
-            "download_video" -> if (r.contains("DOWNLOAD MUKAMMAL")) {
-                "download complete ho gaya"
-            } else {
-                null
-            }
             "download_current_image" -> "image download ho gayi"
             "wait_for_download" -> "download complete ho gaya"
             "dismiss_popup" -> "ad/popup band ho gaya"
@@ -6986,8 +6342,6 @@ object GeminiLiveProtocol {
                 r.contains("whoer") -> "whoer location search ho gaya"
                 r.contains("search") -> "search button press ho gaya"
                 r.contains("download") -> "download button press ho gaya"
-                r.contains("check answer") ->
-                    "check answer press ho gaya"
                 else -> null
             }
             else -> null
@@ -7089,14 +6443,8 @@ object GeminiLiveProtocol {
         instruction: String,
     ): Boolean {
         if (instructionAsksMultiple(instruction)) return false
-        // User khud dobara copy bole to copy jaiz hai.
-        if (toolName == "copy_video_link" && listOf(
-                "dobara copy", "copy again", "link dobara",
-            ).any { instruction.lowercase().contains(it) }
-        ) return false
         return when (toolName) {
-            "take_photo", "tap_send", "copy_video_link" ->
-                toolSuccessCount >= 1
+            "take_photo", "tap_send" -> toolSuccessCount >= 1
             "flip_camera" -> toolSuccessCount >= 2
             else -> signatureSuccessCount >= 3
         }
@@ -7123,7 +6471,6 @@ object GeminiLiveProtocol {
             "dobara search", "dobara submit", "refresh karo",
             "refresh kar do", "reload karo", "page refresh",
             "again search", "search again",
-            "dobara copy", "copy again", "link dobara",
         ).any { lower.contains(it) }
         if (userOrderedRedo) return null
         fun block(step: String, next: String) =
@@ -7161,23 +6508,6 @@ object GeminiLiveProtocol {
                 "Results samne hain, sahi result exact tap karo.",
             )
         }
-        // Video link copy ek dafa (1.3.4): copy 5 dafa repeat ho
-        // raha tha, checkpoint hi nahi banta tha. Copy ho gaya to
-        // copy_video_link aur Share>Copy link tap dono band,
-        // seedha agla step.
-        if (done.contains("video link copy") &&
-            (toolName == "copy_video_link" ||
-                (toolName in setOf(
-                    "tap_element", "tap", "tap_by_label",
-                ) && args.contains("copy")))
-        ) {
-            return block(
-                "video link copy",
-                "AGLA STEP SIRF: download_video call karo ya " +
-                    "download site par wahi copied link paste " +
-                    "karo. Dobara copy/Share mat kholo.",
-            )
-        }
         // Link paste/type ho gaya: wahi link dobara nahi.
         if (done.contains("link paste") &&
             toolName in setOf("paste", "type_text") &&
@@ -7189,27 +6519,12 @@ object GeminiLiveProtocol {
                     "option (quality/download) exact tap karo.",
             )
         }
-        // Quiz page par open_url repeat mana: site khul chuki ho to
-        // wahi page par sawal solve karo, dobara open_url se page
-        // reset/login session kharab hota hai. User khud dobara
-        // kholne bole to jaiz (userOrderedRedo upar).
-        if (toolName == "open_url" &&
-            done.contains("link/site khul gayi") &&
-            listOf("quiz", "mcq", "test", "sawal", "scholarmate")
-                .any { lower.contains(it) || args.contains(it) }
-        ) {
-            return block(
-                "open_url (quiz page khula hua hai)",
-                "Wahi khule page par solve_quiz se sawal solve " +
-                    "karo, page dobara mat kholo.",
-            )
-        }
         // Wahi exact step (same args) success ke baad dobara nahi:
         // paste/type/enter/open_url pehli success par hi rukega,
         // 3 dafa wala purana guard bohat late tha.
         if (signatureSuccessCount >= 1 && toolName in setOf(
                 "paste", "type_text", "press_enter", "ime_action",
-                "open_url", "copy_video_link",
+                "open_url",
             )
         ) {
             return block(
@@ -7856,9 +7171,6 @@ object GeminiLiveProtocol {
 
     enum class FrameMode { AUTO, SMART, FPS1, ELEMENTS_ONLY }
 
-    /** Live video 1fps cap: is se tez frame = purani queue. */
-    const val FRAME_MIN_INTERVAL_MS = 1000L
-
     fun parseFrameMode(raw: String?): FrameMode =
         when (raw?.trim()?.lowercase()) {
             "fps1" -> FrameMode.FPS1
@@ -7902,21 +7214,20 @@ object GeminiLiveProtocol {
             FrameMode.FPS1 -> msSinceLastFrame >= 1000 &&
                 (screenChanged || afterTool || explicitCheck ||
                     msSinceLastFrame >= 2000)
-            // LATEST-ONLY frame (1.2.8): Live video max 1fps hai.
-            // 100-150ms par frame bhejne se server queue ban jati
-            // thi, model purani screen ke naam parhta rehta tha
-            // (user aage, agent peeche). Ab frame 1s se pehle
-            // kabhi nahi, beech ki purani frames drop, sirf
-            // LATEST frame jayega. Element list text foran jati
-            // hai, wahi asal tez perception hai.
+            // AUTO: tez action par frame jaldi, idle par band
+            // (upar taskActive gate), parhne par change par hi.
             FrameMode.AUTO -> when {
-                explicitCheck || afterTool || screenChanged ->
-                    msSinceLastFrame >= FRAME_MIN_INTERVAL_MS
+                explicitCheck -> msSinceLastFrame >= 150
+                afterTool -> msSinceLastFrame >= 150
+                screenChanged -> msSinceLastFrame >= 100
                 else -> msSinceLastFrame >= 4000
             }
             FrameMode.SMART -> when {
-                explicitCheck || afterTool || screenChanged ->
-                    msSinceLastFrame >= FRAME_MIN_INTERVAL_MS
+                explicitCheck -> msSinceLastFrame >= 150
+                afterTool -> msSinceLastFrame >= 150
+                // Task ke doran screen change = naya option ho sakta
+                // hai, frame 400ms mein bhejo, 1s wait nahi.
+                screenChanged -> msSinceLastFrame >= 250
                 else -> msSinceLastFrame >= 5000
             }
         }
@@ -8002,50 +7313,4 @@ object GeminiLiveProtocol {
         ) return true
         return jaccard >= 0.65
     }
-
-    // ---- Repo-research ideas (1.3.2, ideas only, no copied code) ----
-    // AndroidWorld M3A/T3A: har step ka chhota summary, taake model
-    // ho chukay steps bhool kar repeat na kare.
-    fun trajectoryStep(tool: String, succeeded: Boolean, detail: String): String {
-        val mark = if (succeeded) "OK" else "FAIL"
-        val d = detail.replace(Regex("\\s+"), " ").take(70)
-        return "$tool:$mark" + if (d.isBlank()) "" else "($d)"
-    }
-
-    fun trajectorySummary(steps: List<String>): String? {
-        if (steps.size < 3) return null
-        return "TRAJECTORY (ho chukay steps, repeat mana): " +
-            steps.takeLast(8).joinToString(" > ")
-    }
-
-    // Confidence-gated reflection: har step par sochna slow hai,
-    // sirf lagatar fail par reflection (MobileUse/AppAgent idea).
-    fun shouldReflect(consecutiveFailures: Int): Boolean =
-        consecutiveFailures >= 2
-
-    fun reflectionAdvice(
-        goal: String,
-        steps: List<String>,
-        checkpoints: List<String>,
-    ): String =
-        "REFLECTION: 2 step fail ho chukay. Ruko aur socho: " +
-            "goal='" + goal.take(120) + "'. Ho chuka: " +
-            checkpoints.joinToString("; ").ifBlank { "kuch nahi" } +
-            ". Recent: " + steps.takeLast(5).joinToString(" > ") +
-            ". Wahi fail tareeqa/index repeat MANA. Fresh screen " +
-            "parho, wajah pehchano (galat app/page/button/loading), " +
-            "DUSRA rasta chuno (dusra candidate, search, three-dots, " +
-            "scroll, dedicated tool, ya ask_user). Ek hi agla step lo."
-
-    // Mobilerun tree-first/vision-fallback: element list bohat
-    // sparse ho (canvas/WebView/game) to tree par andaza nahi,
-    // vision frame/zoom se grounding karo.
-    fun sparseTreeVisionNote(elementCount: Int): String? =
-        if (elementCount in 1..4) {
-            "VISION FALLBACK: element list sparse hai " +
-                "($elementCount), ye canvas/WebView screen lagti " +
-                "hai. Tree par andaza tap mana; frame gaur se " +
-                "dekho, unclear ho to zoom_crop/get_screen_elements " +
-                "se fresh dekho, phir exact jagah tap karo."
-        } else null
 }
