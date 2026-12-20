@@ -32,16 +32,22 @@ class AnswerOverlay(private val context: Context) {
     private var view: TextView? = null
     private var hideRunnable: Runnable? = null
 
-    fun show(title: String, body: String, textSp: Int) {
+    @Volatile var shown: Boolean = false
+        private set
+
+    fun show(title: String, body: String, textSp: Int): Boolean {
+        shown = false
         mainHandler.post {
             hideRunnable?.let { mainHandler.removeCallbacks(it) }
             val formatted = GeminiLiveProtocol.formatAnswer(title, body)
-            val existing = view
+            val existing = view?.takeIf { it.isAttachedToWindow }
+            if (view != null && existing == null) view = null
             if (existing != null) {
                 existing.text = styled(formatted)
                 existing.setTextSize(
                     TypedValue.COMPLEX_UNIT_SP, textSp.toFloat(),
                 )
+                shown = true
             } else {
                 val tv = TextView(context).apply {
                     text = styled(formatted)
@@ -82,19 +88,26 @@ class AnswerOverlay(private val context: Context) {
                     y = (90 * density).toInt()
                     alpha = GeminiLiveProtocol.OVERLAY_ALPHA
                 }
-                runCatching { windowManager.addView(tv, params) }
-                    .onSuccess {
-                        view = tv
-                        val hide = Runnable { hide() }
-                        hideRunnable = hide
-                        mainHandler.postDelayed(hide, 12_000L)
-                    }
-                return@post
+                // Pehle addView fail ho to bhi view assign ho jata
+                // tha, phir har show usi unattached view ko update
+                // karta, screen par kuch display hi nahi hota tha.
+                val ok = runCatching {
+                    windowManager.addView(tv, params); true
+                }.getOrDefault(false)
+                view = if (ok) tv else null
+                shown = ok
             }
-            val hide = Runnable { hide() }
-            hideRunnable = hide
-            mainHandler.postDelayed(hide, 12_000L)
+            if (shown) {
+                val hide = Runnable { hide() }
+                hideRunnable = hide
+                mainHandler.postDelayed(hide, 12_000L)
+            }
         }
+        val deadline = System.currentTimeMillis() + 700
+        while (!shown && System.currentTimeMillis() < deadline) {
+            Thread.sleep(25)
+        }
+        return shown
     }
 
     private fun styled(formatted: String): SpannableString {
@@ -123,6 +136,7 @@ class AnswerOverlay(private val context: Context) {
             hideRunnable = null
             view?.let { runCatching { windowManager.removeView(it) } }
             view = null
+            shown = false
         }
     }
 }

@@ -3255,6 +3255,59 @@ class GeminiLiveProtocolTest {
     }
 
     @org.junit.Test
+    fun playResultPickSurahNoAd() {
+        fun el(i: Int, label: String) =
+            GeminiLiveProtocol.ElementSummary(
+                i, label, "android.view.ViewGroup", false, false, null,
+                GeminiLiveProtocol.IntRect(0, i * 300, 1080, i * 300 + 280),
+                true)
+        val els = listOf(
+            el(1, "Sponsored Surah Rehman app install karo"),
+            el(2, "Surah Ar-Rahman Full Tilawat | Mishary Rashid"),
+            el(3, "Surah Yaseen full recitation"),
+        )
+        assertEquals(2, GeminiLiveProtocol.pickPlayResult(
+            els, "Surah Rehman play karo")?.index)
+        assertTrue(GeminiLiveProtocol.isPlayTask("Surah Rehman play"))
+    }
+
+    @org.junit.Test
+    fun sliderToolPillPercentPickAndThumb() {
+        // Range percent / value mapping.
+        assertEquals(46, GeminiLiveProtocol.rangePercent(0f, 100f, 46f))
+        assertEquals(50, GeminiLiveProtocol.rangePercent(0f, 255f, 127f))
+        assertEquals(null, GeminiLiveProtocol.rangePercent(5f, 5f, 5f))
+        assertEquals(127.5f,
+            GeminiLiveProtocol.percentToRangeValue(0f, 255f, 50))
+        // Bara pill slider: thumb kinare par nahi, inset ke andar.
+        val pill = GeminiLiveProtocol.IntRect(48, 120, 1032, 300)
+        val x0 = GeminiLiveProtocol.sliderThumbX(pill, 0)
+        val x50 = GeminiLiveProtocol.sliderThumbX(pill, 50)
+        val x100 = GeminiLiveProtocol.sliderThumbX(pill, 100)
+        assertTrue(x0 > pill.left && x100 < pill.right)
+        assertTrue(x0 < x50 && x50 < x100)
+        // Slider list mein tag + percent, pick naam se.
+        fun el(i: Int, label: String, cls: String, pct: Int?) =
+            GeminiLiveProtocol.ElementSummary(
+                i, label, cls, false, false, null,
+                GeminiLiveProtocol.IntRect(48, 120, 1032, 300),
+                false, rangePercent = pct)
+        val els = listOf(
+            el(1, "", "android.widget.SeekBar", 0),
+            el(2, "Media volume", "android.widget.SeekBar", 60),
+        )
+        assertTrue(GeminiLiveProtocol.formatElements(els)
+            .contains("[SLIDER 0% set_slider]"))
+        assertEquals(2, GeminiLiveProtocol.pickSlider(
+            els, "volume", -1)?.index)
+        assertEquals(1, GeminiLiveProtocol.pickSlider(
+            els, "", 1)?.index)
+        // Tool maujood, training mein set_slider lazmi.
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
+            .contains("set_slider"))
+    }
+
+    @org.junit.Test
     fun buttonStrategyMarksDedupeIconVerify() {
         fun el(i: Int, label: String, l: Int, t: Int, r: Int, b: Int,
                viewId: String? = null, clickable: Boolean = true) =
@@ -3841,8 +3894,12 @@ class GeminiLiveProtocolTest {
         val gate = GeminiLiveProtocol.MusicMicGate()
         var t = 0L
         repeat(30) { assertFalse(gate.shouldSend(2000.0, t)); t += 50 }
-        assertFalse(gate.shouldSend(6000.0, t)); t += 50
-        assertTrue(gate.shouldSend(6000.0, t))
+        // Tez ganay (baseline 2000) par aam user awaz 2600 bhi
+        // khole: purana 1.45x+700=3600 namumkin tha.
+        assertFalse(gate.shouldSend(2600.0, t)); t += 50
+        assertTrue(gate.shouldSend(2600.0, t)); t += 50
+        // Khula rehte hue halki awaz par bhi band na ho.
+        assertTrue(gate.shouldSend(2300.0, t))
     }
 
     @Test

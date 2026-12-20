@@ -55,7 +55,15 @@ class DrawingOverlay(private val context: Context) {
 
     private fun ensureWindow() {
         mainHandler.post {
-            if (view != null) return@post
+            // Stale detached view (system ne window hata diya ho)
+            // par rukna hi display band honay ki wajah tha: dobara banao.
+            if (view != null && view?.isAttachedToWindow == true) {
+                windowShown = true
+                view?.invalidate()
+                return@post
+            }
+            view = null
+            windowShown = false
             val v = DrawView(context)
             val p = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -347,6 +355,15 @@ class DrawingOverlay(private val context: Context) {
     }
 
     private inner class DrawView(ctx: Context) : View(ctx) {
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            windowShown = true
+            invalidate()
+        }
+        override fun onDetachedFromWindow() {
+            windowShown = false
+            super.onDetachedFromWindow()
+        }
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val snapshot = synchronized(items) { items.toList() }

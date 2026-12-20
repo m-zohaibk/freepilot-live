@@ -31,6 +31,7 @@ class GifOverlay(private val context: Context) {
             val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
             ImageDecoder.decodeDrawable(source)
         }.getOrNull() ?: return false
+        shown = false
         val latch = java.util.concurrent.CountDownLatch(1)
         mainHandler.post {
             try {

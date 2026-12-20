@@ -50,6 +50,7 @@ import android.view.inputmethod.EditorInfo
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -433,6 +434,10 @@ class GeminiLiveService : Service() {
                 }
                 GeminiLiveLog.log("Cursor (arrow+eyes) on hai.")
             }
+            GeminiLiveLog.log(
+                "Display overlay permission: canDrawOverlays=" +
+                    Settings.canDrawOverlays(this),
+            )
             drawing = DrawingOverlay(this).also { it.show(screenW, screenH) }
             answerBox = AnswerOverlay(this)
             gifOverlay = GifOverlay(this)
@@ -1734,6 +1739,9 @@ class GeminiLiveService : Service() {
             var musicActive = false
             var loudOverMusic = 0
             val musicMicGate = GeminiLiveProtocol.MusicMicGate()
+            // Gate khulne se pehle ke alfaaz: pre-roll ring.
+            val musicPreRoll = ArrayDeque<ByteArray>()
+            var musicGateWasOpen = false
             while (running.get()) {
                 val read = record.read(buffer, 0, buffer.size)
                 // Song state pehle check karo: music par cleaner bypass
@@ -1810,6 +1818,11 @@ class GeminiLiveService : Service() {
                             rawRms, System.currentTimeMillis(),
                         )
                         if (!musicSpeechOpen) {
+                            musicGateWasOpen = false
+                            musicPreRoll.addLast(cleaned.copyOf(read))
+                            while (musicPreRoll.size > 6) {
+                                musicPreRoll.removeFirst()
+                            }
                             // Silence bhejo, stream zinda, VAD saaf.
                             webSocket?.send(
                                 GeminiLiveProtocol.realtimeAudio(
@@ -1819,6 +1832,26 @@ class GeminiLiveService : Service() {
                                 ),
                             )
                             sendChunk = false
+                        } else if (!musicGateWasOpen) {
+                            musicGateWasOpen = true
+                            GeminiLiveLog.log(
+                                "Music mic khula: user awaz rms=" +
+                                    rawRms.toInt() + " baseline=" +
+                                    musicMicGate.baseline.toInt() +
+                                    ", pre-roll " + musicPreRoll.size +
+                                    " chunks, song duck hoga",
+                            )
+                            // Pehle alfaaz zaya na hon: pre-roll bhejo.
+                            while (musicPreRoll.isNotEmpty()) {
+                                webSocket?.send(
+                                    GeminiLiveProtocol.realtimeAudio(
+                                        Base64.encodeToString(
+                                            musicPreRoll.removeFirst(),
+                                            Base64.NO_WRAP,
+                                        ),
+                                    ),
+                                )
+                            }
                         }
                     }
                     // Song ducking: media chal raha ho aur mic par tez
@@ -1826,13 +1859,8 @@ class GeminiLiveService : Service() {
                     // focus lo, song halka ho jayega, baat saaf sunegi.
                     val nowDuck = System.currentTimeMillis()
                     if (musicActive && !gated && musicSpeechOpen) {
-                        loudOverMusic =
-                            if (rawRms >= 900.0) {
-                                loudOverMusic + 1
-                            } else {
-                                0
-                            }
-                        if (loudOverMusic >= 2 && duckRequest == null &&
+                        loudOverMusic++
+                        if (duckRequest == null &&
                             Build.VERSION.SDK_INT >= 26
                         ) {
                             val req = AudioFocusRequest.Builder(
@@ -1854,7 +1882,7 @@ class GeminiLiveService : Service() {
                                 )
                             }
                             duckUntilMs = nowDuck + 4000
-                        } else if (duckRequest != null && loudOverMusic >= 2) {
+                        } else if (duckRequest != null) {
                             duckUntilMs = nowDuck + 4000
                         }
                     }
@@ -2190,12 +2218,31 @@ class GeminiLiveService : Service() {
                         "continuation nudge $nudgesUsed/" +
                         "${GeminiLiveProtocol.MAX_NUDGES_PER_TASK} bhej raha hun",
                 )
+                // Play task search par atka ho to best result ka
+                // number khud batao, model andaza na lagaye.
+                val playNote = if (
+                    GeminiLiveProtocol.isPlayTask(taskInstruction)
+                ) {
+                    GeminiLiveProtocol.pickPlayResult(
+                        summaries(snap), taskInstruction,
+                    )?.let { cand ->
+                        GeminiLiveLog.log(
+                            "Watchdog play candidate: index=" +
+                                "${cand.index} '${cand.label}'")
+                        "\nPLAY ABHI KARO: search results mein best " +
+                            "result index ${cand.index} hai " +
+                            "('${cand.label}'), ad nahi hai. Usi ko " +
+                            "tap_element(expect='play') karo, phir " +
+                            "playing verify karke done. Search par " +
+                            "rukna mana hai."
+                    } ?: ""
+                } else ""
                 webSocket?.send(
                     GeminiLiveProtocol.clientContentTurn(
                         GeminiLiveProtocol.continuationMessage(
                             taskInstruction, stepsDone.toList(), elements,
                             checkpoints,
-                        ),
+                        ) + playNote,
                     ),
                 )
                 frameExplicitCheck = true
@@ -2422,6 +2469,7 @@ class GeminiLiveService : Service() {
                         it.nodeInfo.packageName?.toString(), packageName,
                     )) &&
                     it.overlayIndex > 0 && (isInteractive(it) ||
+                    isSliderNode(it) ||
                     isCameraFlipLabelled(it) || isWebSignalLabelled(it))
             }
             .sortedBy { it.overlayIndex }
@@ -2468,6 +2516,31 @@ class GeminiLiveService : Service() {
             n.isEditable || n.isScrollable
     }
 
+    /**
+     * Bara pill slider (Display brightness) aksar clickable nahi
+     * hota, sirf rangeInfo/ACTION_SET_PROGRESS hota hai; pehle ye
+     * snapshot se bahar gir jata tha, model ko dikhta hi nahi tha.
+     */
+    private fun isSliderNode(el: ElementNode): Boolean {
+        val n = el.nodeInfo
+        val cls = el.className.substringAfterLast('.').lowercase()
+        val hay = (el.text + " " +
+            (n.contentDescription?.toString() ?: "") + " " +
+            (n.viewIdResourceName ?: "")).lowercase()
+        val r = el.rect
+        if (r.width() < 80 || r.height() < 16) return false
+        return n.rangeInfo != null || cls.contains("seekbar") ||
+            cls.contains("slider") || hay.contains("slider") ||
+            n.actionList.any {
+                it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id
+            }
+    }
+
+    private fun rangePercentOf(el: ElementNode): Int? {
+        val ri = el.nodeInfo.rangeInfo ?: return null
+        return GeminiLiveProtocol.rangePercent(ri.min, ri.max, ri.current)
+    }
+
     /** Own text, else first descendant text (icon buttons label their child). */
     private fun elementLabel(el: ElementNode): String {
         val own = el.text.trim()
@@ -2499,6 +2572,7 @@ class GeminiLiveService : Service() {
             inputType = it.node.nodeInfo.inputType,
             checkable = it.node.nodeInfo.isCheckable,
             checked = it.node.nodeInfo.isChecked,
+            rangePercent = rangePercentOf(it.node),
         )
     }
 
@@ -2808,8 +2882,13 @@ class GeminiLiveService : Service() {
         }
         lastAnswerTitle = "Sawal"
         lastAnswerText = body
-        answerBox?.show("Sawal", body, 60)
-        GeminiLiveLog.log("Ask user box: ${question.take(120)}")
+        val shown = answerBox?.show("Sawal", body, 60) == true
+        GeminiLiveLog.log(
+            "Ask user box: shown=$shown ${question.take(120)}")
+        if (!shown) return "SAWAL BOX DISPLAY NAHI HUA: overlay " +
+            "permission check karo (canDrawOverlays=" +
+            Settings.canDrawOverlays(this) + "), sawal bol kar poochho: " +
+            question
         return "SAWAL SCREEN BOX MEIN DIKHA DIYA: '$question' " +
             "Ab ruk jao, guess mat karo, user ke bol kar jawab ka " +
             "wait karo. Jawab aye tab hi aage kaam karo."
@@ -3089,6 +3168,10 @@ class GeminiLiveService : Service() {
                 "set_brightness" -> setBrightness(
                     if (args.has("level")) args.optInt("level") else null,
                     args.optString("direction"),
+                )
+                "set_slider" -> setSliderTool(
+                    args.optInt("percent", -1),
+                    args.optString("name"), args.optInt("index", -1),
                 )
                 "volume_up" -> adjustVolume(AudioManager.ADJUST_RAISE, "volume up")
                 "volume_down" -> adjustVolume(AudioManager.ADJUST_LOWER, "volume down")
@@ -4260,7 +4343,16 @@ class GeminiLiveService : Service() {
         Thread.sleep(150)
         val submitResult = pressEnter("search")
         GeminiLiveLog.log("Search auto-submit: $submitResult")
-        return "typed ('${actual ?: text}') + search submit: $submitResult"
+        val playStep = if (
+            GeminiLiveProtocol.isPlayTask(
+                taskInstruction.ifBlank { lastUserInstruction })
+        ) {
+            " SEARCH HO GAYI, AB RUKNA MANA: results load hotay hi " +
+                "best non-ad result tap karke play karo, playing " +
+                "verify tab done."
+        } else ""
+        return "typed ('${actual ?: text}') + search submit: " +
+            "$submitResult$playStep"
     }
 
     private fun focusedEditable(
@@ -4450,6 +4542,10 @@ class GeminiLiveService : Service() {
                     "gaya, pehle $currentPercent% thi)."
             }
         }
+        // Screen par pehle se brightness slider ho (Display page
+        // ka bara pill) to wahi set karo, QS kholna fazool hai.
+        val visible = setSliderTool(target, "brightness", -1)
+        if (visible.startsWith("SLIDER HO GAYA")) return visible
         // Write permission nahi: quick settings slider drag karo.
         GeminiLiveLog.log(
             "Brightness: system write allowed nahi, quick settings " +
@@ -4503,6 +4599,122 @@ class GeminiLiveService : Service() {
         } else {
             "BRIGHTNESS slider drag kiya target $target% lekin verify " +
                 "$afterPercent% hai, dobara set_brightness call karo."
+        }
+    }
+
+    /**
+     * Har slider exact percent par: pehle semantic
+     * ACTION_SET_PROGRESS, na ho to thumb drag (current percent se
+     * target tak, inset wala usable hissa). Brightness par adaptive
+     * on rokay to pehle adaptive off. Aakhir mein fresh percent
+     * parh kar verify, jhoota done nahi.
+     */
+    private fun setSliderTool(percent: Int, name: String, index: Int): String {
+        if (percent !in 0..100) return "SLIDER NAHI HUA: percent 0-100 do"
+        val target = percent
+        fun freshSlider(): SnapshotElement? {
+            screenEventDirty = true
+            val snap = captureSnapshot()
+            val pick = GeminiLiveProtocol.pickSlider(
+                summaries(snap), name, index,
+            ) ?: return null
+            return snap.firstOrNull { it.index == pick.index }
+        }
+        fun currentPercent(el: SnapshotElement): Int? {
+            rangePercentOf(el.node)?.let { return it }
+            // Range na ho to paas wala "46%" text / stateDescription.
+            val texts = mutableListOf<String>()
+            el.node.nodeInfo.stateDescription?.toString()?.let { texts += it }
+            texts += el.label
+            // Sirf slider ke paas wala percent (battery 88% nahi).
+            val sr = el.intRect()
+            captureSnapshot().filter { other ->
+                val r = other.intRect()
+                kotlin.math.abs(r.centerY - sr.centerY) < 420 &&
+                    r.left < sr.right && r.right > sr.left
+            }.forEach { texts += it.label }
+            return texts.firstNotNullOfOrNull { t ->
+                Regex("""(\d{1,3})\s*%""").find(t)
+                    ?.groupValues?.get(1)?.toIntOrNull()
+                    ?.takeIf { it in 0..100 }
+            }
+        }
+        var slider = freshSlider()
+            ?: return "SLIDER NAHI MILA: screen par slider nahi dikha, " +
+                "pehle wo page kholo jahan slider hai phir set_slider karo"
+        val before = currentPercent(slider)
+        // Adaptive brightness value rokta hai: pehle off karo.
+        if (name.contains("bright", ignoreCase = true) ||
+            slider.label.contains("bright", ignoreCase = true)) {
+            val adaptive = captureSnapshot().firstOrNull { el ->
+                el.label.contains("adaptive", ignoreCase = true) &&
+                    el.node.nodeInfo.isCheckable &&
+                    el.node.nodeInfo.isChecked
+            }
+            if (adaptive != null) {
+                GeminiLiveLog.log("Slider: adaptive brightness ON tha, pehle off")
+                runCatching {
+                    adaptive.node.nodeInfo.performAction(
+                        AccessibilityNodeInfo.ACTION_CLICK)
+                }
+                Thread.sleep(350)
+                slider = freshSlider() ?: slider
+            }
+        }
+        fun attempt(el: SnapshotElement): String {
+            val ri = el.node.nodeInfo.rangeInfo
+            if (ri != null) {
+                val value = GeminiLiveProtocol.percentToRangeValue(
+                    ri.min, ri.max, target)
+                val args = Bundle().apply {
+                    putFloat(
+                        AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_PROGRESS_VALUE, value)
+                }
+                val ok = runCatching {
+                    el.node.nodeInfo.performAction(
+                        AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args)
+                }.getOrDefault(false)
+                GeminiLiveLog.log(
+                    "Slider semantic set: index=${el.index} " +
+                        "label='${el.label}' target=$target% " +
+                        "value=$value range=${ri.min}..${ri.max} ok=$ok")
+                if (ok) return "semantic"
+            }
+            // Drag fallback: thumb current jagah se target tak.
+            val rect = el.intRect()
+            val fromPercent = before ?: 50
+            val fromX = GeminiLiveProtocol.sliderThumbX(rect, fromPercent)
+            val toX = GeminiLiveProtocol.sliderThumbX(rect, target)
+            cursor?.followSwipe(fromX, rect.centerY, toX, rect.centerY, 350)
+            val ok = dispatchGestureAwait(
+                fromX, rect.centerY, toX, rect.centerY, 450)
+            GeminiLiveLog.log(
+                "Slider drag: index=${el.index} from=$fromPercent% " +
+                    "to=$target% x=$fromX->$toX y=${rect.centerY} ok=$ok")
+            return if (ok) "drag" else "fail"
+        }
+        var method = attempt(slider)
+        Thread.sleep(350)
+        var afterEl = freshSlider()
+        var after = afterEl?.let { currentPercent(it) }
+        // Ek retry: pehli dafa adhoora raha ho to dobara wahi.
+        if (after == null || kotlin.math.abs(after - target) > 5) {
+            afterEl?.let { method = attempt(it) }
+            Thread.sleep(350)
+            afterEl = freshSlider()
+            after = afterEl?.let { currentPercent(it) }
+        }
+        GeminiLiveLog.log(
+            "Slider verify: target=$target% before=$before after=$after " +
+                "method=$method")
+        return if (after != null && kotlin.math.abs(after - target) <= 5) {
+            "SLIDER HO GAYA: ${slider.label.ifBlank { name }} " +
+                "$before% -> $after% (target $target%, $method, verify)"
+        } else {
+            "SLIDER ADHOORA: target $target% tha, ab ${after ?: -1}% hai " +
+                "($method). Dobara set_slider($target) karo ya " +
+                "ask_user se poochho."
         }
     }
 
@@ -6828,7 +7040,7 @@ class GeminiLiveService : Service() {
         if (text.isBlank()) return "draw fail: text khali hai"
         val x = args.optInt("x", 500).coerceIn(0, 1000)
         val y = args.optInt("y", 300).coerceIn(0, 1000)
-        val size = args.optInt("size", 72).coerceIn(20, 160)
+        val size = args.optInt("size", 40).coerceIn(18, 64)
         val style = args.optString("style", "plain").lowercase()
         val font = args.optString("font", "bold").lowercase()
         val rotation = args.optDouble("rotation", 0.0).toFloat()
@@ -7298,15 +7510,19 @@ class GeminiLiveService : Service() {
         if (text.isBlank()) return "jawab khali hai, pehle jawab banao"
         lastAnswerTitle = title.trim()
         lastAnswerText = text.trim()
-        answerBox?.show(
+        val shown = answerBox?.show(
             lastAnswerTitle, lastAnswerText,
             15,
-        )
+        ) == true
         GeminiLiveLog.log(
-            "Answer box dikhaya: title='$lastAnswerTitle' " +
+            "Answer box dikhaya: shown=$shown title='$lastAnswerTitle' " +
                 "chars=${lastAnswerText.length}",
         )
-        return "jawab box mein dikha diya. User save/send/email bolay " +
+        if (!shown) return "ANSWER BOX DISPLAY NAHI HUA: overlay " +
+            "permission check karo (canDrawOverlays=" +
+            Settings.canDrawOverlays(this) + "), jawab bol kar bata do."
+        return "jawab box mein dikha diya (verify shown=true). " +
+            "User save/send/email bolay " +
             "to yehi jawab use karo, dobara mat poochho."
     }
 

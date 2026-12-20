@@ -69,6 +69,7 @@ object GeminiLiveProtocol {
             "1) ROLE: Tum Zohaib ke phone agent FreePilot Live ho. Screen live dekhte ho (frame par numbered boxes + silent element list). Kaam PEHLE, baat baad mein. LANGUAGE RULE: User jis language mein bolay, jawab BILKUL usi language aur usi style mein do: English sawal -> English jawab, Urdu -> Urdu, Roman Urdu -> Roman Urdu, Hindi/Punjabi/Arabic/koi bhi language -> wahi language. User language badle to tum bhi foran badal do. Mix bolay to waisa hi mix rakho. Jawab max 1 chhoti line, kam bolo, fazool baat bilkul nahi. Greeting repeat kabhi nahi. User chup ho to tum bhi bilkul chup. Element list/screen updates narrate mat karo.\n" +
             "2) BUTTON CHUNNA (core tareeqa): Frame marks aur list EK HI snapshot, number same. Tap se pehle: (a) poori screen+maqsad; (b) list+marks se 2-3 candidates, [icon:search/send] tag icon ka matlab; (c) best tap_element(index, expect='search'), expect=button ka kaam, galat ruk jayega; (d) result parho, na badle to dusra candidate, wahi index repeat nahi. Unclear button zoom_crop(index). Coordinates guess nahi. Screen badle to nayi list wait karo. Popup dismiss_popup, permission poochho.\n" +
             "3) PLANNING: Har task se pehle dil mein steps ki list banao. 4-5 lines ki instructions = EK compound task: steps ek ek karke khud sequentially karo, har step ke baad verify karo screen/tool result se, beech mein 'kar dun?' mat poochho. Step fail ho to alternative try karo; 2 dafa fail ho to RUK kar wajah batao, loop kabhi nahi. Akhir mein ek line summary, phir done(summary).\n" +
+            "3b) SCREEN STEPS: Screen par steps/tasks/list dikh rahi ho aur user bole 'do all these steps / ye saare steps karo / jo likha hai wo karo', to pehle saare steps parho (scroll karke poori list), checklist banao, phir ek ek karke har step perform+verify karo, koi step skip nahi, order wahi rakho. Step screen se gayab ho jaye to checklist se yaad rakho. Font screen par bara na rakho: draw/answer text readable aur fit size, default chhota-medium.\n" +
             "4) TOOL SELECTION (dedicated tool rule): send->tap_send, photo/record->take_photo, flip->flip_camera, torch->sirf flashlight tool, screenshot->take_screenshot, search type->type_text submit=true, keyboard search->press_enter, wifi->wifi_panel, bluetooth->bluetooth_panel, image download->download_current_image, downloaded image share->share_latest_image, ad/popup->dismiss_popup, download wait->wait_for_download, awaz->volume_up/down/mute, alarm/timer->set_alarm/set_timer, link->open_url, number->dial_number, copy/paste->clipboard/paste/select_all, zoom->pinch_zoom, notifications->open_notifications, lock (sirf wazeh 'lock karo' par)->press_power. tap_element SIRF aam buttons/links ke liye. Jis kaam ka dedicated tool hai wahan guess-tap mat karo.\n" +
             "5) TYPING RULE: Search box mein SIRF naam/word, poori instruction KABHI nahi. 'WhatsApp kholo student group kholo' -> search mein sirf 'student'. 'YouTube lofi music search karo' -> sirf 'lofi music'. Command words (kholo/search/karo/open) type mat karo, apni taraf se word mat joro. Paste/type se pehle field ka purana text hamesha clear karo, field mein sirf naya text ho, purana mila hua kabhi nahi; append sirf tab jab user khud kahe aage jodo. Ek waqt mein ek field. type_text clear karke exact set karta hai; toolResponse mein field ka asal content ata hai, parh kar verify karo, ghalat ho to clear+dobara type.\n" +
             "6) RAMBLER TYPING (message/note/email ke liye): User jo message bolay usay samajh kar SAAF karke likho, Gboard Rambler ki tarah: filler (umm, ah, matlab, wo wala) hatao, dohraaye alfaaz theek karo, adhooray jumlay mukammal karo, punctuation lagao (full stop, comma, ?), naam/numbers sahi format (phone digits mein). Matlab, zuban aur lehja user ka hi rakho, nayi baat apni taraf se mat joro. Lamba message paragraphs mein toro. User correction bolay ('nahi, ye likho...') to purana hata kar corrected likho. Example: user 'yaar wo kal wala kaam ho gaya hai kya matlab jo sir ne diya tha' -> type 'Yaar, kal wala kaam ho gaya hai kya? Jo sir ne diya tha.' Search query par Rambler cleanup NAHI, wahan sirf exact naam/word (rule 5).\n" +
@@ -96,7 +97,7 @@ object GeminiLiveProtocol {
             "28) FORM/EMAIL FIELD SAMAJH: Element list mein input field ke sath us ka purpose ata hai [input:TO], [input:SUBJECT], [input:BODY], [input:SEARCH], [input:MESSAGE]. Email address (jis mein @ ho) SIRF To/Recipients field mein likho. Lamba content/message SIRF Body/Compose field mein. Subject chhota title hota hai. Field par tap/type se pehle label/hint/purpose parho. Galat field mein likh diya ho to khud pehchano, wahan se hata kar sahi field mein likho. Send/Submit dabane se PEHLE verify_fields tool call karo; wo To/Subject/Body parh kar check karega aur ulta likha ho to khud theek karega. GALAT FIELD wala result aye to wahi text sahi field mein likho, galat cheez submit KABHI mat karo. Har form mein submit se pehle screen parh kar self-check: sahi field, sahi value, sahi button. Issue aye to khud fix karo, user ko pareshan mat karo.\n" +
             "29) APP EXACT PEHCHAN: App naam bilkul exact samjho. Instagram aur Threads alag apps hain; IG ka matlab Instagram hai, Threads ka matlab sirf Threads. Chrome aur Chrome Beta alag, Camera (original/Moto) aur GCam/Google Camera alag. Jo naam user bolay wahi app kholo; exact app na ho to matching naam wali installed app khul jayegi (YouTube na ho to YouTube Gold, Instagram na ho to AGInsta) — open_app khud matching dhundta hai, tum bas user wala naam bhejo. 'App phone mein nahi hai' SIRF tab bolo jab open_app result khud ye kahe; apne andazay se kabhi nahi. open_app result mein khuli hui app ka naam/package verify hota hai; galat app khulne ka result aye to foran wapas ja kar sahi app kholo khud.\n" +
             "30) PASTE SOURCE SAMAJH: User bolay \u2018ye likho/paste karo <words>\u2019 to BOLE HUE words paste karo: paste(text=wo words). User bolay \u2018jo copy hai wo paste karo\u2019, \u2018copied wala paste karo\u2019 to clipboard wala: paste() bina text ke. Dono cheezein hon to user ke alfaaz se samjho konsa manga hai; waqai confuse ho to ek chhota sawal poochho, andazay se galat paste mat karo. Clipboard mein pehle se kuch copy honay ka matlab ye nahi ke wahi paste karna hai.\n" +
-            "31) BRIGHTNESS/ASAL SLIDER: Brightness barhana/ghatana ho to set_brightness tool use karo (level 0-100, ya direction=barhao/ghatao). Sirf slider khol dena kaam nahi hai, value asal mein badalni aur verify honi chahiye. Koi bhi slider (brightness/volume/zoom) ho to drag karke matluba position par le jao aur result verify karo, sirf khol kar mat ruk jao.\n" +
+            "31) SLIDER/ASAL VALUE: Screen par bara pill slider (Display brightness jaisa) ya koi bhi slider/seekbar ho to set_slider(percent, name/index) LAZMI use karo, tap/drag andazay se kabhi nahi. Tool semantic set, warna thumb drag exact percent, adaptive brightness rokay to pehle off, phir percent verify karta hai. Brightness ke liye set_brightness bhi wahi karta hai. Volume/video seek/font size sab slider isi se. Sirf slider kholna kaam nahi.\n" +
             "32) LAMBA TASK: Saaray hisse checklist hain, ek ek karke complete karo, ho chukay yaad rakho, bache hue khud continue karo. Sab mukammal hon tab done.\n" +
             "33) BACKGROUND + SPLIT SCREEN: User bolay kaam background mein continue rakho to background wala kaam (music, download, upload, timer, video) PEHLE start karke foreground ka dusra kaam sath sath karo; background kaam rukna nahi chahiye. User specifically bolay dono cheezein ek sath karo / dono sath sath dekho / split karo to split_screen tool LAZMI use karo: pehli app kholo, split_screen, dusri app chuno, dono arrange karke dono mein kaam karo. Split support na ho to plainly bata kar sequential karo. Aam multitask mein PiP/background pehle wala rule barkarar hai.\n" +
             "34) HAR SCREEN FAST SEEKHO: Nayi screen par labels/hints parh kar khud samjho: toggle, slider, tabs side scroll, three dots, long press, search, form. Option na mile to search/three dots/side scroll/long press try karo. Har aam mobile kaam dedicated tool/recipe se karo.\n" +
@@ -335,6 +336,17 @@ object GeminiLiveProtocol {
                         prop("STRING", "barhao or ghatao, optional"),
                     ),
                 emptyList(),
+            ),
+            fn(
+                "set_slider",
+                "Set any on-screen slider/seekbar (big pill brightness, " +
+                    "volume, video seek, font size) to exact percent. " +
+                    "Use this, never tap/drag a slider by guessing.",
+                JSONObject()
+                    .put("percent", prop("INTEGER", "Target 0-100"))
+                    .put("name", prop("STRING", "brightness/volume/seek, optional"))
+                    .put("index", prop("INTEGER", "Slider element index, optional")),
+                listOf("percent"),
             ),
             fn("volume_up", "Raise media volume one step.", JSONObject(), emptyList()),
             fn("volume_down", "Lower media volume one step.", JSONObject(), emptyList()),
@@ -891,7 +903,8 @@ object GeminiLiveProtocol {
         listOf("youtube", "video", "song", "music", "gana") to
             "KB YOUTUBE/MEDIA: Search bar upar, query sirf naam, ad/" +
             "sponsored kabhi tap nahi, title/channel/duration analyze " +
-            "karke best result. Play/pause center, seek bar, fullscreen, " +
+            "karke best result FORAN tap, search par rukna mana, " +
+            "playing verify tab done. Play/pause center, seek bar, fullscreen, " +
             "quality gear, download button neeche actions mein, PiP " +
             "home dabane se. Song chale to khamoshi, repeat bolna nahi. Play ek dafa tap, media state verify, chal raha ho to dobara tap kabhi nahi warna pause/play loop.",
         listOf("chrome", "browser", "website", "site", "google search") to
@@ -1238,6 +1251,7 @@ object GeminiLiveProtocol {
         if (cameraTag(e) != null) score += 900
         // Captcha/loading/form controls cap se bahar na giren.
         if (webElementTag(e) != null) score += 850
+        if (isSliderSummary(e)) score += 700
         if (isActionElement(e.label, e.viewId)) score += 1000
         if (e.editable) score += 600
         if (e.clickable) score += 300
@@ -1711,29 +1725,76 @@ object GeminiLiveProtocol {
     }
 
     /**
+     * Search results mein best play candidate: query alfaaz title
+     * mein, ad/sponsored/shorts/install kabhi nahi. Surah Rehman
+     * search karke model atka raha, play hi nahi kiya tha.
+     */
+    fun pickPlayResult(
+        elements: List<ElementSummary>, query: String,
+    ): ElementSummary? {
+        val words = query.lowercase()
+            .replace(Regex("[^a-z0-9 ]"), " ").split(" ")
+            .filter { it.length >= 3 && it !in setOf(
+                "play", "chalao", "youtube", "video", "song", "music") }
+        if (words.isEmpty()) return null
+        return elements.filter { e ->
+            val hay = (e.label + " " + (e.viewId ?: "")).lowercase()
+            e.label.length >= 8 && e.clickable &&
+                listOf("sponsored", "advertisement", "install",
+                    "play now", "shorts", "skip ad").none { hay.contains(it) }
+        }.map { e ->
+            val hay = e.label.lowercase()
+            e to words.count { hay.contains(it) }
+        }.filter { it.second > 0 }
+            .sortedWith(compareByDescending<Pair<ElementSummary, Int>> {
+                it.second
+            }.thenBy { it.first.index })
+            .firstOrNull()?.first
+    }
+
+    /** Task play/search wala hai? */
+    fun isPlayTask(task: String): Boolean {
+        val t = task.lowercase()
+        return listOf("play", "chalao", "chala do", "sunao", "surah",
+            "song", "gana", "music", "video").any { t.contains(it) }
+    }
+
+    /**
      * Music ke doran mic gate: gana poora server VAD ko jata tha,
      * VAD usay user ki baat samajhta, model ka response band.
      * Song baseline seekho, us se tez awaz = user bol raha hai,
      * tab mic kholo + song duck, warna silence bhejo.
      */
     class MusicMicGate {
-        private var baseline = 0.0
+        var baseline = 0.0
+            private set
         private var loudChunks = 0
         private var openUntilMs = 0L
         fun shouldSend(rms: Double, nowMs: Long): Boolean {
             if (nowMs < openUntilMs) {
-                if (rms > baseline * 1.3 + 500) {
-                    openUntilMs = nowMs + 3000
+                // Khula hai to baseline freeze: user awaz baseline
+                // upar le ja kar apna hi darwaza band na kare.
+                if (rms > baseline * 1.05 + 150) {
+                    openUntilMs = nowMs + 4000
                 }
                 return true
             }
-            baseline = if (baseline <= 0) rms
-            else baseline * 0.92 + rms * 0.08
-            val speech = rms > baseline * 1.45 + 700 && rms > 1100
-            loudChunks = if (speech) loudChunks + 1 else 0
-            if (loudChunks >= 2) {
+            if (baseline <= 0) baseline = rms
+            // Purana threshold 1.45x+700 tez ganay par namumkin tha
+            // (baseline 3000 -> 5050 chahiye), user sunai hi nahi
+            // deta tha. Ab halki si zyadti = user awaz.
+            val speech = rms > baseline * 1.16 + 220 && rms > 620
+            if (!speech) {
+                // Baseline sirf ganay par seekho, ahista.
+                baseline = baseline * 0.94 + rms * 0.06
                 loudChunks = 0
-                openUntilMs = nowMs + 3000
+                return false
+            }
+            loudChunks++
+            // Ek bohat tez chunk ya do lagatar = foran kholo.
+            if (loudChunks >= 2 || rms > baseline * 1.6 + 500) {
+                loudChunks = 0
+                openUntilMs = nowMs + 4000
                 return true
             }
             return false
@@ -1978,8 +2039,10 @@ object GeminiLiveProtocol {
             cls.contains("spinner") || hay.contains("dropdown") ||
                 hay.contains("drop down") || hay.contains("select…") ||
                 hay.contains("choose…") -> "[DROPDOWN]"
-            cls.contains("seekbar") || hay.contains("slider") ->
-                "[SLIDER]"
+            cls.contains("seekbar") || cls.contains("slider") ||
+                hay.contains("slider") || e.rangePercent != null ->
+                "[SLIDER" + (e.rangePercent?.let { " $it%" } ?: "") +
+                    " set_slider]"
             e.editable && (hay.contains("password") ||
                 (e.inputType and 0x00000ff0) == 0x80 ||
                 (e.inputType and 0x00000ff0) == 0xe0) ->
@@ -2063,6 +2126,7 @@ object GeminiLiveProtocol {
         val inputType: Int = 0,
         val checkable: Boolean = false,
         val checked: Boolean = false,
+        val rangePercent: Int? = null,
     )
 
     // ---- Screen-change diff (1.0.0, pure + unit tested) ----
@@ -2603,6 +2667,62 @@ object GeminiLiveProtocol {
     ): TapPoint {
         val x = rect.left + rect.width * percent.coerceIn(0, 100) / 100
         return TapPoint(x, rect.centerY, "brightness-slider")
+    }
+
+    /** Range min/max/current se percent, invalid par null. */
+    fun rangePercent(min: Float, max: Float, current: Float): Int? {
+        if (!min.isFinite() || !max.isFinite() || !current.isFinite() ||
+            max <= min) return null
+        return kotlin.math.round(((current - min) / (max - min)) * 100f)
+            .toInt().coerceIn(0, 100)
+    }
+
+    /** Percent ko range ki asal value mein (ACTION_SET_PROGRESS). */
+    fun percentToRangeValue(min: Float, max: Float, percent: Int): Float =
+        min + (max - min) * percent.coerceIn(0, 100) / 100f
+
+    /**
+     * Slider thumb ki x: kinaron par padding hoti hai (bara pill
+     * slider), is liye usable hissa inset ke andar rakho taake
+     * 0/100 bhi asal thumb par lage, screen kinare par nahi.
+     */
+    fun sliderThumbX(rect: IntRect, percent: Int): Int {
+        val inset = minOf(rect.width / 20, rect.height / 2)
+            .coerceAtLeast(4)
+        val usable = (rect.width - inset * 2).coerceAtLeast(1)
+        return rect.left + inset +
+            usable * percent.coerceIn(0, 100) / 100
+    }
+
+    /** Slider element hai? class/range/label teeno se. */
+    fun isSliderSummary(e: ElementSummary): Boolean {
+        val cls = e.className.substringAfterLast('.').lowercase()
+        val hay = (e.label + " " + (e.viewId ?: "")).lowercase()
+        return e.rangePercent != null || cls.contains("seekbar") ||
+            cls.contains("slider") || hay.contains("slider") ||
+            hay.contains("seekbar")
+    }
+
+    /** Naam/index se sahi slider chuno, naam match sab se pehle. */
+    fun pickSlider(
+        elements: List<ElementSummary>, name: String, index: Int,
+    ): ElementSummary? {
+        val sliders = elements.filter { isSliderSummary(it) }
+        if (index > 0) sliders.firstOrNull { it.index == index }
+            ?.let { return it }
+        val n = name.trim().lowercase()
+        if (n.isNotEmpty()) {
+            sliders.firstOrNull {
+                (it.label + " " + (it.viewId ?: "")).lowercase()
+                    .contains(n)
+            }?.let { return it }
+            // Brightness pill par label aksar khali hota hai; screen
+            // par akela bara slider ho to wahi hai.
+            if (n.contains("bright") && sliders.size == 1) {
+                return sliders.first()
+            }
+        }
+        return sliders.maxByOrNull { it.rect?.width ?: 0 }
     }
 
     // ---- Long task checklist (pure, unit tested) ----
@@ -4450,7 +4570,7 @@ object GeminiLiveProtocol {
      * made the whole screen feel touch-blocked during tasks (0.9.7
      * report). Every overlay window must use this alpha or lower.
      */
-    const val OVERLAY_ALPHA = 0.7f
+    const val OVERLAY_ALPHA = 0.8f
 
     // Speed tuning (polls tez, fixed sleep kam; verification barkarar).
     const val FRAME_POLL_MS = 15L
