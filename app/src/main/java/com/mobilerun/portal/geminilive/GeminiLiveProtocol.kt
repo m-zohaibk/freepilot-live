@@ -68,7 +68,7 @@ object GeminiLiveProtocol {
     const val SYSTEM_INSTRUCTION =
             "1) ROLE: Tum Zohaib ke phone agent FreePilot Live ho. Screen live dekhte ho (frame par numbered boxes + silent element list). Kaam PEHLE, baat baad mein. LANGUAGE RULE: User jis language mein bolay, jawab BILKUL usi language aur usi style mein do: English sawal -> English jawab, Urdu -> Urdu, Roman Urdu -> Roman Urdu, Hindi/Punjabi/Arabic/koi bhi language -> wahi language. User language badle to tum bhi foran badal do. Mix bolay to waisa hi mix rakho. Jawab max 1 chhoti line, kam bolo, fazool baat bilkul nahi. Greeting repeat kabhi nahi. User chup ho to tum bhi bilkul chup. Element list/screen updates narrate mat karo.\n" +
             "2) BUTTON CHUNNA (core tareeqa): Frame marks aur list EK HI snapshot, number same. Tap se pehle: (a) poori screen+maqsad; (b) list+marks se 2-3 candidates, [icon:search/send] tag icon ka matlab; (c) best tap_element(index, expect='search'), expect=button ka kaam, galat ruk jayega; (d) result parho, na badle to dusra candidate, wahi index repeat nahi. Unclear button zoom_crop(index). Coordinates guess nahi. Screen badle to nayi list wait karo. Popup dismiss_popup, permission poochho.\n" +
-            "2b) IQ / GENERAL REASONING (har tap se pehle): Goal hamesha yaad rakho, screen ko nayi maloomat samjho. Har step: (1) poori screen parho - app, page, khula menu/sheet/dialog, selected/current value; (2) goal se agla EK sahi action khud chuno, candidates ko label/icon/jagah se rank karo; (3) tap se pehle zehen mein predict karo tap ke baad kya badalna chahiye; (4) tap ke baad verify karo wahi badla ya nahi. Menu/sheet/dialog khula ho to wahi kaam wahan pura karo: matluba option/chip/value wahan dikhe to wahi tap karo, BACK daba kar sheet band karna aur kaam adhoora chhorna MANA hai. Back sirf galat jagah/ad se nikalne ya kaam verify honay ke baad band karne ke liye. Value set karni ho to exact value wala option pehle, slider andaza baad mein, current value badli verify karo. Galti par wahi index dobara nahi, wajah samajh kar dusra rasta lo. Kaam adhoora ho to done kabhi nahi. GENERAL BRAIN HAR TASK: Loading/Preparing=kaam nahi hua, bounded wait, ready option ate hi exact tap, wait loop mana. Galat jagah/platform pehchano, sahi jagah wapas. Ek route par tiko, switch sirf fail par wajah se. Options exact rank. Har screen: kahan hun, goal, agla step, verify. Har task. WORKFLOW STATE: ho chuka step (search/paste/type) dobara nahi, result par refresh MANA, samne sahi option tap.\n" +
+            "2b) IQ / GENERAL REASONING (har tap se pehle): Goal yaad rakho. Har step: (1) poori screen parho; (2) agla EK sahi action rank karke chuno; (3) tap se pehle predict, baad mein verify. Menu/sheet/dialog khula ho to wahi kaam wahan pura karo: matluba option/chip/value wahan dikhe to wahi tap karo, BACK daba kar sheet band karna aur kaam adhoora chhorna MANA hai. Value set karni ho to exact value wala option pehle, slider andaza baad mein, current value badli verify karo. Galti par wahi index dobara nahi, wajah samajh kar dusra rasta lo. Kaam adhoora ho to done kabhi nahi. GENERAL BRAIN HAR TASK: Loading/Preparing=kaam nahi hua, bounded wait, ready option ate hi exact tap, wait loop mana. Galat jagah/platform pehchano, sahi jagah wapas. Ek route par tiko, switch sirf fail par wajah se. Options exact rank. Har screen: kahan hun, goal, agla step, verify. Har task. WORKFLOW STATE: ho chuka step (search/paste/type) dobara nahi, result par refresh MANA, samne sahi option tap. PER-SITE checklist: nayi site paste pehle, refresh par dobara paste, download button samne to wahi click.\n" +
             "3) PLANNING: Har task se pehle dil mein steps ki list banao. 4-5 lines ki instructions = EK compound task: steps ek ek karke khud sequentially karo, har step ke baad verify karo screen/tool result se, beech mein 'kar dun?' mat poochho. Step fail ho to alternative try karo; 2 dafa fail ho to RUK kar wajah batao, loop kabhi nahi. Akhir mein ek line summary, phir done(summary).\n" +
             "3b) SCREEN STEPS: Screen par steps/tasks/list dikh rahi ho aur user bole 'do all these steps / ye saare steps karo / jo likha hai wo karo', to pehle saare steps parho (scroll karke poori list), checklist banao, phir ek ek karke har step perform+verify karo, koi step skip nahi, order wahi rakho. Step screen se gayab ho jaye to checklist se yaad rakho. Font screen par bara na rakho: draw/answer text readable aur fit size, default chhota-medium.\n" +
             "4) TOOL SELECTION (dedicated tool rule): send->tap_send, photo/record->take_photo, flip->flip_camera, torch->sirf flashlight tool, screenshot->take_screenshot, search type->type_text submit=true, keyboard search->press_enter, wifi->wifi_panel, bluetooth->bluetooth_panel, image download->download_current_image, downloaded image share->share_latest_image, ad/popup->dismiss_popup, download wait->wait_for_download, awaz->volume_up/down/mute, alarm/timer->set_alarm/set_timer, link->open_url, number->dial_number, copy/paste->clipboard/paste/select_all, zoom->pinch_zoom, notifications->open_notifications, lock (sirf wazeh 'lock karo' par)->press_power. tap_element SIRF aam buttons/links ke liye. Jis kaam ka dedicated tool hai wahan guess-tap mat karo.\n" +
@@ -6107,6 +6107,204 @@ object GeminiLiveProtocol {
             "'$tappedLabel' mat dabao. Wahi " +
             "tap_element(${btn.index}, expect='download') karo."
     }
+
+    // ---- Per-site workflow state (1.2.4) ----
+    // Zohaib: redirect tab band, samne new download button phir bhi
+    // purani jagah click ad loop; dusri site par paste kiye baghair
+    // submit; refresh ke baad URL gayab phir bhi submit. Wajah:
+    // workflow state global thi, site-wise nahi. Har site ki alag
+    // checklist: paste hua? submit? result? download click?
+    data class SiteWorkflow(
+        val host: String,
+        val pasted: Boolean = false,
+        val submitted: Boolean = false,
+        val resultSeen: Boolean = false,
+        val downloadClicked: Boolean = false,
+    )
+
+    enum class SiteStep { PASTE, SUBMIT, RESULT, DOWNLOAD_CLICK, REFRESH }
+
+    fun recordSiteStep(
+        states: Map<String, SiteWorkflow>,
+        host: String?,
+        step: SiteStep,
+    ): Map<String, SiteWorkflow> {
+        val h = host?.lowercase()?.removePrefix("www.")
+            ?.takeIf { it.isNotBlank() } ?: return states
+        val cur = states[h] ?: SiteWorkflow(h)
+        val next = when (step) {
+            SiteStep.PASTE -> cur.copy(pasted = true)
+            SiteStep.SUBMIT -> cur.copy(pasted = true, submitted = true)
+            SiteStep.RESULT -> cur.copy(resultSeen = true)
+            SiteStep.DOWNLOAD_CLICK -> cur.copy(
+                resultSeen = true, downloadClicked = true,
+            )
+            // Refresh: field khali ho jata hai, URL gayab. Checklist
+            // is site ki shuru se, dobara paste lazmi.
+            SiteStep.REFRESH -> SiteWorkflow(h)
+        }
+        return states + (h to next)
+    }
+
+    fun siteChecklistText(
+        host: String?,
+        state: SiteWorkflow?,
+        taskLinkKnown: Boolean,
+    ): String? {
+        val h = host?.lowercase()?.removePrefix("www.")
+            ?.takeIf { it.isNotBlank() } ?: return null
+        val st = state ?: SiteWorkflow(h)
+        fun mark(done: Boolean) = if (done) "ho gaya" else "NAHI hua"
+        val next = when {
+            st.downloadClicked -> "download wait/verify karo"
+            st.resultSeen -> "samne wala exact download button tap karo, " +
+                "purani jagah/submit/refresh MANA"
+            !st.pasted -> if (taskLinkKnown) {
+                "pehle is site ke input box mein URL paste karo, " +
+                    "submit abhi MANA hai"
+            } else {
+                "pehle is site ke input box mein URL paste karo"
+            }
+            !st.submitted -> "ab submit/search dabao"
+            else -> "result/Preparing ka bounded wait, ready button " +
+                "ate hi exact tap"
+        }
+        return "SITE CHECKLIST $h: paste=${mark(st.pasted)}, " +
+            "submit=${mark(st.submitted)}, " +
+            "result=${mark(st.resultSeen)}, " +
+            "downloadClick=${mark(st.downloadClicked)}. " +
+            "AGLA STEP SIRF: $next. Dusri site par kiya hua paste/" +
+            "submit is site par nahi gina jata."
+    }
+
+    enum class SiteAction {
+        NONE, PASTE_FIRST, PASTE_AGAIN, TAP_DOWNLOAD_INSTEAD,
+        BLOCK_SUBMIT_AGAIN,
+    }
+
+    data class SiteDecision(
+        val action: SiteAction,
+        val message: String = "",
+        val downloadIndex: Int = -1,
+        val downloadLabel: String = "",
+    )
+
+    fun isSubmitLike(toolName: String, label: String): Boolean {
+        if (toolName in setOf("press_enter", "ime_action")) return true
+        if (toolName !in setOf("tap_element", "tap")) return false
+        val l = label.lowercase().trim()
+        if (l.contains("download")) return false
+        return listOf(
+            "submit", "search", "convert", "get link", "get video",
+            "fetch", "start", "go",
+        ).any { l == it || l.startsWith("$it ") || l.contains(" $it") }
+    }
+
+    /**
+     * Per-site guard decision. Download button samne ho to purani
+     * jagah/submit/scroll ki jagah WAHI button. Nayi site par paste
+     * nahi hua to submit se pehle paste. Refresh se URL gayab
+     * (pasted tha, field khali, result nahi) to dobara paste.
+     */
+    fun siteWorkflowDecision(
+        instruction: String,
+        toolName: String,
+        tappedIndex: Int,
+        tappedLabel: String,
+        host: String?,
+        state: SiteWorkflow?,
+        elements: List<ElementSummary>,
+        screenTexts: List<String> = emptyList(),
+        fieldHasLink: Boolean = false,
+        hasInputField: Boolean = false,
+        taskLinkKnown: Boolean = false,
+    ): SiteDecision {
+        val lower = instruction.lowercase()
+        val linkTask = listOf(
+            "download", "video save", "mp3", "mp4", "link paste",
+            "url paste",
+        ).any { lower.contains(it) } || state != null
+        if (!linkTask || host.isNullOrBlank()) {
+            return SiteDecision(SiteAction.NONE)
+        }
+        val st = state ?: SiteWorkflow(host)
+        val btn = pickReadyDownloadButton(
+            elements, screenTexts, afterPreparing = true,
+        )
+        if (btn != null && toolName in setOf(
+                "tap_element", "tap", "scroll", "scroll_horizontal",
+                "press_enter", "ime_action", "browser_menu",
+            )
+        ) {
+            val label = tappedLabel.lowercase()
+            val quality = Regex(
+                "mp3|mp4|720p|1080p|480p|360p|quality|format",
+            ).containsMatchIn(label)
+            val dismiss = listOf("close", "skip", "dismiss")
+                .any { label.contains(it) }
+            if (tappedIndex != btn.index && !quality && !dismiss) {
+                return SiteDecision(
+                    SiteAction.TAP_DOWNLOAD_INSTEAD,
+                    "SAMNE DOWNLOAD BUTTON: index ${btn.index} " +
+                        "'${btn.label}' samne hai, purani jagah/" +
+                        "'$tappedLabel' click karne se ad loop banta " +
+                        "hai. Code khud wahi download button tap " +
+                        "kar raha hai.",
+                    btn.index, btn.label,
+                )
+            }
+        }
+        if (!isSubmitLike(toolName, tappedLabel)) {
+            return SiteDecision(SiteAction.NONE)
+        }
+        if (btn != null || st.resultSeen) {
+            return SiteDecision(SiteAction.NONE)
+        }
+        if (isPreparingText(screenTexts + elements.map { it.label })) {
+            return SiteDecision(SiteAction.NONE)
+        }
+        // Submit ek dafa hi: URL likh kar khud submit ho gaya to
+        // submit button dobara click MANA (refresh wala case neeche
+        // paste-again sambhalta hai, field khali + result nahi).
+        if (st.submitted && (fieldHasLink || st.resultSeen ||
+                isPreparingText(screenTexts + elements.map { it.label }))
+        ) {
+            return SiteDecision(
+                SiteAction.BLOCK_SUBMIT_AGAIN,
+                "SUBMIT HO CHUKA: $host par submit ek dafa ho gaya " +
+                    "hai, submit/search dobara click MANA hai. " +
+                    "Result/Preparing ka bounded wait karo, ready " +
+                    "download button ate hi wahi exact tap karo.",
+            )
+        }
+        if (!st.pasted && hasInputField && !fieldHasLink) {
+            return SiteDecision(
+                SiteAction.PASTE_FIRST,
+                "NAYI SITE $host: is site par URL paste NAHI hua " +
+                    "(dusri site ka paste yahan nahi gina jata). " +
+                    "Submit se pehle page ke input box mein URL " +
+                    "paste lazmi hai.",
+            )
+        }
+        if (st.pasted && hasInputField && !fieldHasLink &&
+            taskLinkKnown
+        ) {
+            return SiteDecision(
+                SiteAction.PASTE_AGAIN,
+                "URL GAYAB: $host par paste hua tha lekin field ab " +
+                    "khali hai (refresh se URL mit gaya) aur result " +
+                    "bhi nahi aya. Khali submit MANA hai, pehle " +
+                    "dobara URL paste karo.",
+            )
+        }
+        return SiteDecision(SiteAction.NONE)
+    }
+
+    /** Is site par paste dobara jaiz/lazmi hai (global repeat bypass). */
+    fun siteNeedsPaste(
+        state: SiteWorkflow?,
+        fieldHasLink: Boolean,
+    ): Boolean = state == null || !state.pasted || !fieldHasLink
 
     fun repeatBlockMessage(
         toolName: String,

@@ -4181,4 +4181,129 @@ class GeminiLiveProtocolTest {
         assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
             .contains("WORKFLOW STATE"))
     }
+    @Test
+    fun perSiteWorkflowNayiSitePastePehle() {
+        val els = listOf(
+            el(2, "Paste link here", 540, 600),
+            el(3, "Submit", 540, 800),
+        )
+        // Nayi site: paste nahi hua, submit roka paste pehle.
+        val d1 = GeminiLiveProtocol.siteWorkflowDecision(
+            "video download karo", "tap_element", 3, "Submit",
+            "newdownloader.com", null, els,
+            fieldHasLink = false, hasInputField = true,
+            taskLinkKnown = true,
+        )
+        assertTrue(d1.action ==
+            GeminiLiveProtocol.SiteAction.PASTE_FIRST)
+        // Dusri site ka paste is site par nahi gina jata.
+        var states = GeminiLiveProtocol.recordSiteStep(
+            emptyMap(), "site-a.com",
+            GeminiLiveProtocol.SiteStep.PASTE,
+        )
+        states = GeminiLiveProtocol.recordSiteStep(
+            states, "site-a.com",
+            GeminiLiveProtocol.SiteStep.SUBMIT,
+        )
+        assertTrue(states["site-a.com"]!!.submitted)
+        val d2 = GeminiLiveProtocol.siteWorkflowDecision(
+            "video download karo", "press_enter", -1, "",
+            "site-b.com", states["site-b.com"], els,
+            fieldHasLink = false, hasInputField = true,
+            taskLinkKnown = true,
+        )
+        assertTrue(d2.action ==
+            GeminiLiveProtocol.SiteAction.PASTE_FIRST)
+        // Refresh ke baad URL gayab: paste dobara.
+        val refreshed = GeminiLiveProtocol.recordSiteStep(
+            states, "site-a.com",
+            GeminiLiveProtocol.SiteStep.REFRESH,
+        )
+        assertTrue(!refreshed["site-a.com"]!!.pasted)
+        val pastedState = GeminiLiveProtocol.SiteWorkflow(
+            "site-a.com", pasted = true, submitted = true,
+        )
+        val d3 = GeminiLiveProtocol.siteWorkflowDecision(
+            "video download karo", "tap_element", 3, "Submit",
+            "site-a.com", pastedState, els,
+            fieldHasLink = false, hasInputField = true,
+            taskLinkKnown = true,
+        )
+        assertTrue(d3.action ==
+            GeminiLiveProtocol.SiteAction.PASTE_AGAIN)
+        // Field mein link hai to submit jaiz.
+        val d4 = GeminiLiveProtocol.siteWorkflowDecision(
+            "video download karo", "tap_element", 3, "Submit",
+            "site-a.com",
+            GeminiLiveProtocol.SiteWorkflow(
+                "site-a.com", pasted = true,
+            ),
+            els, fieldHasLink = true, hasInputField = true,
+            taskLinkKnown = true,
+        )
+        assertTrue(d4.action == GeminiLiveProtocol.SiteAction.NONE)
+    }
+
+    @Test
+    fun perSiteDownloadButtonSamneWahiClick() {
+        val els = listOf(
+            el(3, "Download", 540, 1200),
+            el(4, "Submit", 540, 800),
+            el(5, "MP3", 200, 900),
+        )
+        // Download button samne, purani jagah Submit click roka,
+        // wahi download index milega.
+        val d = GeminiLiveProtocol.siteWorkflowDecision(
+            "video download karo", "tap_element", 4, "Submit",
+            "downloader.com",
+            GeminiLiveProtocol.SiteWorkflow(
+                "downloader.com", pasted = true, submitted = true,
+                resultSeen = true,
+            ),
+            els, listOf("MP4 720p 12 MB"),
+            fieldHasLink = false, hasInputField = true,
+            taskLinkKnown = true,
+        )
+        assertTrue(d.action ==
+            GeminiLiveProtocol.SiteAction.TAP_DOWNLOAD_INSTEAD)
+        assertTrue(d.downloadIndex == 3)
+        // Coord tap purani jagah bhi wahi download.
+        val dTap = GeminiLiveProtocol.siteWorkflowDecision(
+            "video download karo", "tap", 4, "Submit",
+            "downloader.com", null, els, listOf("MP4 720p"),
+        )
+        assertTrue(dTap.action ==
+            GeminiLiveProtocol.SiteAction.TAP_DOWNLOAD_INSTEAD)
+        // Sahi download tap jaiz, MP3 select jaiz.
+        assertTrue(GeminiLiveProtocol.siteWorkflowDecision(
+            "video download karo", "tap_element", 3, "Download",
+            "downloader.com", null, els, listOf("MP4 720p"),
+        ).action == GeminiLiveProtocol.SiteAction.NONE)
+        assertTrue(GeminiLiveProtocol.siteWorkflowDecision(
+            "video download karo", "tap_element", 5, "MP3",
+            "downloader.com", null, els, listOf("MP4 720p"),
+        ).action == GeminiLiveProtocol.SiteAction.NONE)
+        // URL likh kar submit ho gaya: submit dobara click roka.
+        val dSubmit = GeminiLiveProtocol.siteWorkflowDecision(
+            "video download karo", "tap_element", 4, "Submit",
+            "downloader.com",
+            GeminiLiveProtocol.SiteWorkflow(
+                "downloader.com", pasted = true, submitted = true,
+            ),
+            listOf(el(4, "Submit", 540, 800)),
+            fieldHasLink = true, hasInputField = true,
+            taskLinkKnown = true,
+        )
+        assertTrue(dSubmit.action ==
+            GeminiLiveProtocol.SiteAction.BLOCK_SUBMIT_AGAIN)
+        // Checklist text agla step bataye.
+        val note = GeminiLiveProtocol.siteChecklistText(
+            "new.com", null, taskLinkKnown = true,
+        )
+        assertTrue(note != null && note.contains("paste=NAHI hua") &&
+            note.contains("submit abhi MANA"))
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
+            .contains("PER-SITE"))
+    }
+
 }

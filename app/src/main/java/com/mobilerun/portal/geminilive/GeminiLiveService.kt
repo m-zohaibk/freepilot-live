@@ -183,6 +183,10 @@ class GeminiLiveService : Service() {
     private val stepsDone = CopyOnWriteArrayList<String>()
     // Ad-loop checkpoint resume: ho chukay steps + loop pehchan.
     @Volatile private var checkpoints: List<String> = emptyList()
+    // Per-site workflow (1.2.4): har website ki alag checklist.
+    @Volatile private var siteWorkflows:
+        Map<String, GeminiLiveProtocol.SiteWorkflow> = emptyMap()
+    @Volatile private var taskLink: String = ""
     @Volatile private var adRecoveriesThisTask = 0
     // Ad-redirect state machine (1.1.3): original page checkpoint,
     // banned ad button, new-tab ad close karke wapas.
@@ -967,7 +971,14 @@ class GeminiLiveService : Service() {
                         val sig = GeminiLiveProtocol.toolSignature(
                             call.name, call.args.toString(),
                         )
-                        val workflowBlock =
+                        // Per-site: nayi site par paste/submit global
+                        // ho-chuka se nahi rukega (1.2.4).
+                        val siteHostBefore = siteHostNow()
+                        val perSiteAllows = perSiteAllowsStep(
+                            call.name, call.args.toString(),
+                            siteHostBefore,
+                        )
+                        val workflowBlock = if (perSiteAllows) null else
                             GeminiLiveProtocol.workflowRepeatBlock(
                                 call.name, call.args.toString(),
                                 checkpoints,
@@ -980,7 +991,7 @@ class GeminiLiveService : Service() {
                                     "chuka step dobara roka",
                             )
                             workflowBlock
-                        } else if (
+                        } else if (!perSiteAllows &&
                             GeminiLiveProtocol.shouldBlockRepeat(
                                 call.name,
                                 toolSuccessCounts[call.name] ?: 0,
@@ -1071,6 +1082,11 @@ class GeminiLiveService : Service() {
                                         checkpoints.joinToString("; "),
                                 )
                             }
+                        }
+                        if (toolSucceeded && !repeatBlocked) {
+                            updateSiteWorkflow(
+                                call.name, call.args, siteHostBefore,
+                            )
                         }
                         recentToolSignatures.add(
                             GeminiLiveProtocol.toolSignature(
@@ -1408,6 +1424,8 @@ class GeminiLiveService : Service() {
                                 }
                             }
                             checkpoints = emptyList()
+                            siteWorkflows = emptyMap()
+                            taskLink = ""
                             successfulActionsThisTask = 0
                             awaitingUserAnswer = false
                             adRecoveriesThisTask = 0
@@ -1445,6 +1463,8 @@ class GeminiLiveService : Service() {
                             correctionInterruptUntilMs =
                                 System.currentTimeMillis() + 4000
                             checkpoints = emptyList()
+                            siteWorkflows = emptyMap()
+                            taskLink = ""
                             setTaskActive(false)
                             actionTaskActive = false
                         } else if (userSpeechBuffer.isNotBlank()) {
@@ -1459,6 +1479,8 @@ class GeminiLiveService : Service() {
                                 successfulActionsThisTask = 0
                             awaitingUserAnswer = false
                                 checkpoints = emptyList()
+                                siteWorkflows = emptyMap()
+                                taskLink = ""
                                 adRecoveriesThisTask = 0
                                 adState =
                                     GeminiLiveProtocol.AdRedirectState()
@@ -2676,8 +2698,36 @@ class GeminiLiveService : Service() {
         if (hint != null) {
             GeminiLiveLog.log("Samne sahi option: $hint")
         }
+        // Per-site checklist har tool result ke sath (1.2.4).
+        var siteNote: String? = null
+        if (GeminiLiveProtocol.isBrowserPackage(currentPackage())) {
+            val page = GeminiLiveProtocol.detectPageCheckpoint(
+                currentPackage(), sums, sums.map { it.label },
+            )
+            val host = page.host
+            if (host != null) {
+                if (GeminiLiveProtocol.pickReadyDownloadButton(
+                        sums, sums.map { it.label },
+                        afterPreparing = true,
+                    ) != null
+                ) {
+                    siteWorkflows = GeminiLiveProtocol.recordSiteStep(
+                        siteWorkflows, host,
+                        GeminiLiveProtocol.SiteStep.RESULT,
+                    )
+                }
+                siteNote = GeminiLiveProtocol.siteChecklistText(
+                    host, siteWorkflows[host], taskLink.isNotBlank(),
+                )
+                if (siteNote != null) {
+                    GeminiLiveLog.log("Site checklist: $siteNote")
+                }
+            }
+        }
+        val withNotes = listOfNotNull(result, hint, siteNote)
+            .joinToString("\n")
         return GeminiLiveProtocol.toolResultWithScreen(
-            if (hint != null) "$result\n$hint" else result,
+            withNotes,
             note, compactListText(sums),
         )
     }
@@ -3293,6 +3343,101 @@ class GeminiLiveService : Service() {
         }
     }
 
+
+    /** Browser ho to maujooda host, warna null (per-site state). */
+    private fun siteHostNow(): String? {
+        if (!GeminiLiveProtocol.isBrowserPackage(currentPackage())) {
+            return null
+        }
+        return runCatching { currentPageCheckpoint().host }.getOrNull()
+    }
+
+    /**
+     * Per-site bypass: nayi site par paste (state nahi/paste nahi)
+     * ya paste ke baad submit (submitted nahi) global ho-chuka
+     * repeat se nahi rukega. Refresh ke baad paste bhi jaiz hai
+     * kyunki executeTool guard field khali dekh kar sambhalega;
+     * yahan sirf paste tool ko global block se bachao jab site
+     * ka paste record nahi ya result nahi aya.
+     */
+    private fun perSiteAllowsStep(
+        toolName: String,
+        argsText: String,
+        host: String?,
+    ): Boolean {
+        if (host.isNullOrBlank()) return false
+        val st = siteWorkflows[host]
+        val args = argsText.lowercase()
+        if (toolName in setOf("paste", "type_text") &&
+            args.contains("http")
+        ) {
+            return st == null || !st.pasted || !st.resultSeen
+        }
+        if (toolName in setOf("press_enter", "ime_action")) {
+            return st != null && st.pasted && !st.submitted
+        }
+        return false
+    }
+
+    /** Successful tool ke baad per-site checklist update. */
+    private fun updateSiteWorkflow(
+        toolName: String,
+        args: JSONObject,
+        hostBefore: String?,
+    ) {
+        val argsText = args.toString()
+        // Task link yaad rakho (paste/type/instruction se).
+        val linkRegex = Regex("""https?://[^\s"'\\]+""")
+        linkRegex.find(argsText)?.value?.let { taskLink = it }
+        if (taskLink.isBlank()) {
+            linkRegex.find(taskInstruction)?.value?.let { taskLink = it }
+        }
+        val host = when (toolName) {
+            "open_url" -> GeminiLiveProtocol.extractHost(
+                args.optString("url"),
+            ) ?: hostBefore
+            else -> hostBefore ?: siteHostNow()
+        } ?: return
+        val label = args.optString("expect", "").lowercase()
+        val step = when {
+            toolName in setOf("paste", "type_text") &&
+                argsText.lowercase().contains("http") ->
+                GeminiLiveProtocol.SiteStep.PASTE
+            toolName in setOf("press_enter", "ime_action") ->
+                GeminiLiveProtocol.SiteStep.SUBMIT
+            toolName == "type_text" &&
+                args.optBoolean("submit", false) ->
+                GeminiLiveProtocol.SiteStep.SUBMIT
+            toolName == "browser_menu" &&
+                argsText.lowercase().let {
+                    it.contains("refresh") || it.contains("reload")
+                } -> GeminiLiveProtocol.SiteStep.REFRESH
+            toolName in setOf("tap_element", "tap") &&
+                label.contains("download") ->
+                GeminiLiveProtocol.SiteStep.DOWNLOAD_CLICK
+            toolName in setOf("tap_element", "tap") &&
+                GeminiLiveProtocol.isSubmitLike(toolName, label) ->
+                GeminiLiveProtocol.SiteStep.SUBMIT
+            else -> null
+        } ?: return
+        siteWorkflows = GeminiLiveProtocol.recordSiteStep(
+            siteWorkflows, host, step,
+        )
+        // type submit=true par paste+submit dono.
+        if (toolName == "type_text" && args.optBoolean("submit", false) &&
+            argsText.lowercase().contains("http")
+        ) {
+            siteWorkflows = GeminiLiveProtocol.recordSiteStep(
+                siteWorkflows, host,
+                GeminiLiveProtocol.SiteStep.PASTE,
+            )
+        }
+        GeminiLiveLog.log(
+            "Site workflow $host step=$step checklist=" +
+                siteWorkflows[host].toString(),
+        )
+    }
+
     private fun executeTool(name: String, args: JSONObject): String {
         // User khud screen touch kar raha ho to agent ke taps ruk jayen.
         val pauseLeft = userTouchPauseUntilMs - System.currentTimeMillis()
@@ -3336,19 +3481,131 @@ class GeminiLiveService : Service() {
                 }
             }
             foregroundGuard(name)?.let { return it }
-            if (name == "tap_element") {
+            // Per-site workflow guard (1.2.4): download button
+            // samne ho to code khud wahi tap; nayi site/refresh
+            // ke baad submit se pehle code khud paste.
+            if (name in setOf(
+                    "tap_element", "tap", "press_enter",
+                    "ime_action", "scroll", "browser_menu",
+                    "type_text",
+                ) && GeminiLiveProtocol.isBrowserPackage(
+                    currentPackage(),
+                )
+            ) {
                 val snap = captureSnapshot()
-                val tapped = snap.firstOrNull {
-                    it.index == args.optInt("index", -1)
+                val sums = summaries(snap)
+                val page = GeminiLiveProtocol.detectPageCheckpoint(
+                    currentPackage(), sums, snap.map { it.label },
+                )
+                val host = page.host
+                val tappedEl = if (name == "tap_element") {
+                    snap.firstOrNull {
+                        it.index == args.optInt("index", -1)
+                    }
+                } else if (name == "tap") {
+                    val tx = GeminiLiveProtocol.relativeToPixel(
+                        args.optInt("x"), screenW,
+                    )
+                    val ty = GeminiLiveProtocol.relativeToPixel(
+                        args.optInt("y"), screenH,
+                    )
+                    snap.firstOrNull {
+                        val r = it.intRect()
+                        tx in r.left..r.right && ty in r.top..r.bottom
+                    }
+                } else null
+                val inputs = sums.filter {
+                    it.editable && !(it.viewId ?: "").lowercase()
+                        .let { v ->
+                            v.contains("url") || v.contains("omnibox")
+                        }
                 }
-                GeminiLiveProtocol.wrongDownloadTapBlock(
-                    taskInstruction,
-                    args.optInt("index", -1),
-                    tapped?.label ?: args.optString("expect", ""),
-                    summaries(snap), snap.map { it.label },
-                )?.let { block ->
-                    GeminiLiveLog.log("Galat button roka: $block")
-                    return block
+                val fieldHasLink = inputs.any {
+                    it.label.contains("http", ignoreCase = true) ||
+                        (taskLink.isNotBlank() &&
+                            it.label.contains(
+                                taskLink.take(30), ignoreCase = true,
+                            ))
+                }
+                val decisionTool =
+                    if (name == "type_text" &&
+                        args.optBoolean("submit", false)
+                    ) "press_enter" else name
+                val decision = GeminiLiveProtocol.siteWorkflowDecision(
+                    taskInstruction, decisionTool,
+                    tappedEl?.index ?: args.optInt("index", -1),
+                    tappedEl?.label ?: args.optString("expect", ""),
+                    host, host?.let { siteWorkflows[it] },
+                    sums, snap.map { it.label },
+                    fieldHasLink = fieldHasLink,
+                    hasInputField = inputs.isNotEmpty(),
+                    taskLinkKnown = taskLink.isNotBlank(),
+                )
+                when (decision.action) {
+                    GeminiLiveProtocol.SiteAction.TAP_DOWNLOAD_INSTEAD -> {
+                        GeminiLiveLog.log(
+                            "Per-site guard: purani jagah click roka, " +
+                                "samne download index=" +
+                                decision.downloadIndex,
+                        )
+                        val r = tapElement(
+                            decision.downloadIndex, longPress = false,
+                            expect = "download",
+                        )
+                        siteWorkflows =
+                            GeminiLiveProtocol.recordSiteStep(
+                                siteWorkflows, host,
+                                GeminiLiveProtocol.SiteStep
+                                    .DOWNLOAD_CLICK,
+                            )
+                        return decision.message + " Tap result: " + r +
+                            " Ab wait_for_download se file verify karo, " +
+                            "purani jagah dobara click MANA hai."
+                    }
+                    GeminiLiveProtocol.SiteAction.PASTE_FIRST,
+                    GeminiLiveProtocol.SiteAction.PASTE_AGAIN -> {
+                        GeminiLiveLog.log(
+                            "Per-site guard: ${decision.action} " +
+                                "host=$host taskLink=" +
+                                taskLink.isNotBlank(),
+                        )
+                        if (taskLink.isBlank()) {
+                            return decision.message +
+                                " Pehle URL paste karo page ke input " +
+                                "box mein, phir submit dabao."
+                        }
+                        val r = pasteIntoField(taskLink)
+                        val ok = !r.contains("fail", ignoreCase = true)
+                        if (ok) {
+                            siteWorkflows =
+                                GeminiLiveProtocol.recordSiteStep(
+                                    siteWorkflows, host,
+                                    GeminiLiveProtocol.SiteStep.PASTE,
+                                )
+                        }
+                        return decision.message +
+                            " Code ne khud URL paste kar diya: " + r +
+                            " Ab submit/search dabao, refresh MANA hai."
+                    }
+                    GeminiLiveProtocol.SiteAction.BLOCK_SUBMIT_AGAIN -> {
+                        GeminiLiveLog.log(
+                            "Per-site guard: submit dobara roka " +
+                                "host=$host",
+                        )
+                        return decision.message
+                    }
+                    GeminiLiveProtocol.SiteAction.NONE -> Unit
+                }
+                if (name == "tap_element") {
+                    GeminiLiveProtocol.wrongDownloadTapBlock(
+                        taskInstruction,
+                        args.optInt("index", -1),
+                        tappedEl?.label ?: args.optString("expect", ""),
+                        sums, snap.map { it.label },
+                    )?.let { block ->
+                        GeminiLiveLog.log("Galat button roka: $block")
+                        return block
+                    }
                 }
             }
             when (name) {
