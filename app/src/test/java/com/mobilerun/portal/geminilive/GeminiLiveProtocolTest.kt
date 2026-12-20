@@ -1076,7 +1076,7 @@ class GeminiLiveProtocolTest {
         val (df, _) = GeminiLiveProtocol.horizontalScrollPoints(
             null, "left", 1080, 2400,
         )
-        assertEquals(360, df.y) // top strip default
+        assertEquals(240, df.y) // top-nav strip default
         assertEquals(700L, GeminiLiveProtocol.LONG_PRESS_MS)
         val names = GeminiLiveProtocol.functionDeclarations()
             .let { arr -> (0 until arr.length()).map { arr.getJSONObject(it).getString("name") } }
@@ -3774,7 +3774,14 @@ class GeminiLiveProtocolTest {
         assertFalse(GeminiLiveProtocol.speedLabelMatches("1.5x", "2"))
         assertTrue(GeminiLiveProtocol.speedLabelMatches("Normal", "1"))
         assertTrue(GeminiLiveProtocol.mediaRepeatBlock(
-            "MX Player mein gana chalao", "tap_element", true, 2) != null)
+            "MX Player mein gana chalao", "type_text", true, 2) != null)
+        assertTrue(GeminiLiveProtocol.mediaRepeatBlock(
+            "MX Player mein gana chalao", "tap_element", true, 2,
+            "Pause") != null)
+        // Next/fullscreen tap jaiz hai, toggle nahi.
+        assertTrue(GeminiLiveProtocol.mediaRepeatBlock(
+            "MX Player mein gana chalao", "tap_element", true, 2,
+            "Next") == null)
         assertTrue(GeminiLiveProtocol.mediaRepeatBlock(
             "gana band kar do", "tap_element", true, 2) == null)
         assertTrue(GeminiLiveProtocol.preferredBrowserPackage(
@@ -3783,5 +3790,95 @@ class GeminiLiveProtocolTest {
         assertTrue(GeminiLiveProtocol.preferredBrowserPackage(
             listOf("com.brave.browser", "com.android.chrome"),
             "Chrome mein kholo") == "com.android.chrome")
+    }
+
+    @Test
+    fun topNavChipRow115() {
+        fun chip(i: Int, label: String, left: Int) =
+            GeminiLiveProtocol.ElementSummary(
+                i, label, "android.widget.TextView", false, false,
+                null, GeminiLiveProtocol.IntRect(left, 190, left + 220, 290),
+                clickable = true,
+            )
+        val els = listOf(
+            chip(1, "All", 20), chip(2, "Music", 260),
+            chip(3, "Live", 500), chip(4, "Gaming", 740),
+            GeminiLiveProtocol.ElementSummary(
+                9, "Video title", "android.view.View", false, false,
+                null, GeminiLiveProtocol.IntRect(0, 400, 1080, 900),
+                clickable = true,
+            ),
+        )
+        val rows = GeminiLiveProtocol.detectChipRows(els, 1080, 2340)
+        assertEquals(1, rows.size)
+        assertEquals(listOf("All", "Music", "Live", "Gaming"),
+            rows[0].items.map { it.label })
+        assertEquals("Gaming",
+            GeminiLiveProtocol.findChip("gaming", els)?.label)
+        assertTrue(GeminiLiveProtocol.formatElements(
+            els, screenW = 1080, screenH = 2340,
+        ).contains("TOP-NAV/CHIP ROW"))
+        // Chip rect chhota ho to swipe poori row width par.
+        val (from, to) = GeminiLiveProtocol.horizontalScrollPoints(
+            GeminiLiveProtocol.IntRect(260, 190, 480, 290),
+            "left", 1080, 2340,
+        )
+        assertTrue(from.x > 900 && to.x < 180 && from.y == 240)
+    }
+
+    @Test
+    fun mediaToggleAndMusicGate115() {
+        assertTrue(GeminiLiveProtocol.isPlayPauseToggle("Pause"))
+        assertTrue(GeminiLiveProtocol.isPlayPauseToggle(
+            "", "com.mxtech:id/play_pause"))
+        assertFalse(GeminiLiveProtocol.isPlayPauseToggle(
+            "Playback speed"))
+        assertTrue(GeminiLiveProtocol.inferMediaPlaying(
+            false, listOf("Pause", "Next")))
+        assertFalse(GeminiLiveProtocol.inferMediaPlaying(
+            false, listOf("Play", "Next")))
+        // Gana baseline: akele gana mic nahi kholega, tez user awaz kholegi.
+        val gate = GeminiLiveProtocol.MusicMicGate()
+        var t = 0L
+        repeat(30) { assertFalse(gate.shouldSend(2000.0, t)); t += 50 }
+        assertFalse(gate.shouldSend(6000.0, t)); t += 50
+        assertTrue(gate.shouldSend(6000.0, t))
+    }
+
+    @Test
+    fun playerSpeedAndGif115() {
+        assertTrue(GeminiLiveProtocol.speedLabelMatches("2.0×", "2"))
+        assertTrue(GeminiLiveProtocol.speedLabelMatches("Speed 2x", "2"))
+        assertFalse(GeminiLiveProtocol.speedLabelMatches("1.5x", "2"))
+        assertTrue(GeminiLiveProtocol.isSpeedRowLabel(
+            "Playback speed"))
+        assertTrue(GeminiLiveProtocol.isSpeedRowLabel("Speed • Normal"))
+        fun el(i: Int, label: String, top: Int, right: Int) =
+            GeminiLiveProtocol.ElementSummary(
+                i, label, "android.widget.ImageView", false, false,
+                null, GeminiLiveProtocol.IntRect(
+                    right - 100, top, right, top + 100),
+                clickable = true,
+            )
+        // List ka more-options neeche hai, gear upar settings wala.
+        val gear = GeminiLiveProtocol.pickGearCandidate(
+            listOf(
+                el(1, "More options", 1200, 1080),
+                el(2, "Settings", 120, 1080),
+            ), 2340,
+        )
+        assertEquals(2, gear?.index)
+        assertEquals("dancing cat",
+            GeminiLiveProtocol.gifSearchQuery(
+                "dancing cat GIF dikhao screen par"))
+        val names = GeminiLiveProtocol.functionDeclarations()
+            .let { arr -> (0 until arr.length()).map {
+                arr.getJSONObject(it).getString("name") } }
+        assertTrue(names.contains("show_gif"))
+        assertTrue(names.contains("ask_user"))
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
+            .contains("ask_user"))
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
+            .contains("show_gif"))
     }
 }

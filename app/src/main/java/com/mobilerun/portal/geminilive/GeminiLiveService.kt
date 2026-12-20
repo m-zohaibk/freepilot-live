@@ -169,6 +169,7 @@ class GeminiLiveService : Service() {
     private val micBuffer = GeminiLiveProtocol.MicRingBuffer()
     private var cursor: EyesCursorOverlay? = null
     private var answerBox: AnswerOverlay? = null
+    private var gifOverlay: GifOverlay? = null
     @Volatile private var lastAnswerTitle: String = ""
     @Volatile private var lastAnswerText: String = ""
     private var drawing: DrawingOverlay? = null
@@ -222,6 +223,7 @@ class GeminiLiveService : Service() {
     @Volatile private var actionTaskActive = false
     @Volatile private var lastOwnRecoveryMs = 0L
     @Volatile private var successfulActionsThisTask = 0
+    @Volatile private var awaitingUserAnswer = false
     @Volatile private var taskInstruction = ""
     @Volatile private var lastKeyboardSwitchSpeech = ""
     @Volatile private var lastLocalDrawSpeech = ""
@@ -433,6 +435,7 @@ class GeminiLiveService : Service() {
             }
             drawing = DrawingOverlay(this).also { it.show(screenW, screenH) }
             answerBox = AnswerOverlay(this)
+            gifOverlay = GifOverlay(this)
             startAudioPlayback()
             connectWebSocket()
             startMicThread()
@@ -1367,6 +1370,7 @@ class GeminiLiveService : Service() {
                             }
                             checkpoints = emptyList()
                             successfulActionsThisTask = 0
+                            awaitingUserAnswer = false
                             adRecoveriesThisTask = 0
                             adState = GeminiLiveProtocol.AdRedirectState()
                             recentToolSignatures.clear()
@@ -1414,6 +1418,7 @@ class GeminiLiveService : Service() {
                             }
                             if (taskInstruction != userSpeechBuffer) {
                                 successfulActionsThisTask = 0
+                            awaitingUserAnswer = false
                                 checkpoints = emptyList()
                                 adRecoveriesThisTask = 0
                                 adState =
@@ -1695,6 +1700,7 @@ class GeminiLiveService : Service() {
             var lastMusicCheckMs = 0L
             var musicActive = false
             var loudOverMusic = 0
+            val musicMicGate = GeminiLiveProtocol.MusicMicGate()
             while (running.get()) {
                 val read = record.read(buffer, 0, buffer.size)
                 // Song state pehle check karo: music par cleaner bypass
@@ -1761,14 +1767,37 @@ class GeminiLiveService : Service() {
                             }
                         }
                     }
+                    // Music VAD flood roko: gana server ko jata tha,
+                    // VAD usay user samajhta, response band. User ki
+                    // awaz baseline se tez ho tab hi mic khulega.
+                    var musicSpeechOpen = true
+                    if (musicActive && sendChunk) {
+                        val rmsNow = GeminiLiveProtocol.pcm16Rms(
+                            buffer, read,
+                        )
+                        musicSpeechOpen = musicMicGate.shouldSend(
+                            rmsNow, System.currentTimeMillis(),
+                        )
+                        if (!musicSpeechOpen) {
+                            // Silence bhejo, stream zinda, VAD saaf.
+                            webSocket?.send(
+                                GeminiLiveProtocol.realtimeAudio(
+                                    Base64.encodeToString(
+                                        ByteArray(read), Base64.NO_WRAP,
+                                    ),
+                                ),
+                            )
+                            sendChunk = false
+                        }
+                    }
                     // Song ducking: media chal raha ho aur mic par tez
                     // awaz aye (user bol raha hai) to transient duck
                     // focus lo, song halka ho jayega, baat saaf sunegi.
                     val nowDuck = System.currentTimeMillis()
-                    if (musicActive && !gated) {
+                    if (musicActive && !gated && musicSpeechOpen) {
                         val rms = GeminiLiveProtocol.pcm16Rms(buffer, read)
                         loudOverMusic =
-                            if (rms >= 1200.0) {
+                            if (rms >= 900.0) {
                                 loudOverMusic + 1
                             } else {
                                 0
@@ -2067,7 +2096,7 @@ class GeminiLiveService : Service() {
                 }
                 val userSpeaking = now - lastUserSpeechMs < 1500
                 val modelSpeaking = now < modelSpeakingUntilMs
-                if (toolRunning) continue
+                if (toolRunning || awaitingUserAnswer) continue
                 // Done ho chuka aur user ne us ke baad kuch nahi bola:
                 // watchdog kabhi na jagaye (music chal raha ho tab bhi).
                 if (taskCompletedAtMs > lastUserSpeechMs) continue
@@ -2510,6 +2539,250 @@ class GeminiLiveService : Service() {
         }
     }
 
+
+    /** Media asal chal raha hai: playback configs + isMusicActive + Pause icon. */
+    private fun mediaPlayingState(): Pair<Boolean, String> {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val music = am?.isMusicActive == true
+        var configActive = false
+        if (Build.VERSION.SDK_INT >= 26) {
+            configActive = runCatching {
+                am?.activePlaybackConfigurations?.any { cfg ->
+                        cfg.audioAttributes.usage in setOf(
+                            AudioAttributes.USAGE_MEDIA,
+                            AudioAttributes.USAGE_GAME,
+                            AudioAttributes.USAGE_UNKNOWN,
+                        )
+                } == true
+            }.getOrDefault(false)
+        }
+        val labels = runCatching {
+            captureSnapshot().map { it.label }
+        }.getOrDefault(emptyList())
+        val playing = GeminiLiveProtocol.inferMediaPlaying(
+            music || configActive, labels,
+        )
+        return playing to "isMusicActive=$music playbackCfg=$configActive " +
+            "pauseIcon=${labels.any { it.trim().equals("pause", true) }}"
+    }
+
+
+    /** Asal animated GIF online (Openverse/Wikimedia) la kar chalao. */
+    private fun showGifTool(queryRaw: String): String {
+        val query = GeminiLiveProtocol.gifSearchQuery(queryRaw)
+        val urls = mutableListOf<String>()
+        // Openverse: no-signup free image search, gif filter.
+        runCatching {
+            val q = java.net.URLEncoder.encode(query, "UTF-8")
+            val json = httpGetText(
+                "https://api.openverse.org/v1/images/?q=$q" +
+                    "&license_type=all&filter_dead=false&page_size=20",
+            )
+            val results = JSONObject(json).optJSONArray("results")
+            if (results != null) {
+                for (i in 0 until results.length()) {
+                    val u = results.getJSONObject(i).optString("url")
+                    if (u.lowercase().contains(".gif")) urls.add(u)
+                }
+            }
+        }
+        // Wikimedia Commons fallback.
+        if (urls.isEmpty()) runCatching {
+            val q = java.net.URLEncoder.encode(
+                "$query filetype:gif", "UTF-8",
+            )
+            val json = httpGetText(
+                "https://commons.wikimedia.org/w/api.php?action=query" +
+                    "&generator=search&gsrsearch=$q&gsrnamespace=6" +
+                    "&gsrlimit=20&prop=imageinfo&iiprop=url" +
+                    "&format=json",
+            )
+            val pages = JSONObject(json).optJSONObject("query")
+                ?.optJSONObject("pages")
+            pages?.keys()?.forEach { k ->
+                val info = pages.getJSONObject(k)
+                    .optJSONArray("imageinfo")?.optJSONObject(0)
+                val u = info?.optString("url").orEmpty()
+                if (u.lowercase().endsWith(".gif")) urls.add(u)
+            }
+        }
+        GeminiLiveLog.log(
+            "Show GIF: query='$query' candidates=${urls.size}",
+        )
+        for (url in urls.take(6)) {
+            val bytes = runCatching { httpGetBytes(url, 6_000_000) }
+                .getOrNull() ?: continue
+            val isGif = bytes.size > 6 &&
+                String(bytes, 0, 6, Charsets.US_ASCII)
+                    .startsWith("GIF8")
+            if (!isGif) continue
+            val shown = gifOverlay?.showGif(bytes) == true
+            GeminiLiveLog.log(
+                "Show GIF: url=$url bytes=${bytes.size} shown=$shown",
+            )
+            if (shown) {
+                return "ASAL ANIMATED GIF screen par chala diya " +
+                    "('$query', ${bytes.size} bytes, verify shown=true). " +
+                    "Emoji sticker nahi hai. Done bolo."
+            }
+        }
+        return "GIF NAHI MILA: '$query' ki asal animated GIF online " +
+            "nahi mili/chali. Dusra query try karo ya user ko batao, " +
+            "emoji sticker ko GIF mat bolo."
+    }
+
+    private fun httpGetText(url: String): String =
+        String(httpGetBytes(url, 2_000_000), Charsets.UTF_8)
+
+    private fun httpGetBytes(url: String, maxBytes: Int): ByteArray {
+        val conn = java.net.URL(url).openConnection()
+            as java.net.HttpURLConnection
+        conn.connectTimeout = 8000
+        conn.readTimeout = 12000
+        conn.setRequestProperty("User-Agent", "FreePilotLive/1.1.5")
+        conn.inputStream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16384)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                if (out.size() > maxBytes) break
+            }
+            return out.toByteArray()
+        }
+    }
+
+    /** Confusion par sawal screen box mein, guess nahi. */
+    private fun askUserTool(question: String, options: String): String {
+        if (question.isBlank()) return "sawal khali hai"
+        awaitingUserAnswer = true
+        val body = if (options.isNotBlank()) {
+            question.trim() + "\n\nOptions: " + options.trim() +
+                "\nBol kar jawab do."
+        } else {
+            question.trim() + "\n\nBol kar jawab do."
+        }
+        lastAnswerTitle = "Sawal"
+        lastAnswerText = body
+        answerBox?.show("Sawal", body, 60)
+        GeminiLiveLog.log("Ask user box: ${question.take(120)}")
+        return "SAWAL SCREEN BOX MEIN DIKHA DIYA: '$question' " +
+            "Ab ruk jao, guess mat karo, user ke bol kar jawab ka " +
+            "wait karo. Jawab aye tab hi aage kaam karo."
+    }
+
+    /**
+     * Top-nav/chips row side scroll asal: row pehchano, semantic
+     * scroll ya poori row drag, items badle verify, target chip
+     * dhund kar tap. Purana blind swipe feed par lagta tha.
+     */
+    private fun horizontalScrollTool(
+        direction: String, index: Int, amount: String, target: String,
+    ): String {
+        val dir = if (direction.trim().lowercase() == "right") {
+            "right"
+        } else "left"
+        fun rowItems(snap: List<SnapshotElement>): List<String> =
+            GeminiLiveProtocol.detectChipRows(
+                summaries(snap), screenW, screenH,
+            ).firstOrNull()?.items?.map { it.label } ?: emptyList()
+        fun swipeRowOnce(): Boolean {
+            val snap = captureSnapshot()
+            val rows = GeminiLiveProtocol.detectChipRows(
+                summaries(snap), screenW, screenH,
+            )
+            val row = rows.firstOrNull { r ->
+                r.index == index || r.items.any { it.index == index }
+            } ?: rows.firstOrNull()
+            val beforeItems = row?.items?.map { it.label } ?: emptyList()
+            // Semantic scroll pehle (container node).
+            val container = row?.let { r ->
+                snap.firstOrNull {
+                    it.index == r.index && it.node.nodeInfo.isScrollable
+                }
+            }
+            if (container != null) {
+                val action = if (dir == "left") {
+                    AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                } else {
+                    AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                }
+                val ok = runCatching {
+                    container.node.nodeInfo.performAction(action)
+                }.getOrDefault(false)
+                Thread.sleep(350)
+                val after = rowItems(captureSnapshot())
+                GeminiLiveLog.log(
+                    "Top-nav row semantic scroll dir=$dir ok=$ok " +
+                        "itemsBefore=$beforeItems itemsAfter=$after",
+                )
+                if (ok && after != beforeItems) return true
+            }
+            // Gesture: poori row par ahista drag (fling nahi).
+            val rect = row?.rect ?: if (index > 0) {
+                snap.firstOrNull { it.index == index }?.intRect()
+            } else null
+            val (from, to) = GeminiLiveProtocol.horizontalScrollPoints(
+                rect, dir, screenW, screenH, amount,
+            )
+            cursor?.followSwipe(from.x, from.y, to.x, to.y, 340)
+            val ok = dispatchGestureAwait(from.x, from.y, to.x, to.y, 340)
+            Thread.sleep(350)
+            val after = rowItems(captureSnapshot())
+            GeminiLiveLog.log(
+                "Top-nav row swipe dir=$dir rowIndex=${row?.index} " +
+                    "y=${from.y} ok=$ok itemsBefore=$beforeItems " +
+                    "itemsAfter=$after",
+            )
+            return ok && (after != beforeItems || beforeItems.isEmpty())
+        }
+        if (target.isNotBlank()) {
+            repeat(7) { step ->
+                val snap = captureSnapshot()
+                val chip = GeminiLiveProtocol.findChip(
+                    target, summaries(snap),
+                )
+                val chipEl = chip?.let { c ->
+                    snap.firstOrNull { it.index == c.index }
+                }
+                if (chip != null && chipEl != null) {
+                    val r = performTap(
+                        chipEl, false, "Chip target '${chip.label}'",
+                    )
+                    GeminiLiveLog.log(
+                        "Top-nav target '$target' step=$step " +
+                            "chip=${chip.index}:'${chip.label}' tap=$r",
+                    )
+                    return "TOP-NAV CHIP '${chip.label}' mil gaya " +
+                        "(${step} scroll baad) aur tap kiya: $r " +
+                        "Fresh list se verify karo sahi category " +
+                        "khuli, phir agla kaam karo."
+                }
+                if (!swipeRowOnce()) {
+                    GeminiLiveLog.log(
+                        "Top-nav target '$target' step=$step row " +
+                            "nahi hili, retry",
+                    )
+                }
+            }
+            val items = rowItems(captureSnapshot())
+            return "CHIP '$target' 7 scroll baad bhi nahi mila. " +
+                "Ab dikhne wale chips: $items. Dusri direction ya " +
+                "search use karo, vertical scroll mat karo."
+        }
+        var moved = swipeRowOnce()
+        if (!moved) moved = swipeRowOnce()
+        val items = rowItems(captureSnapshot())
+        return if (moved) {
+            "side scrolled $dir, naye chips: $items. " +
+                "Matluba chip tap karo expect ke sath."
+        } else {
+            "SIDE SCROLL NAHI HUA: row nahi hili. Chips ab: $items. " +
+                "scroll_horizontal(target='<chip naam>') use karo."
+        }
+    }
+
     private fun executeTool(name: String, args: JSONObject): String {
         // User khud screen touch kar raha ho to agent ke taps ruk jayen.
         val pauseLeft = userTouchPauseUntilMs - System.currentTimeMillis()
@@ -2537,11 +2810,14 @@ class GeminiLiveService : Service() {
         }
         // Media chal raha ho to type/tap repeat roko (MX/any player).
         run {
-            val am = getSystemService(Context.AUDIO_SERVICE)
-                as? AudioManager
+            val targetLabel = if (name == "tap_element") {
+                captureSnapshot().firstOrNull {
+                    it.index == args.optInt("index", -1)
+                }?.label ?: args.optString("expect", "")
+            } else ""
             GeminiLiveProtocol.mediaRepeatBlock(
-                taskInstruction, name, am?.isMusicActive == true,
-                successfulActionsThisTask,
+                taskInstruction, name, mediaPlayingState().first,
+                successfulActionsThisTask, targetLabel,
             )?.let { block ->
                 GeminiLiveLog.log("Media repeat guard: $name roka")
                 return block
@@ -2608,9 +2884,16 @@ class GeminiLiveService : Service() {
                     args.optString("amount", "bara"),
                 )
                 "open_settings" -> openSettings(args.optString("section"))
-                "scroll_horizontal" -> scrollTool(
-                    args.optString("direction", "left"), args.optInt("index", -1),
+                "scroll_horizontal" -> horizontalScrollTool(
+                    args.optString("direction", "left"),
+                    args.optInt("index", -1),
                     args.optString("amount", "bara"),
+                    args.optString("target", ""),
+                )
+                "show_gif" -> showGifTool(args.optString("query"))
+                "ask_user" -> askUserTool(
+                    args.optString("question"),
+                    args.optString("options"),
                 )
                 "swipe" -> {
                     val x1 = GeminiLiveProtocol.relativeToPixel(args.optInt("x1"), screenW)
@@ -2741,6 +3024,7 @@ class GeminiLiveService : Service() {
                 "draw_line" -> drawArrowLine(args, arrow = false)
                 "clear_drawings" -> {
                     drawing?.clear()
+                    gifOverlay?.hide()
                     "drawing mita di"
                 }
                 "save_annotated_screenshot" -> saveAnnotatedScreenshot()
@@ -3346,15 +3630,16 @@ class GeminiLiveService : Service() {
         )
         // Play/pause toggle loop guard: state verify karke roko.
         run {
-            val am = getSystemService(Context.AUDIO_SERVICE)
-                as? AudioManager
+            val (playing, evidence) = mediaPlayingState()
             GeminiLiveProtocol.mediaToggleBlock(
-                taskInstruction, element.label,
-                am?.isMusicActive == true,
+                taskInstruction,
+                element.label + " " +
+                    (element.node.nodeInfo.viewIdResourceName ?: ""),
+                playing,
             )?.let { block ->
                 GeminiLiveLog.log(
-                    "Media toggle guard: musicActive=" +
-                        "${am?.isMusicActive} label='${element.label}'",
+                    "Media toggle guard: playing=$playing $evidence " +
+                        "label='${element.label}'",
                 )
                 return block
             }
@@ -3489,6 +3774,36 @@ class GeminiLiveService : Service() {
                 "${best.source}) bounds=${rect.left},${rect.top}," +
                 "${rect.right},${rect.bottom} nodeOk=$nodeOk screenChanged=$changed",
         )
+
+        // Toggle (play/pause/checkable): EK attempt hi. Screen hash
+        // na badle to escalation gestures play->pause->play loop
+        // banate thay (MX/YouTube asal wajah). State verify karo.
+        val isToggle = !longPress && (
+            GeminiLiveProtocol.isPlayPauseToggle(
+                element.label, element.node.nodeInfo.viewIdResourceName,
+            ) || element.node.nodeInfo.isCheckable
+            )
+        if (isToggle) {
+            if (!nodeOk) {
+                cursor?.moveToAndPulse(best.x, best.y)
+                val done = dispatchGestureAwait(
+                    best.x, best.y, best.x, best.y,
+                    GeminiLiveProtocol.TAP_DURATION_MS,
+                )
+                attempts.add("toggle-gesture(done=$done)")
+            }
+            Thread.sleep(700)
+            val (playing, evidence) = mediaPlayingState()
+            GeminiLiveLog.log(
+                "Toggle tap ek dafa: '${element.label}' " +
+                    "playing=$playing $evidence attempts=$attempts",
+            )
+            return "TAP KAAM KIYA: toggle '${element.label}' EK " +
+                "dafa tap, media state verify: " +
+                (if (playing) "PLAYING chal raha hai" else "PAUSED hai") +
+                " ($evidence). Dobara tap KABHI mat karo, " +
+                "warna ulta ho jayega. Kaam ho to done bolo."
+        }
 
         // Escalation: real gestures at best point, center, quarter points.
         // Stop as soon as the screen changes; max 3 gesture attempts.
@@ -6386,63 +6701,134 @@ class GeminiLiveService : Service() {
      * top-right jagah, phir Playback speed, exact value verify.
      */
     private fun playerSpeed(value: String): String {
+        fun pollMenu(timeoutMs: Long): List<SnapshotElement> {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            var snap = captureSnapshot()
+            while (System.currentTimeMillis() < deadline) {
+                val has = snap.any {
+                    GeminiLiveProtocol.isSpeedRowLabel(it.label) ||
+                        GeminiLiveProtocol.speedLabelMatches(
+                            it.label, value,
+                        )
+                }
+                if (has) return snap
+                Thread.sleep(180)
+                snap = captureSnapshot()
+            }
+            return snap
+        }
         repeat(3) { attempt ->
-            // Reveal: video center tap, foran gear dhundo/tap.
-            gestureTapAt(screenW / 2, screenH / 3, "Player reveal")
-            Thread.sleep(250)
-            val snap = captureSnapshot()
-            val gear = snap.firstOrNull {
-                val l = it.label.lowercase()
-                val v = it.node.nodeInfo.viewIdResourceName
-                    ?.lowercase() ?: ""
-                "settings" in l || "gear" in l || "more options" in l ||
-                    "settings" in v || "overflow" in v
+            var snap = captureSnapshot()
+            // Menu pehle se khula ho to reveal tap nahi (controls
+            // band/pause ho jata tha).
+            var pick = snap.firstOrNull {
+                GeminiLiveProtocol.speedLabelMatches(it.label, value) &&
+                    it.label.length <= 12
             }
-            if (gear != null) {
-                val r = effectiveRect(gear)
-                gestureTapAt(r.centerX(), r.centerY(), "Player gear")
-            } else {
-                // Known jagah: player top-right gear area.
-                gestureTapAt(
-                    (screenW * 0.92).toInt(), (screenH * 0.10).toInt(),
-                    "Player gear known",
+            if (pick == null) {
+                var gearSum = GeminiLiveProtocol.pickGearCandidate(
+                    summaries(snap), screenH,
                 )
-            }
-            Thread.sleep(600)
-            // Menu: Playback speed row.
-            var menu = captureSnapshot()
-            val speedRow = menu.firstOrNull {
-                "playback speed" in it.label.lowercase() ||
-                    it.label.lowercase().startsWith("speed")
-            }
-            if (speedRow != null) {
-                val r = effectiveRect(speedRow)
-                gestureTapAt(r.centerX(), r.centerY(), "Playback speed")
-                Thread.sleep(600)
-                menu = captureSnapshot()
-            }
-            val pick = menu.firstOrNull {
-                GeminiLiveProtocol.speedLabelMatches(it.label, value)
+                if (gearSum == null) {
+                    // Reveal: video ke upar wale hisse tap, center
+                    // nahi (center play/pause toggle hai).
+                    gestureTapAt(
+                        screenW / 2, (screenH * 0.16).toInt(),
+                        "Player reveal",
+                    )
+                    Thread.sleep(300)
+                    snap = captureSnapshot()
+                    gearSum = GeminiLiveProtocol.pickGearCandidate(
+                        summaries(snap), screenH,
+                    )
+                }
+                val gear = gearSum?.let { g ->
+                    snap.firstOrNull { it.index == g.index }
+                }
+                if (gear != null) {
+                    val r = effectiveRect(gear)
+                    gestureTapAt(r.centerX(), r.centerY(), "Player gear")
+                } else {
+                    gestureTapAt(
+                        (screenW * 0.92).toInt(),
+                        (screenH * 0.08).toInt(), "Player gear known",
+                    )
+                }
+                var menu = pollMenu(1600)
+                val speedRow = menu.firstOrNull {
+                    GeminiLiveProtocol.isSpeedRowLabel(it.label)
+                }
+                if (speedRow != null) {
+                    val r = effectiveRect(speedRow)
+                    gestureTapAt(
+                        r.centerX(), r.centerY(), "Playback speed",
+                    )
+                    menu = pollMenu(1600)
+                }
+                pick = menu.firstOrNull {
+                    GeminiLiveProtocol.speedLabelMatches(
+                        it.label, value,
+                    ) && it.label.length <= 16
+                }
+                // Slider wala speed menu: SeekBar par proportion tap.
+                if (pick == null) {
+                    val slider = menu.firstOrNull {
+                        it.node.className.contains(
+                            "SeekBar", ignoreCase = true,
+                        ) || it.node.nodeInfo.viewIdResourceName
+                            ?.contains("speed", ignoreCase = true) == true
+                    }
+                    if (slider != null) {
+                        val r = effectiveRect(slider)
+                        val frac = ((value.toFloatOrNull() ?: 2f) /
+                            2f).coerceIn(0f, 1f)
+                        val x = r.left + (r.width() * frac).toInt()
+                        gestureTapAt(x, r.centerY(), "Speed slider")
+                        Thread.sleep(600)
+                        GeminiLiveLog.log(
+                            "Player speed slider: value=$value " +
+                                "attempt=${attempt + 1}",
+                        )
+                        return "VIDEO SPEED $value slider se set ki " +
+                            "(verify screen par speed label dekho). " +
+                            "Done bolo, controls dobara mat chhedo."
+                    }
+                }
             }
             if (pick != null) {
                 val r = effectiveRect(pick)
                 gestureTapAt(r.centerX(), r.centerY(), "Speed $value")
-                Thread.sleep(500)
+                Thread.sleep(700)
+                val after = captureSnapshot()
+                val menuGone = after.none {
+                    GeminiLiveProtocol.isSpeedRowLabel(it.label)
+                }
                 GeminiLiveLog.log(
                     "Player speed: value=$value attempt=${attempt + 1} " +
-                        "label='${pick.label}'",
+                        "label='${pick.label}' menuGone=$menuGone",
                 )
-                return "VIDEO SPEED $value set ho gayi (menu mein " +
-                    "'${pick.label}' exact tap, verify screen dekho). " +
-                    "Done bolo, controls ko dobara mat chhedo."
+                return "VIDEO SPEED $value set ho gayi ('${pick.label}' " +
+                    "exact tap, menu band verify=$menuGone). Done " +
+                    "bolo, controls dobara mat chhedo."
             }
             GeminiLiveLog.log(
-                "Player speed attempt ${attempt + 1}: menu/speed " +
-                    "nahi mila, dobara reveal+gear",
+                "Player speed attempt ${attempt + 1}: gear/menu/" +
+                    "speed nahi mila labels=" +
+                    captureSnapshot().take(14).joinToString {
+                        it.label.take(24)
+                    },
             )
+            // Menu adhoora khula ho to back karke saaf retry.
+            runCatching {
+                GestureController.performGlobalAction(
+                    AccessibilityService.GLOBAL_ACTION_BACK,
+                )
+            }
+            Thread.sleep(400)
         }
-        return "PLAYER SPEED NAHI HUI: 3 dafa reveal+gear try kiya, " +
-            "speed menu nahi khula. Screen dekh kar batao, done mat bolo."
+        return "PLAYER SPEED NAHI HUI: 3 dafa reveal+gear+menu try " +
+            "kiya. ask_user se user ko batao ya screen dekh kar " +
+            "gear khud tap karo, done mat bolo."
     }
 
     private fun drawCircle(args: JSONObject): String {
@@ -7115,6 +7501,8 @@ class GeminiLiveService : Service() {
         cursor = null
         answerBox?.hide()
         answerBox = null
+        gifOverlay?.hide()
+        gifOverlay = null
         drawing?.hide()
         drawing = null
         // Restore whatever overlay state the user had before Live.

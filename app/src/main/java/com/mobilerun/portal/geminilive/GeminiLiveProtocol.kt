@@ -89,9 +89,9 @@ object GeminiLiveProtocol {
             "24) DOWNLOAD SABAR + COMPLETION VERIFY: Download ka koi bhi task ho (image, video, file, app, document) to download button tap karke khush mat ho jao aur done mat bolo. Tap ke baad LAZMI wait_for_download tool call karo; wo download mukammal honay tak wait karega, progress log mein dikhega, aur sirf file verify hone par success dega. 'DOWNLOAD ABHI MUKAMMAL NAHI' aye to dobara wait_for_download call karo. Download fail ho to wajah bata kar ek dafa dobara try karo. Yehi usool har kaam par hai: tap karna kaam mukammal nahi hota, result screen par verify karo (message gaya, image save hui, video chal raha hai, file aa gayi) tab hi done bolo.\n" +
             "25) APNI APP + DONE IMAANDARI: Task ke doran apni FreePilot Live app kabhi mat kholo, task wali app mein hi raho; user specifically apni app/settings kholne ko kahe tab hi. Done sirf asal task mukammal honay par bolo; adhoora kaam done claim karna jhoot hai, pehle kaam poora karo ya wajah batao.\n" +
             "26) HAMESHA JAGTA: Live ON ho to tum kabhi sotay nahi. Khamoshi ho ya kaam chal raha ho, hamesha sunte aur dekhte raho jab tak user khud Stop na kare ya rukne ko na kahe.\n" +
-            "21) PASTE/LONG-PRESS/SIDE-SCROLL/MENU: Paste ka button screen par dikhe to pehle wo tap karo; text na aye to field par long press karke Paste option chuno; phir bhi na ho to paste tool (direct chat/search box mein paste) use karo. Copy/paste/select/share/delete jaise options aksar LONG PRESS se khulte hain: element par long_press_element karo, naye options ki list toolResponse mein ayegi, sahi option tap karo. Side scroll: top navigation tabs, Facebook stories/shortcuts row, chips row mein matluba cheez na dikhe to scroll_horizontal(direction='left' ya 'right', index=row ka) se side scroll karke dhundo, vertical scroll se waqt zaya mat karo. Teen dots (⋮), hamburger (☰) ya profile icon mein options chhupe hote hain, khaas kar Facebook jaise apps mein: pehle wo tap karo, phir nayi element list se option chuno.\n" +
+            "21) PASTE/LONG-PRESS/SIDE-SCROLL/MENU: Paste ka button screen par dikhe to pehle wo tap karo; text na aye to field par long press karke Paste option chuno; phir bhi na ho to paste tool (direct chat/search box mein paste) use karo. Copy/paste/select/share/delete jaise options aksar LONG PRESS se khulte hain: element par long_press_element karo, naye options ki list toolResponse mein ayegi, sahi option tap karo. Side scroll: top navigation/chips row mein matluba chip na dikhe to scroll_horizontal(target='chip naam') call karo, tool khud row pehchan kar scroll karke chip dhund tap karega; vertical scroll kabhi nahi. Confusion ho/kaam na ho/user se poochna ho to guess mat karo, ask_user(question, options) se sawal screen box mein dikhao aur jawab ka wait karo. Teen dots (⋮), hamburger (☰) ya profile icon mein options chhupe hote hain, khaas kar Facebook jaise apps mein: pehle wo tap karo, phir nayi element list se option chuno.\n" +
             "20) KEYBOARD/PASTE/TOUCH/MIC: Task ke doran FreePilot Keyboard (chhoti patti) chalega taake input location na hile; user apna keyboard mange to switch_keyboard(to=user) foran. Likhna/paste hamesha poora text ek sath type_text/paste tool se, digit/harf ek ek karke kabhi nahi. Paste fail ho to type_text se wahi text likh do. User khud screen touch kare to agent ruk jata hai, tum bhi naye tap mat karo jab tak screen settle na ho. User beech mein bolay to foran ruk kar suno, us ki nayi baat puranay task se ahem hai. Best tareeqa: Gemini 4 Live model + Smart frame mode + element number se tap + dedicated tools.\n" +
-            "19) SCREEN PAR LIKHNA/DRAWING: Screen/camera par likho=draw_text 0-1000 coords, number bhi draw (calculator kabhi nahi). Style style=3d style=box colorful, font wahi jo bola. Face ke upar chhota 36-48, center kabhi nahi, rotated ho to rotation do. Lamba text wrap/fit khud. Animate/sticker/GIF bola ho to draw_text emoji animation=dance/bounce/pulse bara, dancing cat=🐱 dance. Touch/agent tap block nahi. sir ke upar hand bana do misal hai. Mita do=clear_drawings, save=save_annotated_screenshot.\n" +
+            "19) SCREEN PAR LIKHNA/DRAWING: Screen/camera par likho=draw_text 0-1000 coords, number bhi draw (calculator kabhi nahi). Style style=3d style=box colorful, font wahi jo bola. Face ke upar chhota 36-48, center kabhi nahi, rotated ho to rotation do. Lamba text wrap/fit khud. Animate/sticker/GIF bola ho to draw_text emoji animation=dance/bounce/pulse bara, dancing cat/meme/GIF=show_gif(query) asal animated GIF, emoji sticker nahi. Touch/agent tap block nahi. sir ke upar hand bana do misal hai. Mita do=clear_drawings, save=save_annotated_screenshot.\n" +
             "27) CORRECTION FIRST PRIORITY (sab se upar): Kaam ke doran user kuch bolay, khaas kar correction (\u2018galat kar rahe ho\u2019, \u2018is tarah karo\u2019, \u2018nahi, ye likho\u2019, \u2018ruk jao, pehle ye\u2019) to FORAN ruko, purana galat kaam/repetition band karo, correction suno aur wahi naya tareeqa apnao. User ki correction hamesha puranay task se first priority hai. Wahi galat cheez dobara repeat karna MANA hai. Typing galat ho gayi ho aur user correction de to galat text clear karke sahi text likho aur verify karo. Correction ke baad status/ek line mein batao correction sun li, phir corrected kaam continue karo.\n" +
             "28) FORM/EMAIL FIELD SAMAJH: Element list mein input field ke sath us ka purpose ata hai [input:TO], [input:SUBJECT], [input:BODY], [input:SEARCH], [input:MESSAGE]. Email address (jis mein @ ho) SIRF To/Recipients field mein likho. Lamba content/message SIRF Body/Compose field mein. Subject chhota title hota hai. Field par tap/type se pehle label/hint/purpose parho. Galat field mein likh diya ho to khud pehchano, wahan se hata kar sahi field mein likho. Send/Submit dabane se PEHLE verify_fields tool call karo; wo To/Subject/Body parh kar check karega aur ulta likha ho to khud theek karega. GALAT FIELD wala result aye to wahi text sahi field mein likho, galat cheez submit KABHI mat karo. Har form mein submit se pehle screen parh kar self-check: sahi field, sahi value, sahi button. Issue aye to khud fix karo, user ko pareshan mat karo.\n" +
             "29) APP EXACT PEHCHAN: App naam bilkul exact samjho. Instagram aur Threads alag apps hain; IG ka matlab Instagram hai, Threads ka matlab sirf Threads. Chrome aur Chrome Beta alag, Camera (original/Moto) aur GCam/Google Camera alag. Jo naam user bolay wahi app kholo; exact app na ho to matching naam wali installed app khul jayegi (YouTube na ho to YouTube Gold, Instagram na ho to AGInsta) — open_app khud matching dhundta hai, tum bas user wala naam bhejo. 'App phone mein nahi hai' SIRF tab bolo jab open_app result khud ye kahe; apne andazay se kabhi nahi. open_app result mein khuli hui app ka naam/package verify hota hai; galat app khulne ka result aye to foran wapas ja kar sahi app kholo khud.\n" +
@@ -260,15 +260,16 @@ object GeminiLiveProtocol {
             ),
             fn(
                 "scroll_horizontal",
-                "Fast scroll a row sideways: top navigation tabs, Facebook " +
-                    "stories/shortcuts row, chips. direction left reveals " +
-                    "items on the right. Optional index of the row/container. " +
-                    "amount='bara' (default) or 'chhota'.",
+                "Scroll top navigation/chips row sideways. BEST: " +
+                    "target='chip/tab naam' do, tool khud row scroll " +
+                    "karke target dhund kar tap verify karega. " +
+                    "direction left reveals items on the right.",
                 JSONObject()
                     .put("direction", prop("STRING", "left or right"))
                     .put("index", prop("INTEGER", "Optional row/container index"))
+                    .put("target", prop("STRING", "Chip/tab naam jo dhundna hai"))
                     .put("amount", prop("STRING", "bara (default), chhota or dhundo")),
-                listOf("direction"),
+                emptyList(),
             ),
             fn(
                 "open_settings",
@@ -624,6 +625,28 @@ object GeminiLiveProtocol {
                     .put("title", prop("STRING", "Optional short title")),
                 listOf("text"),
             ),
+            fn(
+                "ask_user",
+                "Confusion ho, kaam na ho raha ho ya user se poochna " +
+                    "ho to sawal screen par box mein dikhao. Guess " +
+                    "mat karo. Jawab user bol kar dega, wait karo.",
+                JSONObject()
+                    .put("question", prop("STRING", "Sawal user ki language mein"))
+                    .put("options", prop("STRING", "Options comma se, optional")),
+                listOf("question"),
+            ),
+            fn(
+                "show_gif",
+                "Asal animated GIF/meme online la kar screen par " +
+                    "chalao. Dancing cat, meme, GIF bola jaye to yehi " +
+                    "tool, emoji sticker kabhi nahi.",
+                JSONObject().put(
+                    "query", prop("STRING", "GIF topic, e.g. dancing cat"),
+                ),
+                listOf("query"),
+            ),
+
+
             fn(
                 "save_answer",
                 "Save the last shown answer to a note/file in " +
@@ -1228,6 +1251,11 @@ object GeminiLiveProtocol {
                 else -> 0
             }
         }
+        // Top-nav/chips (YouTube categories, MX tabs) cap se bahar
+        // gir jate thay, model ko row dikhti hi nahi thi.
+        if (e.clickable && r != null && r.top in 0..520 &&
+            r.height in 36..220 && r.width in 50..700
+        ) score += 550
         if (e.scrollable) score -= 300
         if (e.label.isNotBlank()) score += 50
         return score
@@ -1551,6 +1579,19 @@ object GeminiLiveProtocol {
         if (elements.size > maxItems) {
             sb.append("\n...and ").append(elements.size - maxItems).append(" more")
         }
+        // Top-nav/chip row wazeh batao: model vertical scroll na kare.
+        if (screenW > 0 && screenH > 0) {
+            detectChipRows(elements, screenW, screenH).take(2)
+                .forEach { row ->
+                    sb.append("\nTOP-NAV/CHIP ROW side-scroll wali hai: ")
+                        .append("scroll_horizontal(target='<chip naam>') ")
+                        .append("ya index=").append(row.index)
+                        .append(" items=[")
+                        .append(row.items.joinToString(", ") {
+                            "${it.index}:${it.label.take(24)}"
+                        }).append("]")
+                }
+        }
         // Camera screen ho to front/back state wazeh likho, model ko
         // andaza na lagana pade ke konsa camera khula hai.
         val cam = cameraState(elements)
@@ -1566,6 +1607,138 @@ object GeminiLiveProtocol {
             }
         }
         return sb.toString()
+    }
+
+
+    // ---- Top-nav / chip row pehchan (1.1.5) ----
+    // Wajah scroll fail: default swipe screen ke 15% par (YouTube
+    // chips ke NEECHE video feed par), chip index mile to swipe ek
+    // chip ke andar chhota sa, container cap se bahar, verify/retry
+    // bilkul nahi. Ab row pehchano, poori row par drag, target chip
+    // dhund kar tap verify.
+
+    data class ChipRow(
+        val index: Int,
+        val rect: IntRect,
+        val items: List<ElementSummary>,
+    )
+
+    fun detectChipRows(
+        elements: List<ElementSummary>, screenW: Int, screenH: Int,
+    ): List<ChipRow> {
+        if (screenW <= 0 || screenH <= 0) return emptyList()
+        val cands = dedupeElements(elements).filter { e ->
+            val r = e.rect ?: return@filter false
+            e.clickable && e.label.isNotBlank() &&
+                r.height in 36..220 && r.width in 50..700 &&
+                r.top >= 0 && r.top < screenH * 45 / 100
+        }.sortedWith(compareBy({ it.rect!!.centerY }, { it.rect!!.left }))
+        val groups = mutableListOf<MutableList<ElementSummary>>()
+        for (e in cands) {
+            val cy = e.rect!!.centerY
+            val g = groups.firstOrNull {
+                kotlin.math.abs(it.first().rect!!.centerY - cy) <= 44
+            }
+            if (g != null) g.add(e) else groups.add(mutableListOf(e))
+        }
+        return groups.mapNotNull { g ->
+            val items = g.sortedBy { it.rect!!.left }
+            if (items.size < 3) return@mapNotNull null
+            if (items.map { it.label.trim().lowercase() }
+                    .distinct().size < 3
+            ) return@mapNotNull null
+            val left = items.minOf { it.rect!!.left }
+            val right = items.maxOf { it.rect!!.right }
+            if (right - left < screenW * 55 / 100) return@mapNotNull null
+            val top = items.minOf { it.rect!!.top }
+            val bottom = items.maxOf { it.rect!!.bottom }
+            val cy = (top + bottom) / 2
+            // Scrollable container wahi row ho to us ka index (semantic
+            // ACTION_SCROLL usi par chalega), warna pehla chip.
+            val container = elements.firstOrNull { e ->
+                val r = e.rect ?: return@firstOrNull false
+                e.scrollable && r.width > screenW * 70 / 100 &&
+                    r.height < screenH * 18 / 100 &&
+                    kotlin.math.abs(r.centerY - cy) <= 70
+            }
+            ChipRow(
+                container?.index ?: items.first().index,
+                IntRect(left, top, right, bottom), items,
+            )
+        }.sortedBy { it.rect.top }
+    }
+
+    /** Target chip exact/contains match, row items pehle. */
+    fun findChip(
+        target: String, elements: List<ElementSummary>,
+    ): ElementSummary? {
+        val t = target.trim().lowercase()
+        if (t.isEmpty()) return null
+        val pool = dedupeElements(elements).filter {
+            it.clickable && it.label.isNotBlank()
+        }
+        return pool.firstOrNull { it.label.trim().lowercase() == t }
+            ?: pool.firstOrNull {
+                it.label.trim().lowercase().contains(t) ||
+                    t.contains(it.label.trim().lowercase())
+            }
+    }
+
+    /** Play/pause toggle button pehchan label+viewId se. */
+    fun isPlayPauseToggle(label: String, viewId: String? = null): Boolean {
+        val hay = (label + " " + (viewId ?: "")).lowercase()
+            .replace('_', ' ').replace('/', ' ')
+        if (hay.contains("playback speed") || hay.contains("speed")) {
+            return false
+        }
+        return Regex("""\b(play|pause)\b""").containsMatchIn(hay) ||
+            label.trim() in setOf("▶", "⏸", "⏯", "►", "❚❚")
+    }
+
+    /**
+     * Media asal chal raha hai? Pause button dikhna = chal raha
+     * (dabane se pause hoga), isMusicActive, dono mein se koi.
+     */
+    fun inferMediaPlaying(
+        musicActive: Boolean, labels: List<String>,
+    ): Boolean {
+        if (musicActive) return true
+        return labels.any {
+            val l = it.trim().lowercase()
+            l == "pause" || l.startsWith("pause ") ||
+                it.trim() in setOf("⏸", "❚❚")
+        }
+    }
+
+    /**
+     * Music ke doran mic gate: gana poora server VAD ko jata tha,
+     * VAD usay user ki baat samajhta, model ka response band.
+     * Song baseline seekho, us se tez awaz = user bol raha hai,
+     * tab mic kholo + song duck, warna silence bhejo.
+     */
+    class MusicMicGate {
+        private var baseline = 0.0
+        private var loudChunks = 0
+        private var openUntilMs = 0L
+        fun shouldSend(rms: Double, nowMs: Long): Boolean {
+            if (nowMs < openUntilMs) {
+                if (rms > baseline * 1.3 + 500) {
+                    openUntilMs = nowMs + 3000
+                }
+                return true
+            }
+            baseline = if (baseline <= 0) rms
+            else baseline * 0.92 + rms * 0.08
+            val speech = rms > baseline * 1.45 + 700 && rms > 1100
+            loudChunks = if (speech) loudChunks + 1 else 0
+            if (loudChunks >= 2) {
+                loudChunks = 0
+                openUntilMs = nowMs + 3000
+                return true
+            }
+            return false
+        }
+        fun isOpen(nowMs: Long): Boolean = nowMs < openUntilMs
     }
 
     // ---- Camera front/back pehchan (1.0.2, pure + tested) ----
@@ -3769,19 +3942,14 @@ object GeminiLiveProtocol {
     ): String? {
         val lower = instruction.lowercase()
         val label = buttonLabel.lowercase().trim()
-        val isPlayPause = label in setOf(
-            "play", "pause", "play video", "pause video",
-            "play/pause", "▶", "⏸", "⏯",
-        ) || label.contains("play") && label.length < 20 ||
-            label.contains("pause") && label.length < 20
-        if (!isPlayPause) return null
-        val wantsPlay = listOf(
-            "chalao", "chala do", "play karo", "play kar do",
-            "gana lagao", "music lagao", "song lagao", "suno",
-        ).any { lower.contains(it) }
+        if (!isPlayPauseToggle(buttonLabel)) return null
         val wantsPause = listOf(
-            "pause", "band kar do", "rok do", "stop karo",
-            "gana band", "music band",
+            "pause", "band kar", "rok do", "stop",
+            "gana band", "music band", "video band",
+        ).any { lower.contains(it) }
+        val wantsPlay = !wantsPause && listOf(
+            "chalao", "chala", "play", "gana", "music", "song",
+            "video", "suno", "lagao", "mx", "youtube",
         ).any { lower.contains(it) }
         if (wantsPlay && musicActive) {
             return "MUSIC CHAL RAHA HAI verify ho gaya (media " +
@@ -3804,28 +3972,37 @@ object GeminiLiveProtocol {
      */
     fun mediaRepeatBlock(
         instruction: String, tool: String, musicActive: Boolean,
-        successfulActions: Int,
+        successfulActions: Int, targetLabel: String = "",
     ): String? {
         if (!musicActive || successfulActions < 1) return null
-        if (tool !in setOf(
-                "tap_element", "tap", "type_text", "paste",
-                "long_press_element",
-            )
-        ) {
-            return null
-        }
         val lower = instruction.lowercase()
-        val wantsPlay = listOf(
-            "chalao", "chala do", "play", "gana", "music", "song",
-            "video chal", "mx player",
-        ).any { lower.contains(it) }
         val wantsPause = listOf(
             "pause", "band kar", "rok do", "stop",
         ).any { lower.contains(it) }
-        if (!wantsPlay || wantsPause) return null
-        return "MEDIA CHAL RAHA HAI verify (isMusicActive=true). " +
-            "Type/tap repeat ROKA: dobara dabane se pause ho jayega. " +
-            "Kaam ho gaya, ruk jao aur done bolo."
+        if (wantsPause) return null
+        val mediaTask = listOf(
+            "chalao", "chala", "play", "gana", "music", "song",
+            "video", "mx", "youtube", "player", "suno",
+        ).any { lower.contains(it) }
+        if (!mediaTask) return null
+        // Compound agla step (phir message/download) jaiz hai.
+        val nextStep = listOf(
+            "phir", "then", "download", "share", "whatsapp",
+            "message", "gmail", "bhej",
+        ).any { lower.contains(it) }
+        val block = when (tool) {
+            // Type repeat MX loop ki asal shakal thi.
+            "type_text", "paste" -> !nextStep
+            // Tap sirf play/pause toggle par roko; next/fullscreen/
+            // speed jaiz hain.
+            "tap_element", "tap", "long_press_element" ->
+                isPlayPauseToggle(targetLabel)
+            else -> false
+        }
+        if (!block) return null
+        return "MEDIA CHAL RAHA HAI verify ho gaya. " +
+            "Type/play-pause repeat ROKA: dobara karne se pause/" +
+            "loop hoga. Kaam ho gaya, ruk jao aur done bolo."
     }
 
     fun isUnexpectedNavigation(
@@ -3926,15 +4103,62 @@ object GeminiLiveProtocol {
         return lines
     }
 
-    /** Speed menu label exact match: 2 = 2x/2.0, normal = 1x/Normal. */
+    /** Speed menu label match: 2x, 2.0×, "Speed 2x", normal=1. */
     fun speedLabelMatches(label: String, value: String): Boolean {
-        val l = label.lowercase().replace(" ", "")
+        val l = label.lowercase().replace("×", "x").replace(" ", "")
         val v = value.lowercase().replace(" ", "").removeSuffix("x")
         if (v in setOf("normal", "1", "1.0")) {
-            return l in setOf("normal", "1x", "1.0x", "1")
+            return l in setOf("normal", "1x", "1.0x", "1") ||
+                l.endsWith("normal")
         }
-        return l == "${v}x" || l == v ||
-            (v == "2" && l == "2.0x") || (v == "1.5" && l == "1.50x")
+        val forms = setOf("${v}x", v, "${v}.0x", "${v}.00x")
+        return l in forms || forms.any { l.endsWith(it) }
+    }
+
+    fun isSpeedRowLabel(label: String): Boolean {
+        val l = label.trim().lowercase()
+        return l.contains("playback speed") || l == "speed" ||
+            l.startsWith("speed ") || l.startsWith("speed•") ||
+            l.startsWith("speed·") || l.contains("speed •") ||
+            l.contains("speed ·")
+    }
+
+    /**
+     * Player gear candidate: screen ke upar wale hisse mein settings
+     * icon, list ke more-options (⋮) nahi. Settings label pehle,
+     * phir rightmost.
+     */
+    fun pickGearCandidate(
+        elements: List<ElementSummary>, screenH: Int,
+    ): ElementSummary? {
+        val topLimit = if (screenH > 0) screenH * 30 / 100 else 700
+        val cands = elements.filter { e ->
+            val r = e.rect ?: return@filter false
+            if (r.top > topLimit || r.height > 260) return@filter false
+            val hay = (e.label + " " + (e.viewId ?: "")).lowercase()
+            hay.contains("settings") || hay.contains("gear") ||
+                hay.contains("overflow")
+        }
+        return cands.sortedWith(
+            compareByDescending<ElementSummary> {
+                (it.label + (it.viewId ?: "")).lowercase()
+                    .contains("settings")
+            }.thenByDescending { it.rect?.right ?: 0 },
+        ).firstOrNull()
+    }
+
+    /** GIF search query saaf karo, meme/gif lafz hata kar asal topic. */
+    fun gifSearchQuery(speech: String): String {
+        val stop = setOf(
+            "gif", "meme", "sticker", "dikhao", "show", "karo", "kar",
+            "do", "screen", "par", "pe", "laga", "lagao", "animated",
+            "wala", "wali", "ek", "please", "bhejo",
+        )
+        val words = speech.lowercase()
+            .split(Regex("[^a-z0-9]+")).filter {
+                it.isNotBlank() && it !in stop
+            }
+        return words.joinToString(" ").ifBlank { "funny cat" }
     }
 
     // ---- Exact workflow guards (1.1.4, pure, unit tested) ----
@@ -4068,9 +4292,16 @@ object GeminiLiveProtocol {
         screenH: Int,
         amount: String = "bara",
     ): Pair<TapPoint, TapPoint> {
-        val left = rect?.left ?: (screenW / 10)
-        val right = rect?.right ?: (screenW * 9 / 10)
-        val y = rect?.let { (it.top + it.bottom) / 2 } ?: (screenH * 15 / 100)
+        // Chip ka chhota rect mile to poori row width par drag karo,
+        // ek chip ke andar swipe se row hilti hi nahi thi.
+        val narrow = rect != null && rect.width < screenW * 60 / 100
+        val left = if (rect == null || narrow) screenW / 12 else rect.left
+        val right = if (rect == null || narrow) {
+            screenW * 11 / 12
+        } else rect.right
+        // Default top-nav strip ~10% (15% par video feed tha).
+        val y = rect?.let { (it.top + it.bottom) / 2 }
+            ?: (screenH * 10 / 100)
         val insetFrac = if (isSmallScroll(amount)) 0.30 else 0.08
         val inset = ((right - left) * insetFrac).toInt().coerceAtLeast(10)
         val xStart = right - inset
