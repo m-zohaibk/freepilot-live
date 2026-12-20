@@ -72,6 +72,9 @@ class EyesCursorOverlay(private val context: Context) {
     }
     private var workAngle = 0f
     private var workAnimator: ValueAnimator? = null
+    private var glideAnimator: ValueAnimator? = null
+    private var pressAnimator: ValueAnimator? = null
+    @Volatile private var pendingLatch: CountDownLatch? = null
 
     /** Chhoti ghoomti ring: cursor kaam par hai. Text box nahi. */
     fun setWorking(active: Boolean) {
@@ -139,7 +142,13 @@ class EyesCursorOverlay(private val context: Context) {
     }
 
     fun hide() {
+        pendingLatch?.countDown()
+        pendingLatch = null
         mainHandler.post {
+            glideAnimator?.cancel()
+            glideAnimator = null
+            pressAnimator?.cancel()
+            pressAnimator = null
             blinkRunnable?.let { mainHandler.removeCallbacks(it) }
             blinkRunnable = null
             workAnimator?.cancel()
@@ -147,6 +156,8 @@ class EyesCursorOverlay(private val context: Context) {
             view?.let { runCatching { windowManager.removeView(it) } }
             view = null
             params = null
+            pendingLatch?.countDown()
+            pendingLatch = null
         }
     }
 
@@ -188,23 +199,40 @@ class EyesCursorOverlay(private val context: Context) {
     }
 
     /**
-     * Glide visibly to (x, y) then play the press animation. Blocks the calling
-     * (tool) thread until done so he sees cause and effect before the tap lands.
-     * Total added delay stays under ~450ms.
+     * Glide visibly to (x, y), then play the press ripple asynchronously so
+     * taps fire right as the arrow arrives without blocking 200-750ms on the
+     * ripple animation or stalling on hide().
      */
     fun moveToAndPulse(x: Int, y: Int, holdMs: Long = 0) {
         if (view == null) return
         val latch = CountDownLatch(1)
+        pendingLatch?.countDown()
+        pendingLatch = latch
         mainHandler.post {
+            if (view == null) {
+                latch.countDown()
+                if (pendingLatch === latch) pendingLatch = null
+                return@post
+            }
+            glideAnimator?.cancel()
+            pressAnimator?.cancel()
             val startX = tipX
             val startY = tipY
             val dx = x - startX
             val dy = y - startY
             val distance = hypot(dx, dy)
-            val glideMs = (80 + distance / 14).toLong().coerceIn(80, 160)
+            val glideMs = (50 + distance / 18).toLong().coerceIn(50, 110)
             if (distance > 1f) {
                 lookDx = dx / distance
                 lookDy = dy / distance
+            }
+            var released = false
+            fun releaseOnce() {
+                if (!released) {
+                    released = true
+                    latch.countDown()
+                    if (pendingLatch === latch) pendingLatch = null
+                }
             }
             val glide = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = glideMs
@@ -216,30 +244,36 @@ class EyesCursorOverlay(private val context: Context) {
                     applyPosition()
                 }
             }
+            glideAnimator = glide
             glide.addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: android.animation.Animator) {
+                    releaseOnce()
+                }
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     tipX = x.toFloat()
                     tipY = y.toFloat()
                     lookDx = 0f
                     lookDy = 0f
                     applyPosition()
-                    playPress(holdMs) { latch.countDown() }
+                    releaseOnce()
+                    if (view != null) playPress(holdMs) {}
                 }
             })
             glide.start()
         }
-        latch.await(2, TimeUnit.SECONDS)
+        latch.await(300, TimeUnit.MILLISECONDS)
     }
 
     /** Press pulse in place (tap retry / long-press hold). */
     fun pulseOnly(holdMs: Long = 0) {
         if (view == null) return
-        val latch = CountDownLatch(1)
-        mainHandler.post { playPress(holdMs) { latch.countDown() } }
-        latch.await(2, TimeUnit.SECONDS)
+        mainHandler.post {
+            if (view != null) playPress(holdMs) {}
+        }
     }
 
     private fun playPress(holdMs: Long, done: () -> Unit) {
+        pressAnimator?.cancel()
         animateBlink()
         val press = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 110 + holdMs
@@ -253,11 +287,19 @@ class EyesCursorOverlay(private val context: Context) {
                 view?.invalidate()
             }
         }
+        pressAnimator = press
         press.addListener(object : android.animation.AnimatorListenerAdapter() {
+            override fun onAnimationCancel(animation: android.animation.Animator) {
+                pressScale = 1f
+                rippleRadius = 0f
+                rippleAlpha = 0
+                if (pressAnimator === press) pressAnimator = null
+            }
             override fun onAnimationEnd(animation: android.animation.Animator) {
                 pressScale = 1f
                 rippleRadius = 0f
                 rippleAlpha = 0
+                if (pressAnimator === press) pressAnimator = null
                 view?.invalidate()
                 done()
             }

@@ -83,7 +83,13 @@ class AnswerOverlay(private val context: Context) {
                     alpha = GeminiLiveProtocol.OVERLAY_ALPHA
                 }
                 runCatching { windowManager.addView(tv, params) }
-                view = tv
+                    .onSuccess {
+                        view = tv
+                        val hide = Runnable { hide() }
+                        hideRunnable = hide
+                        mainHandler.postDelayed(hide, 12_000L)
+                    }
+                return@post
             }
             val hide = Runnable { hide() }
             hideRunnable = hide

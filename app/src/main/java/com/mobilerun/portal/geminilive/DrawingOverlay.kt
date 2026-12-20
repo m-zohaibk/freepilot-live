@@ -80,8 +80,25 @@ class DrawingOverlay(private val context: Context) {
         }
     }
 
+    private var animRunning = false
+    private val animRunnable = object : Runnable {
+        override fun run() {
+            val animated = synchronized(items) {
+                items.any { it is Item.Text && it.animation != "none" }
+            }
+            if (animated && view != null) {
+                view?.invalidate()
+                mainHandler.postDelayed(this, 50)
+            } else {
+                animRunning = false
+            }
+        }
+    }
+
     fun hide() {
         mainHandler.post {
+            animRunning = false
+            mainHandler.removeCallbacks(animRunnable)
             view?.let { runCatching { windowManager.removeView(it) } }
             view = null
             windowShown = false
@@ -92,21 +109,12 @@ class DrawingOverlay(private val context: Context) {
     fun add(item: Item) {
         synchronized(items) { items.add(item) }
         ensureWindow()
-        mainHandler.post { view?.invalidate() }
-        if (item is Item.Text && item.animation != "none") {
-            mainHandler.postDelayed(object : Runnable {
-                override fun run() {
-                    val animated = synchronized(items) {
-                        items.any {
-                            it is Item.Text && it.animation != "none"
-                        }
-                    }
-                    if (animated && view != null) {
-                        view?.invalidate()
-                        mainHandler.postDelayed(this, 50)
-                    }
-                }
-            }, 50)
+        mainHandler.post {
+            view?.invalidate()
+            if (item is Item.Text && item.animation != "none" && !animRunning) {
+                animRunning = true
+                mainHandler.postDelayed(animRunnable, 50)
+            }
         }
     }
 
@@ -114,6 +122,8 @@ class DrawingOverlay(private val context: Context) {
         synchronized(items) { items.clear() }
         // Window hi hata do taake screen bilkul free ho jaye.
         mainHandler.post {
+            animRunning = false
+            mainHandler.removeCallbacks(animRunnable)
             view?.let { runCatching { windowManager.removeView(it) } }
             view = null
             windowShown = false

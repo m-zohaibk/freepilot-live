@@ -642,13 +642,19 @@ class GeminiLiveService : Service() {
                 audioTrack?.pause(); audioTrack?.flush(); audioTrack?.play()
             }
         }
+        setupTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        resumptionHandle = null
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(KEY_RESUMPTION_HANDLE)
+            .remove(KEY_RESUMPTION_AT)
+            .apply()
         setupStage = 0
         socketGeneration.incrementAndGet()
         runCatching { webSocket?.cancel() }
         connectWebSocket()
     }
 
-    /** 8s without setupComplete = hung setup: degrade a stage and retry. */
+    /** 6s without setupComplete = hung setup: degrade a stage and retry. */
     private fun scheduleSetupTimeout(generation: Int) {
         setupTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         val runnable = Runnable {
@@ -656,7 +662,7 @@ class GeminiLiveService : Service() {
                 setupDone.get() || userStopped
             ) return@Runnable
             GeminiLiveLog.log(
-                "Setup timeout: 8s mein setupComplete nahi aya " +
+                "Setup timeout: 6s mein setupComplete nahi aya " +
                     "(stage $setupStage, last server message: $lastServerMessageType)",
             )
             // Invalidate callbacks from the hung socket, then degrade/retry.
@@ -715,6 +721,11 @@ class GeminiLiveService : Service() {
                 val oldModel = model
                 model = GeminiLiveProtocol.alternateModel(model)
                 resumptionHandle = null
+                getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .remove(KEY_RESUMPTION_HANDLE)
+                    .remove(KEY_RESUMPTION_AT)
+                    .apply()
+                setupTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
                 setupStage = 0
                 setupDone.set(false)
                 GeminiLiveLog.log(
@@ -900,10 +911,12 @@ class GeminiLiveService : Service() {
                 nudgesUsed = 0
                 lastActivityMs = System.currentTimeMillis()
                 toolExecutor.execute {
+                    val activeCorrection = pendingCorrection.takeIf {
+                        it.isNotBlank() && System.currentTimeMillis() < correctionInterruptUntilMs
+                    }
+                    if (activeCorrection != null) pendingCorrection = ""
                     calls.forEach { call ->
-                        if (pendingCorrection.isNotBlank() &&
-                            System.currentTimeMillis() <
-                            correctionInterruptUntilMs &&
+                        if (activeCorrection != null &&
                             call.name !in setOf(
                                 "done", "verify_fields",
                                 "get_screen_elements",
@@ -919,13 +932,12 @@ class GeminiLiveService : Service() {
                                     call.id, call.name,
                                     "CORRECTION: user ne beech mein " +
                                         "correction di hai: " +
-                                        pendingCorrection.take(300) +
+                                        activeCorrection.take(300) +
                                         ". Ye purana step cancel hai, " +
                                         "wahi galat kaam repeat mat karo, " +
                                         "corrected tareeqay se karo.",
                                 ),
                             )
-                            pendingCorrection = ""
                             return@forEach
                         }
                         if (userStopped || !running.get()) {
@@ -991,24 +1003,25 @@ class GeminiLiveService : Service() {
                         } else {
                             executeTool(call.name, call.args)
                         }
+                        val rawResult = result
+                        val toolSucceeded = call.name != "done" &&
+                            !rawResult.contains("fail", ignoreCase = true) &&
+                            !rawResult.contains("NAHI MILA") &&
+                            !rawResult.contains("NAHI KIYA") &&
+                            !rawResult.contains("VERIFY NAHI HUA") &&
+                            !rawResult.contains("APNI APP MAT KHOLO") &&
+                            !rawResult.contains("APNI APP SAMNE HAI") &&
+                            !rawResult.startsWith("error")
+                        val repeatBlocked =
+                            rawResult.startsWith("YE HO CHUKA HAI")
                         // HAR TOOL KE BAAD fresh screen toolResponse ke
                         // sath: diff note (naya option/dialog wazeh) +
                         // compact nayi list, model ko wait na karna pade.
                         if (call.name != "done" &&
                             call.name != "get_screen_elements"
                         ) {
-                            result = appendFreshScreen(result)
+                            result = appendFreshScreen(rawResult)
                         }
-                        val toolSucceeded = call.name != "done" &&
-                            !result.contains("fail", ignoreCase = true) &&
-                            !result.contains("NAHI MILA") &&
-                            !result.contains("NAHI KIYA") &&
-                            !result.contains("VERIFY NAHI HUA") &&
-                            !result.contains("APNI APP MAT KHOLO") &&
-                            !result.contains("APNI APP SAMNE HAI") &&
-                            !result.startsWith("error")
-                        val repeatBlocked =
-                            result.startsWith("YE HO CHUKA HAI")
                         if (toolSucceeded && !repeatBlocked) {
                             successfulActionsThisTask++
                             toolSuccessCounts.merge(call.name, 1, Int::plus)
@@ -1122,6 +1135,11 @@ class GeminiLiveService : Service() {
                             model = GeminiLiveProtocol
                                 .alternateModel(model)
                             resumptionHandle = null
+                            getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                                .remove(KEY_RESUMPTION_HANDLE)
+                                .remove(KEY_RESUMPTION_AT)
+                                .apply()
+                            setupTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
                             setupStage = 0
                             setupDone.set(false)
                             GeminiLiveLog.log(
@@ -1137,6 +1155,7 @@ class GeminiLiveService : Service() {
                                     connectWebSocket()
                                 }
                             }, 600)
+                            return@execute
                         }
                     }
                 }
@@ -1604,15 +1623,17 @@ class GeminiLiveService : Service() {
                                 )
                                 awaitingAudioSinceMs = 0L
                             }
-                            if (!silentMode) micGate.onPlaybackChunk(
-                                pcm.size, System.currentTimeMillis(),
-                                playbackRms = GeminiLiveProtocol.pcm16Rms(pcm, pcm.size),
-                            )
-                            // 24kHz PCM16 mono = 48 bytes/ms of speech.
-                            modelSpeakingUntilMs = maxOf(
-                                modelSpeakingUntilMs,
-                                System.currentTimeMillis(),
-                            ) + pcm.size / 48
+                            if (!silentMode) {
+                                micGate.onPlaybackChunk(
+                                    pcm.size, System.currentTimeMillis(),
+                                    playbackRms = GeminiLiveProtocol.pcm16Rms(pcm, pcm.size),
+                                )
+                                // 24kHz PCM16 mono = 48 bytes/ms of speech.
+                                modelSpeakingUntilMs = maxOf(
+                                    modelSpeakingUntilMs,
+                                    System.currentTimeMillis(),
+                                ) + pcm.size / 48
+                            }
                             lastActivityMs = System.currentTimeMillis()
                             // Silent default: model ki awaz local
                             // MUTE, speaker par kuch nahi jayega.
@@ -1629,9 +1650,21 @@ class GeminiLiveService : Service() {
             }
             root.has("error") -> {
                 val err = root.optJSONObject("error")
-                GeminiLiveLog.log(
-                    "Gemini error: ${err?.optString("message")} (${err?.optString("status")})",
-                )
+                val errMsg = err?.optString("message").orEmpty()
+                val errStatus = err?.optString("status").orEmpty()
+                GeminiLiveLog.log("Gemini error: $errMsg ($errStatus)")
+                if (!setupDone.get() && running.get() && !userStopped) {
+                    val code = when {
+                        errStatus.contains("RESOURCE_EXHAUSTED", ignoreCase = true) -> 429
+                        errStatus.contains("UNAUTHENTICATED", ignoreCase = true) -> 401
+                        errStatus.contains("PERMISSION_DENIED", ignoreCase = true) -> 403
+                        else -> 400
+                    }
+                    setupTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                    socketGeneration.incrementAndGet()
+                    runCatching { webSocket?.cancel() }
+                    handleConnectionLost(httpCode = code, closeCode = null, reason = errMsg)
+                }
             }
         }
     }
@@ -1750,8 +1783,9 @@ class GeminiLiveService : Service() {
                     // jaye, mic band na rahe. AEC+NS echo ko dabate hain,
                     // tez awaz lagatar aye to wo user hi hai.
                     var sendChunk = !gated
+                    val rawRms = GeminiLiveProtocol.pcm16Rms(buffer, read)
                     if (gated && micGate.onMicEnergyWhileGated(
-                            GeminiLiveProtocol.pcm16Rms(buffer, read),
+                            rawRms,
                             System.currentTimeMillis(),
                         )
                     ) {
@@ -1772,11 +1806,8 @@ class GeminiLiveService : Service() {
                     // awaz baseline se tez ho tab hi mic khulega.
                     var musicSpeechOpen = true
                     if (musicActive && sendChunk) {
-                        val rmsNow = GeminiLiveProtocol.pcm16Rms(
-                            buffer, read,
-                        )
                         musicSpeechOpen = musicMicGate.shouldSend(
-                            rmsNow, System.currentTimeMillis(),
+                            rawRms, System.currentTimeMillis(),
                         )
                         if (!musicSpeechOpen) {
                             // Silence bhejo, stream zinda, VAD saaf.
@@ -1795,9 +1826,8 @@ class GeminiLiveService : Service() {
                     // focus lo, song halka ho jayega, baat saaf sunegi.
                     val nowDuck = System.currentTimeMillis()
                     if (musicActive && !gated && musicSpeechOpen) {
-                        val rms = GeminiLiveProtocol.pcm16Rms(buffer, read)
                         loudOverMusic =
-                            if (rms >= 900.0) {
+                            if (rawRms >= 900.0) {
                                 loudOverMusic + 1
                             } else {
                                 0
@@ -1865,6 +1895,9 @@ class GeminiLiveService : Service() {
         thread(name = "gemini-live-frames", isDaemon = true) {
             var lastSentElementHash = 0
             var lastJpegHash = 0
+            var lastRawDHash = 0L
+            var hasRawDHash = false
+            var secureScreenNotified = false
             var lastSentMs = 0L
             var minuteStartMs = System.currentTimeMillis()
             var sentThisMinute = 0
@@ -1876,10 +1909,10 @@ class GeminiLiveService : Service() {
                 // element tree scan karna slow tha.
                 Thread.sleep(GeminiLiveProtocol.FRAME_POLL_MS)
                 if (!setupDone.get()) continue
-                // AD SITE INSTANT CUT: har 100ms poll par foreground
-                // package check; ad/browser/Play Store redirect aate hi
-                // foran back, tool khatam honay ka wait nahi.
-                if (taskActive && !confirmDialogOpen) {
+                // AD SITE INSTANT CUT: har poll par foreground
+                // package check (tool na chal raha ho); ad/browser/Play Store
+                // redirect aate hi foran back.
+                if (taskActive && !confirmDialogOpen && !toolRunning && !adRecoveryRunning) {
                     val nowMs = System.currentTimeMillis()
                     if (nowMs - lastAdRecoveryMs > 1500) {
                         val current = currentPackage()
@@ -2036,21 +2069,54 @@ class GeminiLiveService : Service() {
                     frameMode, explicit, afterTool, changed, smallRatio,
                     GeminiLiveProtocol.isDetailTask(taskInstruction),
                 )
-                val jpeg = captureAnnotatedJpeg(snapshot, frameW, frameQ)
-                if (jpeg == null) {
-                    skippedThisMinute++; framesSkipped++
-                    continue
+                val skipHash = if (!explicit && !afterTool && !changed && hasRawDHash) {
+                    lastRawDHash
+                } else null
+                val capture = captureAnnotatedJpeg(
+                    snapshot, frameW, frameQ, skipIfSimilarTo = skipHash,
+                )
+                val (jpeg, rawDHash) = when (capture) {
+                    is FrameCaptureResult.Black -> {
+                        if (!secureScreenNotified) {
+                            secureScreenNotified = true
+                            GeminiLiveLog.log(
+                                "FLAG_SECURE / black frame detect hui: sensitive screen frame nahi bheja ja raha",
+                            )
+                            webSocket?.send(
+                                GeminiLiveProtocol.clientContentContext(
+                                    "[FLAG_SECURE: screen black/protected hai (banking, password ya DRM). " +
+                                        "Is screen par repeat/retry mat karo; agar login/OTP/payment hai to user ko hand control do.]",
+                                ),
+                            )
+                        }
+                        skippedThisMinute++; framesSkipped++
+                        continue
+                    }
+                    is FrameCaptureResult.Unchanged, is FrameCaptureResult.Empty -> {
+                        if (capture is FrameCaptureResult.Unchanged) {
+                            lastSentElementHash = elementHash
+                            lastSentMs = now
+                        }
+                        skippedThisMinute++; framesSkipped++
+                        continue
+                    }
+                    is FrameCaptureResult.Encoded -> capture.jpeg to capture.dHash
                 }
+                secureScreenNotified = false
                 val jpegHash = jpeg.contentHashCode()
                 if (jpegHash == lastJpegHash && !explicit) {
                     // Identical frame: skip upload, but remember elements seen.
                     lastSentElementHash = elementHash
+                    lastRawDHash = rawDHash
+                    hasRawDHash = true
                     skippedThisMinute++; framesSkipped++
                     continue
                 }
                 frameAfterTool = false
                 frameExplicitCheck = false
                 lastSentElementHash = elementHash
+                lastRawDHash = rawDHash
+                hasRawDHash = true
                 lastJpegHash = jpegHash
                 lastSentMs = now
                 lastFrameBytes = jpeg.size
@@ -2137,14 +2203,77 @@ class GeminiLiveService : Service() {
         }
     }
 
+    private sealed class FrameCaptureResult {
+        object Empty : FrameCaptureResult()
+        object Unchanged : FrameCaptureResult()
+        object Black : FrameCaptureResult()
+        data class Encoded(val jpeg: ByteArray, val dHash: Long) : FrameCaptureResult()
+    }
+
+    /** Fast 9x8 luma sampling on raw bitmap: returns (dHash64, isPitchBlack). */
+    private fun computeDHashAndBlack(bitmap: Bitmap): Pair<Long, Boolean> {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return 0L to true
+        var maxLuma = 0
+        val grid = IntArray(9 * 8)
+        for (y in 0 until 8) {
+            val py = ((y + 0.5) * h / 8.0).toInt().coerceIn(0, h - 1)
+            for (x in 0 until 9) {
+                val px = ((x + 0.5) * w / 9.0).toInt().coerceIn(0, w - 1)
+                val c = bitmap.getPixel(px, py)
+                val luma = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000
+                if (luma > maxLuma) maxLuma = luma
+                grid[y * 9 + x] = luma
+            }
+        }
+        if (maxLuma <= 4) {
+            // Confirm not just dark margins: sample center cross before flagging FLAG_SECURE.
+            val cx = w / 2
+            val cy = h / 2
+            val probes = intArrayOf(
+                bitmap.getPixel(cx, cy),
+                bitmap.getPixel(cx, (h * 0.25).toInt().coerceIn(0, h - 1)),
+                bitmap.getPixel(cx, (h * 0.75).toInt().coerceIn(0, h - 1)),
+                bitmap.getPixel((w * 0.25).toInt().coerceIn(0, w - 1), cy),
+                bitmap.getPixel((w * 0.75).toInt().coerceIn(0, w - 1), cy),
+            )
+            val centerMax = probes.maxOf { c ->
+                (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000
+            }
+            if (centerMax <= 4) return 0L to true
+        }
+        var hash = 0L
+        var bit = 0
+        for (y in 0 until 8) {
+            val rowOffset = y * 9
+            for (x in 0 until 8) {
+                if (grid[rowOffset + x] > grid[rowOffset + x + 1]) {
+                    hash = hash or (1L shl bit)
+                }
+                bit++
+            }
+        }
+        return hash to false
+    }
+
     private fun captureAnnotatedJpeg(
         snapshot: List<SnapshotElement>,
         targetWidth: Int = 512,
         quality: Int = 40,
-    ): ByteArray? {
-        val bitmap = captureFrameBitmap() ?: return null
+        skipIfSimilarTo: Long? = null,
+        maxHammingDelta: Int = 2,
+    ): FrameCaptureResult {
+        val bitmap = captureFrameBitmap() ?: return FrameCaptureResult.Empty
         var scaled: Bitmap? = null
         try {
+            val (dHash, isBlack) = computeDHashAndBlack(bitmap)
+            if (isBlack) return FrameCaptureResult.Black
+            if (skipIfSimilarTo != null &&
+                java.lang.Long.bitCount(dHash xor skipIfSimilarTo) <= maxHammingDelta
+            ) {
+                return FrameCaptureResult.Unchanged
+            }
             // Pehle scale, phir marks: pehle annotate karke downscale
             // karne se number/box patlay aur dhundlay ho jate thay.
             // Marks sirf list wale top-40, saaray nahi (overlap/clutter).
@@ -2160,10 +2289,12 @@ class GeminiLiveService : Service() {
                 snapshot.filter { it.index in marks },
             )
             val out = ByteArrayOutputStream()
-            outBitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
-            return out.toByteArray()
+            if (!outBitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                return FrameCaptureResult.Empty
+            }
+            return FrameCaptureResult.Encoded(out.toByteArray(), dHash)
         } catch (e: Exception) {
-            return null
+            return FrameCaptureResult.Empty
         } finally {
             scaled?.recycle()
             bitmap.recycle()
@@ -2287,7 +2418,9 @@ class GeminiLiveService : Service() {
                 // Apni app ke elements (log screen samait) snapshot mein
                 // kabhi nahi, warna wahi model ko naya option lagtay hain.
                 (!suppressOwn ||
-                    it.nodeInfo.packageName?.toString() != packageName) &&
+                    !GeminiLiveProtocol.samePackage(
+                        it.nodeInfo.packageName?.toString(), packageName,
+                    )) &&
                     it.overlayIndex > 0 && (isInteractive(it) ||
                     isCameraFlipLabelled(it) || isWebSignalLabelled(it))
             }
@@ -2502,7 +2635,9 @@ class GeminiLiveService : Service() {
         if (!taskActive) return null
         val expected = expectedPackage ?: return null
         val current = currentPackage() ?: return null
-        if (current == expected || current == packageName) return null
+        if (GeminiLiveProtocol.samePackage(current, expected) ||
+            GeminiLiveProtocol.samePackage(current, packageName)
+        ) return null
         // Picker/share/permission system screens jaiz hain.
         if (current in setOf(
                 "com.android.documentsui",
@@ -2525,11 +2660,11 @@ class GeminiLiveService : Service() {
             runCatching { startActivity(intent) }
             val deadline = System.currentTimeMillis() + 2000
             while (System.currentTimeMillis() < deadline) {
-                if (currentPackage() == expected) break
+                if (GeminiLiveProtocol.samePackage(currentPackage(), expected)) break
                 Thread.sleep(50)
             }
         }
-        return if (currentPackage() == expected) {
+        return if (GeminiLiveProtocol.samePackage(currentPackage(), expected)) {
             null
         } else {
             "GALAT APP SAMNE HAI: samne $current hai, matluba app " +
@@ -2637,19 +2772,27 @@ class GeminiLiveService : Service() {
     private fun httpGetBytes(url: String, maxBytes: Int): ByteArray {
         val conn = java.net.URL(url).openConnection()
             as java.net.HttpURLConnection
-        conn.connectTimeout = 8000
-        conn.readTimeout = 12000
-        conn.setRequestProperty("User-Agent", "FreePilotLive/1.1.5")
-        conn.inputStream.use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(16384)
-            while (true) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                out.write(buf, 0, n)
-                if (out.size() > maxBytes) break
+        try {
+            conn.connectTimeout = 8000
+            conn.readTimeout = 12000
+            conn.setRequestProperty("User-Agent", "FreePilotLive/1.1.5")
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw java.io.IOException("HTTP $code")
             }
-            return out.toByteArray()
+            conn.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16384)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > maxBytes) break
+                }
+                return out.toByteArray()
+            }
+        } finally {
+            conn.disconnect()
         }
     }
 
@@ -2791,41 +2934,41 @@ class GeminiLiveService : Service() {
             Thread.sleep(minOf(pauseLeft, 2000L))
         }
         toolRunning = true
-        // Draw intent par calculator/type/app route band (1.1.1):
-        // "write on screen" par calculator khulna yahin rukega.
-        if (GeminiLiveProtocol.drawIntentBlocksTool(
-                taskInstruction, name, args.optString("name"),
-            )
-        ) {
-            val intent = GeminiLiveProtocol.detectDrawIntent(taskInstruction)
-            GeminiLiveLog.log(
-                "Draw route guard: $name roka, task screen par " +
-                    "likhna hai ('${intent?.text}' style=${intent?.style})",
-            )
-            return "ROKA: user ne screen par likhne ko kaha hai, " +
-                "$name nahi chalega. draw_text use karo: text=" +
-                "'${intent?.text}' style=${intent?.style} " +
-                "x=${intent?.x} y=${intent?.y} size=${intent?.size}. " +
-                "Calculator/type/app kabhi nahi is kaam mein."
-        }
-        // Media chal raha ho to type/tap repeat roko (MX/any player).
-        run {
-            val targetLabel = if (name == "tap_element") {
-                captureSnapshot().firstOrNull {
-                    it.index == args.optInt("index", -1)
-                }?.label ?: args.optString("expect", "")
-            } else ""
-            GeminiLiveProtocol.mediaRepeatBlock(
-                taskInstruction, name, mediaPlayingState().first,
-                successfulActionsThisTask, targetLabel,
-            )?.let { block ->
-                GeminiLiveLog.log("Media repeat guard: $name roka")
-                return block
-            }
-        }
-        foregroundGuard(name)?.let { return it }
         val service = MobilerunAccessibilityService.getInstance()
         return try {
+            // Draw intent par calculator/type/app route band (1.1.1):
+            // "write on screen" par calculator khulna yahin rukega.
+            if (GeminiLiveProtocol.drawIntentBlocksTool(
+                    taskInstruction, name, args.optString("name"),
+                )
+            ) {
+                val intent = GeminiLiveProtocol.detectDrawIntent(taskInstruction)
+                GeminiLiveLog.log(
+                    "Draw route guard: $name roka, task screen par " +
+                        "likhna hai ('${intent?.text}' style=${intent?.style})",
+                )
+                return "ROKA: user ne screen par likhne ko kaha hai, " +
+                    "$name nahi chalega. draw_text use karo: text=" +
+                    "'${intent?.text}' style=${intent?.style} " +
+                    "x=${intent?.x} y=${intent?.y} size=${intent?.size}. " +
+                    "Calculator/type/app kabhi nahi is kaam mein."
+            }
+            // Media chal raha ho to type/tap repeat roko (MX/any player).
+            run {
+                val targetLabel = if (name == "tap_element") {
+                    captureSnapshot().firstOrNull {
+                        it.index == args.optInt("index", -1)
+                    }?.label ?: args.optString("expect", "")
+                } else ""
+                GeminiLiveProtocol.mediaRepeatBlock(
+                    taskInstruction, name, mediaPlayingState().first,
+                    successfulActionsThisTask, targetLabel,
+                )?.let { block ->
+                    GeminiLiveLog.log("Media repeat guard: $name roka")
+                    return block
+                }
+            }
+            foregroundGuard(name)?.let { return it }
             when (name) {
                 "tap_element" -> tapElement(
                     args.optInt("index", -1), longPress = false,
@@ -3050,9 +3193,17 @@ class GeminiLiveService : Service() {
             if (service == null && name != "done" && name != "wait") {
                 // result already reflects failure paths; nothing extra
             }
-            // Short settle so the next frame/list reflects the new screen;
-            // tool execution is serialized on the single-thread toolExecutor.
-            Thread.sleep(GeminiLiveProtocol.TOOL_SETTLE_MS)
+            // Short settle only for UI-mutating tools so the next frame/list
+            // reflects the new screen; skip for instant/read-only tools.
+            if (name !in setOf(
+                    "done", "calculate", "get_screen_elements",
+                    "set_processing_text", "clipboard_get",
+                    "recall_memory", "forget_memory", "save_memory",
+                    "read_screen", "verify_fields",
+                )
+            ) {
+                Thread.sleep(GeminiLiveProtocol.TOOL_SETTLE_MS)
+            }
             toolRunning = false
             // Fresh screen caller toolResponse ke sath bhejta hai
             // (appendFreshScreen); yahan silent duplicate nahi bhejna.
@@ -3453,20 +3604,26 @@ class GeminiLiveService : Service() {
         val element = snapshot.firstOrNull { it.index == index }
             ?: return "element $index nahi mila, get_screen_elements se dekho"
         val bitmap = captureFrameBitmap() ?: return "frame nahi mila"
+        var crop: Bitmap? = null
+        var scaledCrop: Bitmap? = null
         try {
-            val r = element.intRect()
-            val padX = (r.width * 1.2f).toInt().coerceAtLeast(140)
-            val padY = (r.height * 1.2f).toInt().coerceAtLeast(140)
-            val left = (r.left - padX).coerceIn(0, bitmap.width - 1)
-            val top = (r.top - padY).coerceIn(0, bitmap.height - 1)
-            val right = (r.right + padX).coerceIn(left + 1, bitmap.width)
-            val bottom = (r.bottom + padY).coerceIn(top + 1, bitmap.height)
-            val crop = Bitmap.createBitmap(
-                bitmap, left, top, right - left, bottom - top,
+            // Accessibility bounds are raw display pixels (screenW x screenH),
+            // whereas the projection bitmap is downscaled (e.g., 768 x 1706).
+            val r = GeminiLiveProtocol.scaleRect(
+                element.intRect(), screenW, screenH, bitmap.width, bitmap.height,
             )
-            val scaledCrop = Bitmap.createScaledBitmap(
+            val padX = (r.width * 1.2f).toInt().coerceAtLeast(100)
+            val padY = (r.height * 1.2f).toInt().coerceAtLeast(100)
+            val left = (r.left - padX).coerceIn(0, (bitmap.width - 1).coerceAtLeast(0))
+            val top = (r.top - padY).coerceIn(0, (bitmap.height - 1).coerceAtLeast(0))
+            val right = (r.right + padX).coerceIn((left + 1).coerceAtMost(bitmap.width), bitmap.width)
+            val bottom = (r.bottom + padY).coerceIn((top + 1).coerceAtMost(bitmap.height), bitmap.height)
+            val cropW = (right - left).coerceAtLeast(1)
+            val cropH = (bottom - top).coerceAtLeast(1)
+            crop = Bitmap.createBitmap(bitmap, left, top, cropW, cropH)
+            scaledCrop = Bitmap.createScaledBitmap(
                 crop, 768,
-                (768f * crop.height / crop.width).toInt().coerceAtLeast(1),
+                (768f * cropH / cropW).toInt().coerceAtLeast(1),
                 true,
             )
             val out = ByteArrayOutputStream()
@@ -3479,13 +3636,14 @@ class GeminiLiveService : Service() {
             GeminiLiveLog.log(
                 "Zoom crop: index $index '${element.label}' bara karke bheja",
             )
-            crop.recycle(); scaledCrop.recycle()
             return "zoom crop bhej diya index $index '${element.label}' ka. " +
                 "Bari tasveer dekh kar faisla karo yehi button hai ya " +
                 "dusra candidate tap karo."
         } catch (e: Exception) {
             return "zoom crop fail: ${e.message}"
         } finally {
+            scaledCrop?.recycle()
+            if (crop !== bitmap) crop?.recycle()
             bitmap.recycle()
         }
     }
@@ -3519,6 +3677,23 @@ class GeminiLiveService : Service() {
                         } ?: ", koi candidate nahi"),
                 )
                 if (cand != null && candElement != null && !longPress) {
+                    val (playing, _) = mediaPlayingState()
+                    GeminiLiveProtocol.mediaToggleBlock(
+                        taskInstruction,
+                        candElement.label + " " +
+                            (candElement.node.nodeInfo.viewIdResourceName ?: ""),
+                        playing,
+                    )?.let { return it }
+                    GeminiLiveProtocol.commandPlaceViolation(
+                        taskInstruction, currentPackage(), candElement.label,
+                    )?.let { return it }
+                    if (GeminiLiveProtocol.needsConfirmation(candElement.label) &&
+                        !confirmWithUser(
+                            "Ye action confirm karo: \"${candElement.label}\" tap karun?",
+                        )
+                    ) {
+                        return "user ne mana kar diya"
+                    }
                     val r = performTap(
                         candElement, false,
                         "Tap stale-recovery candidate ${cand.first.index}",
@@ -6866,6 +7041,7 @@ class GeminiLiveService : Service() {
     private fun saveAnnotatedScreenshot(): String {
         val bitmap = captureFrameBitmap()
             ?: return "save fail: screen frame nahi mila"
+        var insertedUri: Uri? = null
         return try {
             drawing?.renderOnto(bitmap)
             val name = "FreePilot_draw_" +
@@ -6885,17 +7061,24 @@ class GeminiLiveService : Service() {
             val uri = contentResolver.insert(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values,
             ) ?: throw IllegalStateException("MediaStore insert fail")
-            contentResolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            insertedUri = uri
+            val outStream = contentResolver.openOutputStream(uri)
+                ?: throw IllegalStateException("MediaStore openOutputStream fail")
+            outStream.use { out ->
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    throw IllegalStateException("PNG compress fail")
+                }
             }
             if (Build.VERSION.SDK_INT >= 29) {
                 values.clear()
                 values.put(MediaStore.Images.Media.IS_PENDING, 0)
                 contentResolver.update(uri, values, null, null)
             }
+            insertedUri = null
             GeminiLiveLog.log("Tool save_annotated_screenshot: $name")
             "drawing ke sath screenshot save ho gaya: Pictures/FreePilot/$name"
         } catch (e: Exception) {
+            insertedUri?.let { runCatching { contentResolver.delete(it, null, null) } }
             "save fail: ${GeminiLiveProtocol.errorText(e)}"
         } finally {
             bitmap.recycle()
@@ -7476,8 +7659,11 @@ class GeminiLiveService : Service() {
                 latch.countDown()
             }
         }
-        latch.await(60, TimeUnit.SECONDS)
-        // Timeout par dialog lazmi band karo, invisible window reh jaye to
+        val deadline = System.currentTimeMillis() + 60_000L
+        while (System.currentTimeMillis() < deadline && running.get() && !userStopped) {
+            if (latch.await(500, TimeUnit.MILLISECONDS)) break
+        }
+        // Timeout ya stop par dialog lazmi band karo, invisible window reh jaye to
         // touch block lagta hai.
         mainHandler.post { runCatching { dialogRef?.dismiss() } }
         confirmDialogOpen = false
@@ -7492,6 +7678,8 @@ class GeminiLiveService : Service() {
         packageReceiver = null
         userStopped = true
         socketGeneration.incrementAndGet()
+        setupTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        setupTimeoutRunnable = null
         mainHandler.removeCallbacksAndMessages(null)
         previousAudioMode?.let { prev ->
             runCatching { getSystemService(AudioManager::class.java).mode = prev }
@@ -7517,13 +7705,25 @@ class GeminiLiveService : Service() {
         GeminiLiveLog.running = false
         runCatching { webSocket?.close(1000, "stop") }
         webSocket = null
-        runCatching { virtualDisplay?.release() }
-        runCatching { imageReader?.close() }
-        runCatching { projection?.stop() }
-        runCatching { audioTrack?.stop(); audioTrack?.release() }
-        // audioRecord released by mic thread when it sees running=false
         toolExecutor.shutdownNow()
         audioExecutor.shutdownNow()
+        runCatching { audioExecutor.awaitTermination(300, TimeUnit.MILLISECONDS) }
+        synchronized(frameLock) {
+            runCatching { virtualDisplay?.release() }
+            virtualDisplay = null
+            runCatching { imageReader?.close() }
+            imageReader = null
+            runCatching { projection?.stop() }
+            projection = null
+        }
+        runCatching { audioTrack?.stop(); audioTrack?.release() }
+        audioTrack = null
+        httpClient?.let { client ->
+            runCatching { client.dispatcher.executorService.shutdown() }
+            runCatching { client.connectionPool.evictAll() }
+        }
+        httpClient = null
+        // audioRecord released by mic thread when it sees running=false
         // sessionStartMs=0 matlab session shuru hi nahi hua tha
         // (Stop dobara aya): 1797721848s jaisa galat time mat likho.
         if (sessionStartMs > 0L) {

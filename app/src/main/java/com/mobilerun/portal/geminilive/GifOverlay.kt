@@ -31,44 +31,52 @@ class GifOverlay(private val context: Context) {
             val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
             ImageDecoder.decodeDrawable(source)
         }.getOrNull() ?: return false
+        val latch = java.util.concurrent.CountDownLatch(1)
         mainHandler.post {
-            hideInternal()
-            val dm = context.resources.displayMetrics
-            val size = (dm.widthPixels * 0.62f).toInt()
-            val iv = ImageView(context).apply {
-                setImageDrawable(drawable)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                adjustViewBounds = true
-            }
-            val params = WindowManager.LayoutParams(
-                size, size,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                GeminiLiveProtocol.OVERLAY_FLAGS,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = Gravity.CENTER
-                alpha = GeminiLiveProtocol.OVERLAY_ALPHA
-            }
-            val ok = runCatching {
-                windowManager.addView(iv, params); true
-            }.getOrDefault(false)
-            shown = ok
-            if (ok) {
-                view = iv
-                (drawable as? AnimatedImageDrawable)?.start()
-                val hide = Runnable { hide() }
-                hideRunnable = hide
-                mainHandler.postDelayed(hide, 20_000L)
+            try {
+                hideInternal()
+                val dm = context.resources.displayMetrics
+                val size = (dm.widthPixels * 0.62f).toInt()
+                val iv = ImageView(context).apply {
+                    setImageDrawable(drawable)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    adjustViewBounds = true
+                }
+                val params = WindowManager.LayoutParams(
+                    size, size,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    GeminiLiveProtocol.OVERLAY_FLAGS,
+                    PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = Gravity.CENTER
+                    alpha = GeminiLiveProtocol.OVERLAY_ALPHA
+                }
+                val ok = runCatching {
+                    windowManager.addView(iv, params); true
+                }.getOrDefault(false)
+                shown = ok
+                if (ok) {
+                    view = iv
+                    (drawable as? AnimatedImageDrawable)?.start()
+                    val hide = Runnable { hide() }
+                    hideRunnable = hide
+                    mainHandler.postDelayed(hide, 20_000L)
+                }
+            } finally {
+                latch.countDown()
             }
         }
-        Thread.sleep(250)
+        latch.await(1, java.util.concurrent.TimeUnit.SECONDS)
         return shown
     }
 
     private fun hideInternal() {
         hideRunnable?.let { mainHandler.removeCallbacks(it) }
         hideRunnable = null
-        view?.let { runCatching { windowManager.removeView(it) } }
+        view?.let {
+            runCatching { (it.drawable as? AnimatedImageDrawable)?.stop() }
+            runCatching { windowManager.removeView(it) }
+        }
         view = null
         shown = false
     }

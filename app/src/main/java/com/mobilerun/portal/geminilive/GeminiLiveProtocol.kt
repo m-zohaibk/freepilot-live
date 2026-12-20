@@ -155,7 +155,7 @@ object GeminiLiveProtocol {
 
     private fun prop(type: String, description: String): JSONObject = JSONObject().apply {
         put("type", type)
-        put("description", description.take(30))
+        put("description", description)
     }
 
     /** Core tools only: last-resort setup stage if full declarations hang setup. */
@@ -1066,8 +1066,8 @@ object GeminiLiveProtocol {
                 put("functionDeclarations", functionDeclarations(minimalTools))
             }))
             if (withVadConfig) {
-                // Low start sensitivity: speaker echo of the
-                // model's own voice must not read as user barge-in.
+                // High start sensitivity for responsive barge-in; end-of-speech
+                // stays low with 500ms prefix padding so brief pauses do not cut off.
                 put("realtimeInputConfig", JSONObject().apply {
                     put("automaticActivityDetection", JSONObject().apply {
                         put("disabled", false)
@@ -1165,7 +1165,7 @@ object GeminiLiveProtocol {
         else -> true
     }
 
-    /** Screen-change push debounce: task active ho to 300ms mein khabar. */
+    /** Screen-change push debounce: task active ho to 40ms mein khabar. */
     const val SCREEN_PUSH_DEBOUNCE_MS = 40L
 
     fun shouldPushScreenChange(
@@ -2185,6 +2185,7 @@ object GeminiLiveProtocol {
     private val SAFETY_KEYWORDS = listOf(
         "delete", "pay", "buy", "transfer", "place order", "place-order",
         "checkout", "confirm payment", "kharido", "ada karo",
+        "uninstall", "factory reset", "erase all",
     )
 
     /** True when a label suggests a consequential action needing user confirmation. */
