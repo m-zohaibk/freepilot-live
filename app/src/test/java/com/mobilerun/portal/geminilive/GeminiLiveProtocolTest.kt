@@ -3633,7 +3633,7 @@ class GeminiLiveProtocolTest {
         assertFalse(GeminiLiveProtocol.refusalDetected(
             "Video downloading hai, wait karo"))
         assertTrue(GeminiLiveProtocol.selectKnowledge(
-            "youtube video download karo").contains("DOWNLOAD PLAYBOOK"))
+            "youtube video download karo").contains("DOWNLOAD WORKFLOW"))
     }
 
     // ---- Ad-redirect state machine scenarios (1.1.3) ----
@@ -4783,5 +4783,121 @@ class GeminiLiveProtocolTest {
         assertTrue(decl.contains("solve_quiz"))
         assertTrue(GeminiLiveProtocol.setupMessage(
             "gemini-live-1", true).toByteArray().size < 36000)
+    }
+
+    @Test
+    fun downloadWorkflowStepByStepAtaknaNahi() {
+        fun el(i: Int, label: String, editable: Boolean = false) =
+            GeminiLiveProtocol.ElementSummary(
+                i, label, "android.view.View", editable, false,
+                null, GeminiLiveProtocol.IntRect(100, i * 100, 900, i * 100 + 90),
+                clickable = true, webAction = true,
+            )
+        // Poora sequence order mein.
+        assertEquals(GeminiLiveProtocol.DownloadStep.COPY_LINK,
+            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState()))
+        assertEquals(GeminiLiveProtocol.DownloadStep.OPEN_SITE,
+            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(hasLink = true)))
+        assertEquals(GeminiLiveProtocol.DownloadStep.PASTE_LINK,
+            GeminiLiveProtocol.nextDownloadStep(
+                GeminiLiveProtocol.DownloadWorkflowState(hasLink = true, onDownloaderSite = true)))
+        assertEquals(GeminiLiveProtocol.DownloadStep.SELECT_FORMAT,
+            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
+                hasLink = true, onDownloaderSite = true,
+                fieldHasLink = true, formatVisible = true)))
+        assertEquals(GeminiLiveProtocol.DownloadStep.SUBMIT,
+            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
+                hasLink = true, onDownloaderSite = true,
+                fieldHasLink = true, formatVisible = true,
+                formatSelected = true)))
+        assertEquals(GeminiLiveProtocol.DownloadStep.WAIT_PREPARING,
+            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
+                hasLink = true, onDownloaderSite = true,
+                fieldHasLink = true, submitted = true,
+                preparing = true)))
+        assertEquals(GeminiLiveProtocol.DownloadStep.TAP_DOWNLOAD,
+            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
+                hasLink = true, onDownloaderSite = true,
+                fieldHasLink = true, submitted = true,
+                readyButton = true)))
+        assertEquals(GeminiLiveProtocol.DownloadStep.RECOVER_AD,
+            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
+                hasLink = true, onDownloaderSite = true,
+                fieldHasLink = true, submitted = true,
+                adPage = true, readyButton = true)))
+        assertEquals(GeminiLiveProtocol.DownloadStep.WAIT_FILE,
+            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
+                hasLink = true, downloadStarted = true)))
+        assertEquals(GeminiLiveProtocol.DownloadStep.DONE,
+            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
+                hasLink = true, fileVerified = true)))
+        // Atak jaye to scroll, phir site switch, ruke nahi.
+        assertEquals(GeminiLiveProtocol.DownloadStep.SCROLL_FIND,
+            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
+                hasLink = true, onDownloaderSite = true,
+                fieldHasLink = true, submitted = true,
+                stuckPolls = 5)))
+        assertEquals(GeminiLiveProtocol.DownloadStep.SWITCH_SITE,
+            GeminiLiveProtocol.nextDownloadStep(GeminiLiveProtocol.DownloadWorkflowState(
+                hasLink = true, onDownloaderSite = true,
+                fieldHasLink = true, submitted = true,
+                preparing = true, stuckPolls = 40)))
+        // Format pehchan.
+        assertEquals("mp3", GeminiLiveProtocol
+            .desiredDownloadFormat("gana download karo"))
+        assertEquals("mp4", GeminiLiveProtocol
+            .desiredDownloadFormat("video download karo"))
+        assertEquals("mp3", GeminiLiveProtocol
+            .desiredDownloadFormat("video download", "mp3"))
+        // Downloader page pehchan, source/search/galatsite nahi.
+        val page = listOf(
+            el(1, "Paste video link here", editable = true),
+            el(2, "MP4"), el(3, "MP3"), el(4, "Convert"),
+            el(5, "Install Now"),
+        )
+        assertTrue(GeminiLiveProtocol.isDownloaderPage(
+            "yt-downloader.example", page,
+            listOf("YouTube downloader paste link"), "youtube"))
+        assertTrue(!GeminiLiveProtocol.isDownloaderPage(
+            "youtube.com", page, listOf("download"), "youtube"))
+        assertTrue(!GeminiLiveProtocol.isDownloaderPage(
+            "snapinsta.example", page,
+            listOf("instagram downloader"), "youtube"))
+        // Format exact, submit exact, ad kabhi nahi.
+        assertEquals(2, GeminiLiveProtocol
+            .pickFormatOption(page, "mp4")?.index)
+        assertEquals(3, GeminiLiveProtocol
+            .pickFormatOption(page, "mp3")?.index)
+        assertEquals(4, GeminiLiveProtocol
+            .pickSubmitButton(page)?.index)
+        // Search result saaf site, sponsored/galatsite nahi.
+        val results = listOf(
+            el(1, "Sponsored YouTube Downloader Install"),
+            el(2, "Instagram Video Downloader online free"),
+            el(3, "YouTube Video Downloader online free"),
+        )
+        assertEquals(3, GeminiLiveProtocol
+            .pickDownloaderSearchResult(results, "youtube")?.index)
+        // Training + tool + core mein download_video pehle.
+        assertTrue(GeminiLiveProtocol.DOWNLOAD_WORKFLOW_TRAINING
+            .contains("download_video"))
+        assertTrue(GeminiLiveProtocol.DOWNLOAD_WORKFLOW_TRAINING
+            .contains("PREPARING"))
+        assertTrue(GeminiLiveProtocol.CORE_INSTRUCTION
+            .contains("download_video"))
+        val decl = GeminiLiveProtocol.functionDeclarations().toString()
+        assertTrue(decl.contains("download_video"))
+        assertTrue(GeminiLiveProtocol.setupMessage(
+            "gemini-live-1", true).toByteArray().size < 36000)
+        // Research training: Gemini attach thumbnail, CapCut nahi,
+        // tree first refs expire.
+        val kb = GeminiLiveProtocol.selectKnowledge(
+            "photo background remove hairstyle edit")
+        assertTrue(kb.contains("thumbnail"))
+        assertTrue(kb.contains("CapCut"))
+        assertTrue(GeminiLiveProtocol.CORE_INSTRUCTION
+            .contains("refs/index screen badalte hi expire"))
+        assertTrue(GeminiLiveProtocol.CORE_INSTRUCTION
+            .contains("irrelevant app kabhi nahi"))
     }
 }

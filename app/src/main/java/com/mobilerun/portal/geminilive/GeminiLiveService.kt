@@ -4439,6 +4439,9 @@ class GeminiLiveService : Service() {
                 "volume_mute" -> adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE, "mute toggle")
                 "flashlight" -> setFlashlight(args.optBoolean("on", true))
                 "copy_video_link" -> copyVideoLink()
+                "download_video" -> downloadVideo(
+                    args.optString("format"), args.optString("site"),
+                )
                 "clipboard_set" -> clipboardSet(args.optString("text"))
                 "clipboard_get" -> clipboardGet()
                 "paste" -> pasteIntoField(args.optString("text"))
@@ -6686,6 +6689,414 @@ class GeminiLiveService : Service() {
         return "LINK COPY VERIFY NAHI HUA: clipboard mein video URL " +
             "nahi aya. Dobara copy_video_link call karo, guess link " +
             "paste mat karo."
+    }
+
+    /**
+     * Download workflow deterministic (1.3.1): Zohaib ne kaha
+     * training mein downloading properly sikhao, atak jata hai, ek
+     * video bhi sahi download nahi hui. Model ke alag alag tap ki
+     * jagah ek hi tool poora sequence chalata hai: exact link ->
+     * sahi site -> page box paste -> format -> submit ek dafa ->
+     * Preparing bounded -> Download Now -> ad ek back+usi button ->
+     * progress/file verify. Atke to scroll/popup/site switch khud.
+     */
+    private fun downloadVideo(formatArg: String, siteArg: String): String {
+        val instruction = taskInstruction.ifBlank { lastUserInstruction }
+        val format = GeminiLiveProtocol.desiredDownloadFormat(
+            instruction, formatArg,
+        )
+        cursor?.setProcessingText(
+            if (format == "mp3") "Song downloading..."
+            else "Video downloading...",
+        )
+        GeminiLiveLog.log(
+            "Download workflow shuru: format=$format siteArg='$siteArg'",
+        )
+        // 1) Exact link: instruction/taskLink pehle, warna copy tool.
+        if (taskLink.isBlank()) {
+            GeminiLiveProtocol.extractVideoUrl(listOf(instruction))
+                ?.let { taskLink = it }
+        }
+        if (taskLink.isBlank()) {
+            val copied = copyVideoLink()
+            GeminiLiveLog.log("Download workflow step=COPY_LINK: $copied")
+            if (taskLink.isBlank()) {
+                return "DOWNLOAD RUKA step=LINK: exact video link " +
+                    "copy nahi hua. Video khol kar download_video " +
+                    "dobara call karo, link guess mat karo. $copied"
+            }
+        }
+        if (downloadedForLink == taskLink &&
+            downloadedFileName.isNotBlank()
+        ) {
+            return waitForDownload(10, "")
+        }
+        val platform = GeminiLiveProtocol.downloadPlatformOf(taskLink)
+            ?: GeminiLiveProtocol.downloadPlatformOf(instruction)
+        val deadline = System.currentTimeMillis() + 300_000
+        var siteAttempts = 0
+        var adRecoveries = 0
+        var downloadTaps = 0
+        val triedResults = mutableSetOf<String>()
+        val submittedHosts = mutableSetOf<String>()
+        val formatHosts = mutableSetOf<String>()
+        var lastSignature = ""
+        var stuckPolls = 0
+        var preparingSinceMs = 0L
+
+        fun fieldHasLink(
+            snap: List<SnapshotElement>, texts: List<String>,
+        ): Boolean {
+            val id = Regex("""(?:v=|youtu\.be/|shorts/|reel/|/p/)"""
+                + """([A-Za-z0-9_-]{6,})""")
+                .find(taskLink)?.groupValues?.getOrNull(1)
+            val hay = (texts + snap.map {
+                it.label + " " + (it.node.nodeInfo.hintText ?: "")
+            }).joinToString(" ")
+            return hay.contains(taskLink) ||
+                (id != null && snap.any {
+                    it.node.nodeInfo.isEditable &&
+                        it.label.contains(id)
+                })
+        }
+
+        fun openSearchSite(): String {
+            siteAttempts++
+            val query = GeminiLiveProtocol.downloadSearchQuery(
+                platform, format,
+            )
+            val url = "https://www.google.com/search?q=" +
+                java.net.URLEncoder.encode(query, "UTF-8")
+            GeminiLiveLog.log(
+                "Download workflow step=OPEN_SITE attempt=" +
+                    "$siteAttempts query='$query'",
+            )
+            // Switch jaiz hai jab pehli site asal fail ho chuki ho.
+            if (siteAttempts > 1) {
+                adState = adState.copy(failuresOnSite = 2)
+            }
+            val opened = openUrl(url)
+            waitForLoad(15)
+            // Search result: pehli saaf downloader site, ad nahi,
+            // pehle try ki hui dobara nahi.
+            repeat(8) {
+                val snap = captureSnapshotFresh()
+                val sums = summaries(snap)
+                val pick = GeminiLiveProtocol
+                    .pickDownloaderSearchResult(
+                        sums.filter {
+                            it.label.lowercase() !in triedResults
+                        },
+                        platform,
+                    )
+                if (pick != null) {
+                    triedResults.add(pick.label.lowercase())
+                    val el = snap.firstOrNull { it.index == pick.index }
+                    if (el != null) {
+                        GeminiLiveLog.log(
+                            "Download workflow site result tap: " +
+                                "'${el.label.take(80)}' index=${el.index}",
+                        )
+                        performTap(el, false, "Download site result")
+                        waitForLoad(15)
+                        return opened
+                    }
+                }
+                scrollTool("down", -1, "dhundo")
+                Thread.sleep(350)
+            }
+            return opened
+        }
+
+        // User ne site boli ho to wahi, warna maujooda downloader
+        // page use karo, warna search se sahi site kholo.
+        if (siteArg.isNotBlank()) {
+            GeminiLiveLog.log(
+                "Download workflow step=OPEN_SITE user site=$siteArg",
+            )
+            openUrl(siteArg)
+            waitForLoad(15)
+            siteAttempts = 1
+        } else {
+            val snap0 = captureSnapshotFresh()
+            val host0 = currentPageCheckpoint().host
+            val onSite = GeminiLiveProtocol.isBrowserPackage(
+                currentPackage(),
+            ) && GeminiLiveProtocol.isDownloaderPage(
+                host0, summaries(snap0), allElementTexts(), platform,
+            )
+            if (!onSite) openSearchSite()
+        }
+
+        while (running.get() && !userStopped &&
+            System.currentTimeMillis() < deadline
+        ) {
+            lastActivityMs = System.currentTimeMillis()
+            val snap = captureSnapshotFresh()
+            val sums = summaries(snap)
+            val texts = allElementTexts()
+            val page = currentPageCheckpoint()
+            val host = page.host ?: ""
+            val signature = host + "|" + sums.joinToString("|") {
+                it.label
+            }.hashCode()
+            if (signature == lastSignature) {
+                stuckPolls++
+            } else {
+                lastSignature = signature
+                stuckPolls = 0
+            }
+            val onSite = GeminiLiveProtocol.isBrowserPackage(
+                currentPackage(),
+            ) && GeminiLiveProtocol.isDownloaderPage(
+                host, sums, texts, platform,
+            )
+            val hasLinkInField = fieldHasLink(snap, texts)
+            val submitted = host in submittedHosts ||
+                siteWorkflows[host]?.submitted == true
+            val preparing = GeminiLiveProtocol.isPreparingText(
+                texts + sums.map { it.label },
+            )
+            if (preparing) {
+                if (preparingSinceMs == 0L) {
+                    preparingSinceMs = System.currentTimeMillis()
+                }
+            } else {
+                preparingSinceMs = 0L
+            }
+            val preparingStuck = if (preparingSinceMs > 0) {
+                ((System.currentTimeMillis() - preparingSinceMs) / 700)
+                    .toInt()
+            } else {
+                0
+            }
+            val readyPick = if (hasLinkInField || submitted) {
+                GeminiLiveProtocol.pickReadyDownloadButton(
+                    sums, texts, afterPreparing = submitted,
+                )
+            } else {
+                null
+            }
+            val formatPick = GeminiLiveProtocol.pickFormatOption(
+                sums, format,
+            )
+            val formatSelected = host in formatHosts ||
+                GeminiLiveProtocol.formatAlreadySelected(
+                    sums, texts, format,
+                )
+            val pageState = GeminiLiveProtocol.downloadPageState(
+                sums, texts, host, adState.original?.host,
+                afterPreparing = submitted,
+            )
+            val step = GeminiLiveProtocol.nextDownloadStep(
+                GeminiLiveProtocol.DownloadWorkflowState(
+                    hasLink = taskLink.isNotBlank(),
+                    onDownloaderSite = onSite,
+                    fieldHasLink = hasLinkInField,
+                    formatVisible = formatPick != null,
+                    formatSelected = formatSelected,
+                    submitted = submitted,
+                    preparing = preparing,
+                    readyButton = readyPick != null,
+                    adPage = pageState ==
+                        GeminiLiveProtocol.DownloadPageState.AD_PAGE,
+                    downloadStarted = downloadStartedForLink == taskLink &&
+                        downloadTaps > 0,
+                    fileVerified = downloadedForLink == taskLink &&
+                        downloadedFileName.isNotBlank(),
+                    stuckPolls = maxOf(stuckPolls, preparingStuck),
+                    siteFailures = siteAttempts,
+                ),
+            )
+            GeminiLiveLog.log(
+                "Download workflow step=$step host=$host " +
+                    "fieldLink=$hasLinkInField submitted=$submitted " +
+                    "preparing=$preparing ready=${readyPick?.label} " +
+                    "format=${formatPick?.label} stuck=$stuckPolls",
+            )
+            when (step) {
+                GeminiLiveProtocol.DownloadStep.DONE ->
+                    return waitForDownload(10, "")
+                GeminiLiveProtocol.DownloadStep.COPY_LINK -> {
+                    copyVideoLink()
+                    if (taskLink.isBlank()) {
+                        return "DOWNLOAD RUKA step=LINK: exact link " +
+                            "nahi mila, video khol kar dobara " +
+                            "download_video call karo."
+                    }
+                }
+                GeminiLiveProtocol.DownloadStep.RECOVER_AD -> {
+                    adRecoveries++
+                    if (adRecoveries > 3) {
+                        if (siteAttempts >= 2) {
+                            return "DOWNLOAD RUKA step=AD: do site " +
+                                "par ad trap, file verify nahi hui. " +
+                                "download_video dobara call karo, " +
+                                "done mat bolo."
+                        }
+                        openSearchSite()
+                    } else {
+                        // Ek back/ad tab close, original page, phir
+                        // loop wahi working button dobara tap karega.
+                        val note = closeAdTabTool()
+                        GeminiLiveLog.log(
+                            "Download workflow ad recovery " +
+                                "$adRecoveries: $note",
+                        )
+                        Thread.sleep(700)
+                    }
+                }
+                GeminiLiveProtocol.DownloadStep.OPEN_SITE -> {
+                    if (siteAttempts >= 2) {
+                        return "DOWNLOAD RUKA step=SITE: sahi " +
+                            "downloader site nahi khuli (host=$host). " +
+                            "download_video dobara call karo ya site " +
+                            "ka naam batao, done mat bolo."
+                    }
+                    openSearchSite()
+                }
+                GeminiLiveProtocol.DownloadStep.PASTE_LINK -> {
+                    val pasted = pasteIntoField(taskLink)
+                    GeminiLiveLog.log(
+                        "Download workflow paste: $pasted",
+                    )
+                    siteWorkflows = GeminiLiveProtocol.recordSiteStep(
+                        siteWorkflows, host,
+                        GeminiLiveProtocol.SiteStep.PASTE,
+                    )
+                    Thread.sleep(500)
+                    val snap2 = captureSnapshotFresh()
+                    if (!fieldHasLink(snap2, allElementTexts()) &&
+                        stuckPolls >= 3
+                    ) {
+                        dismissPopup()
+                    }
+                }
+                GeminiLiveProtocol.DownloadStep.SELECT_FORMAT -> {
+                    val el = formatPick?.let { pk ->
+                        snap.firstOrNull { it.index == pk.index }
+                    }
+                    if (el == null) {
+                        scrollTool("down", -1, "dhundo")
+                    } else {
+                        GeminiLiveLog.log(
+                            "Download workflow format select: " +
+                                "'${el.label}' index=${el.index}",
+                        )
+                        performTap(el, false, "Download format $format")
+                        formatHosts.add(host)
+                        Thread.sleep(600)
+                    }
+                }
+                GeminiLiveProtocol.DownloadStep.SUBMIT -> {
+                    val submitPick = GeminiLiveProtocol
+                        .pickSubmitButton(sums)
+                    val el = submitPick?.let { pk ->
+                        snap.firstOrNull { it.index == pk.index }
+                    }
+                    if (el == null) {
+                        // Submit button na mile to enter ek dafa.
+                        val entered = pressEnter("search")
+                        GeminiLiveLog.log(
+                            "Download workflow submit enter: $entered",
+                        )
+                    } else {
+                        GeminiLiveLog.log(
+                            "Download workflow submit ek dafa: " +
+                                "'${el.label}' index=${el.index}",
+                        )
+                        performTap(el, false, "Download submit")
+                    }
+                    submittedHosts.add(host)
+                    siteWorkflows = GeminiLiveProtocol.recordSiteStep(
+                        siteWorkflows, host,
+                        GeminiLiveProtocol.SiteStep.SUBMIT,
+                    )
+                    Thread.sleep(900)
+                }
+                GeminiLiveProtocol.DownloadStep.WAIT_PREPARING -> {
+                    // Preparing bounded: ready ate hi loop tap karega.
+                    Thread.sleep(700)
+                }
+                GeminiLiveProtocol.DownloadStep.TAP_DOWNLOAD -> {
+                    val el = readyPick?.let { pk ->
+                        snap.firstOrNull { it.index == pk.index }
+                    }
+                    if (el == null) {
+                        Thread.sleep(500)
+                        continue
+                    }
+                    downloadTaps++
+                    GeminiLiveLog.log(
+                        "Download workflow Download Now tap " +
+                            "$downloadTaps: '${el.label}' " +
+                            "index=${el.index}",
+                    )
+                    performTap(el, false, "Download Now workflow")
+                    downloadStartedForLink = taskLink
+                    siteWorkflows = GeminiLiveProtocol.recordSiteStep(
+                        siteWorkflows, host,
+                        GeminiLiveProtocol.SiteStep.DOWNLOAD_CLICK,
+                    )
+                    Thread.sleep(900)
+                    val waited = waitForDownload(180, "")
+                    GeminiLiveLog.log(
+                        "Download workflow wait result: " +
+                            waited.take(160),
+                    )
+                    if (waited.contains("DOWNLOAD MUKAMMAL")) {
+                        return waited
+                    }
+                    // Ad/preparing/no-download: loop khud agla step
+                    // (ek back+usi button ya ready tap) karega.
+                    downloadStartedForLink = ""
+                    if (downloadTaps >= 4 && siteAttempts >= 2) {
+                        return "DOWNLOAD RUKA step=FILE: download " +
+                            "button tap hua lekin file verify nahi " +
+                            "hui. $waited download_video dobara " +
+                            "call karo, done mat bolo."
+                    }
+                    if (downloadTaps >= 3 && siteAttempts < 2) {
+                        downloadTaps = 0
+                        openSearchSite()
+                    }
+                }
+                GeminiLiveProtocol.DownloadStep.WAIT_FILE -> {
+                    val waited = waitForDownload(180, "")
+                    if (waited.contains("DOWNLOAD MUKAMMAL")) {
+                        return waited
+                    }
+                    downloadStartedForLink = ""
+                }
+                GeminiLiveProtocol.DownloadStep.SCROLL_FIND -> {
+                    val popup = dismissPopup()
+                    GeminiLiveLog.log(
+                        "Download workflow atak gaya, popup: " +
+                            popup.take(100),
+                    )
+                    scrollTool("down", -1, "dhundo")
+                    Thread.sleep(400)
+                    stuckPolls = 0
+                    lastSignature = ""
+                }
+                GeminiLiveProtocol.DownloadStep.SWITCH_SITE -> {
+                    if (siteAttempts >= 2) {
+                        return "DOWNLOAD RUKA step=SITE: do site " +
+                            "try ho gayi, file verify nahi hui " +
+                            "(host=$host). download_video dobara " +
+                            "call karo, done mat bolo."
+                    }
+                    GeminiLiveLog.log(
+                        "Download workflow site switch: $host fail",
+                    )
+                    downloadTaps = 0
+                    preparingSinceMs = 0L
+                    openSearchSite()
+                }
+            }
+        }
+        return "DOWNLOAD RUKA: waqt khatam/Live band, file verify " +
+            "nahi hui. download_video dobara call karo, done mat bolo."
     }
 
     private fun clipboardSet(text: String): String {

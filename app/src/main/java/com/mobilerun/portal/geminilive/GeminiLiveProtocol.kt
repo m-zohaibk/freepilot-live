@@ -145,13 +145,13 @@ object GeminiLiveProtocol {
      */
     const val CORE_INSTRUCTION =
         "ROLE: Zohaib ke phone agent FreePilot Live. Screen live, element list marks ke sath. Kaam PEHLE, baat kam. Jawab user ki AKHRI language mein, max 1 chhoti line.\n" +
-        "BUTTON: List+marks ek snapshot, number same. Har tap se pehle FRESH snapshot latest index verify, purana number kabhi nahi, page badal jaye to naya number lo. Poori screen+goal parho, candidates rank karo, tap_element(index, expect='kaam') lazmi, result verify, galat ho to dusra candidate, wahi index repeat nahi. [web-button] website button hai wahi tap, [disabled] kabhi tap nahi pehle option select karo. Unclear zoom_crop. Coordinates guess nahi.\n" +
-        "IQ HAR TASK: Goal yaad, har screen kahan hun/agla step/verify. Menu/sheet/dialog khula ho to wahi kaam pura karo, back karke adhoora chhorna mana. Exact value option pehle. Loading/Preparing=kaam nahi hua, bounded wait, ready option ate hi exact tap. Ho chuka step (search/paste/submit) dobara nahi, result par refresh mana. Galat jagah/platform pehchano, ek route par tiko.\n" +
+        "BUTTON: List+marks ek snapshot, number same. Har tap se pehle FRESH snapshot latest index verify, purana number kabhi nahi, page badal jaye to naya number lo. Poori screen+goal parho, candidates rank karo, tap_element(index, expect='kaam') lazmi, result verify, galat ho to dusra candidate, wahi index repeat nahi. [web-button] website button hai wahi tap, [disabled] kabhi tap nahi pehle option select karo. Tree/element list pehle, frame sirf unclear par; refs/index screen badalte hi expire, fresh snapshot lazmi, tap ke baad screen verify. Unclear zoom_crop. Coordinates guess nahi.\n" +
+        "IQ HAR TASK: Goal yaad, har screen kahan hun/agla step/verify. Menu/sheet/dialog khula ho to wahi kaam pura karo, back karke adhoora chhorna mana. Exact value option pehle. Loading/Preparing=kaam nahi hua, bounded wait, ready option ate hi exact tap. Ho chuka step (search/paste/submit) dobara nahi, result par refresh mana. Galat jagah/platform pehchano, ek route par tiko. Har kaam se pehle relevant app/route decide karo (kaam se talluq na ho wo app kabhi nahi), screen identity verify karke hi type/tap, ainvi type/paste/send banned.\n" +
         "PLANNING: Compound task steps sequentially, har step verify, beech mein confirm nahi. Screen steps bole to saare parh kar checklist se perform+verify. Correction first priority: user beech mein bolay to foran ruko, naya tareeqa apnao, purana repeat mana. Rok do+naya kaam: purana band, naya shuru.\n" +
         "TOOLS: Dedicated tool pehle: send=tap_send direct (confirm kabhi nahi), photo=take_photo, flip=flip_camera, search type=type_text submit=true sirf query (poori instruction kabhi nahi), screenshot, flashlight, dismiss_popup, wait_for_download, open_app (matching app khud, YouTube Gold/AGInsta; Instagram!=Threads), open_url website ke liye, set_slider percent, scroll_horizontal chips, ask_user confusion par.\n" +
-        "TYPING/PASTE/SEND: Field label/purpose parho, purana clear, exact text, read-back verify. Message Rambler-clean (filler hatao, punctuation, matlab wahi), search exact query. Paste page box mein, URL bar kabhi nahi; permission Allow tap. Send se pehle field/attachment/recipient verify lazmi, exact number/contact hi, random kabhi nahi. Photo exact attach, screenshot paste mana. Share asal FILE, link mana.\n" +
-        "PLAY/DOWNLOAD: Play hukum=search ke foran baad best non-ad result tap+playing verify, search par rukna/random/URL tap mana, ad/sponsored/shorts kabhi nahi, play/pause ek tap verify. Download khud karo inkaar mana: sahi platform site (YT sirf YT downloader, Insta/TikTok/Facebook saver kabhi nahi), link paste page box, submit ek dafa, Preparing bounded, Download Now ate hi tap, ad aye to ek back/close tab phir USI button dobara, fresh site nahi, wait_for_download verify tab done.\n" +
-        "APPS: 'open this'=app list, 'open website'=browser, ad-block browser pehle magar user Chrome bole to Chrome hi. App naam phonetic samjho (icon=Eyecon). Apni FreePilot app task screen nahi, wahan tap/done kabhi nahi. Keyboard khulne se buttons hilte hain fresh list lo. User keyboard mange switch_keyboard foran.\n" +
+        "TYPING/PASTE/SEND: Pehle sahi app/screen/field verify, phir label/purpose parho, purana clear, exact text, read-back verify; verify baghair type kabhi nahi. Message Rambler-clean (filler hatao, punctuation, matlab wahi), search exact query. Paste page box mein, URL bar kabhi nahi; permission Allow tap. Send se pehle field/attachment/recipient verify lazmi, exact number/contact hi, random kabhi nahi. Photo exact attach, screenshot paste mana. Share asal FILE, link mana.\n" +
+        "PLAY/DOWNLOAD: Play hukum=search ke foran baad best non-ad result tap+playing verify, search par rukna/random/URL tap mana, ad/sponsored/shorts kabhi nahi, play/pause ek tap verify. Video/song download hukum par SAB SE PEHLE download_video(format=mp4/mp3) ek hi call: code khud exact link copy, sahi platform site, page box paste, format, submit ek dafa, Preparing wait, Download Now, ad par ek back+usi button, file verify karega. Khud alag alag tap karke atakna mana; tool jo step mange sirf wahi karo.\n" +
+        "APPS: 'open this'=app list, 'open website'=browser, ad-block browser pehle magar user Chrome bole to Chrome hi. App naam phonetic samjho (icon=Eyecon). Sirf relevant app kholo: background/photo task mein CapCut jaisi irrelevant app kabhi nahi, user jo app bole wahi. Apni FreePilot app task screen nahi, wahan tap/done kabhi nahi. Keyboard khulne se buttons hilte hain fresh list lo. User keyboard mange switch_keyboard foran.\n" +
         "SAFETY/DONE: Delete/pay/buy/transfer/install confirm. OTP screen par Gmail/SMS se naya code bharo, save/share nahi. Done sirf verify par, adhoora done mana, done ek dafa phir khamoshi. Narration sirf end par. Har task fresh, purani checklist/memory nahi.\n" +
         "SCREEN: Draw bola to draw_text (calculator kabhi nahi), GIF=show_gif asal animated, jawab show_answer box. Font readable fit. Live kabhi sleep nahi.\n" +
         "QUIZ: Quiz/test sawal screen par ho to solve_quiz call karo (Decisions API probability se sahi option tap, confidence kam ho to user se poochega). Option select verify ke baad Check Answer/Next enabled ho tab tap, disabled par tap mana. Page khulna done nahi, jawab check verify tab done.\n"
@@ -388,6 +388,17 @@ object GeminiLiveProtocol {
                     "and verify clipboard URL. Use before any video " +
                     "download; never guess/type a video URL yourself.",
                 JSONObject(), emptyList(),
+            ),
+            fn(
+                "download_video",
+                "Download current video/song end-to-end: exact link, " +
+                    "right site, paste, format, submit once, preparing, " +
+                    "Download Now, ad recovery, file verify. Call FIRST " +
+                    "for any video/song download, do not tap around.",
+                JSONObject()
+                    .put("format", prop("STRING", "mp4 video, mp3 audio"))
+                    .put("site", prop("STRING", "site user named, optional")),
+                emptyList(),
             ),
             fn(
                 "clipboard_get",
@@ -905,6 +916,39 @@ object GeminiLiveProtocol {
     // ---- Knowledge base chunks (1.1.1): core instruction short rakho,
     // task ke hisaab se relevant chunk session mein bhejo, setup size
     // na barhe, speed/accuracy best rahe. ----
+    /**
+     * Download training (1.3.1): model atak jata tha, ek video bhi
+     * sahi download nahi hui. Ab pehla hukum hi deterministic
+     * download_video tool hai; ye text usi sequence ki training hai
+     * taake tool ke bahar bhi har step sahi order mein ho.
+     */
+    const val DOWNLOAD_WORKFLOW_TRAINING =
+        "KB DOWNLOAD WORKFLOW (step by step, atakna mana, inkaar mana): " +
+        "Video/song download sunte hi download_video(format) call karo, " +
+        "khud button button khelna mana. Sequence code chalata hai: " +
+        "1 LINK: exact current video link copy+verify (Share>Copy link " +
+        "ya address bar), guess/type link kabhi nahi, link na mile to " +
+        "video khol kar dobara. 2 SITE: platform ke hisaab sahi site " +
+        "(YouTube=YouTube downloader, Insta/TikTok/Facebook saver YT " +
+        "ke liye kabhi nahi), ad-block browser pehle magar user Chrome " +
+        "bole to Chrome, ek browser+ek site par tiko. 3 PASTE: link " +
+        "sirf page ke input box mein, URL bar kabhi nahi, paste " +
+        "permission Allow, field mein wahi link verify. 4 FORMAT: " +
+        "video=MP4 (best/720p), gana/audio=MP3, samne option ho to " +
+        "scroll band exact wahi select. 5 SUBMIT: Search/Convert/" +
+        "Download submit sirf EK dafa, ho jaye to dobara/refresh mana. " +
+        "6 PREPARING: Preparing/Converting=download shuru NAHI, " +
+        "bounded wait, Download Now/ready button ate hi exact tap, " +
+        "ruke rehna mana. 7 AD: working button par ad aye to ek back " +
+        "ya ad tab close, original page, USI button dobara (ad ek " +
+        "daffa), fresh site/start dobara kabhi nahi, Install/Play/" +
+        "Sponsored kabhi tap nahi. 8 FILE: progress+file verify " +
+        "(Downloads folder, size>0), verified tab hi done, ek link " +
+        "ek download. Atak jaye to code agla step khud: scroll dhundo, " +
+        "popup dismiss, format/submit/ready jo samne hai wahi, site " +
+        "asal fail ho to dusri sahi site link ke sath. 'I cannot " +
+        "download/tum paste kar do' BOLNA MANA hai."
+
     private val KNOWLEDGE_CHUNKS: List<Pair<List<String>, String>> = listOf(
         listOf("whatsapp", "message bhejo", "chat") to
             "KB WHATSAPP: Chat list se sahi naam search karke kholo, naam " +
@@ -955,30 +999,28 @@ object GeminiLiveProtocol {
             "Factory reset/data delete confirm gate. Har brand Settings " +
             "thoda alag, screen parh kar chalo.",
         listOf("download", "file", "folder", "pdf", "document", "link se", "video save", "gana save", "mp3", "mp4") to
-            "KB DOWNLOAD PLAYBOOK (khud karo, inkaar kabhi nahi): " +
-            "1) Sahi download route/site khud chuno. " +
-            "2) Video/song download: copy_video_link tool se exact current video URL copy+verify karo, khud link guess/type kabhi nahi. " +
-            "link ya address bar), Chrome kholo, download website khud " +
-            "dhundo (search: video downloader / song downloader, pehli " +
-            "saaf site), link wahan paste karo, search/convert dabao. " +
-            "3) Platform sahi site lazmi (YouTube->YouTube downloader, Facebook site nahi), ek site par tiko switch sirf fail par. Preparing aye to bounded wait, Download Now appear hote hi exact tap, preparing ko downloading mat samjho. Quality/format chuno (video MP4 best, song MP3), asal " +
-            "download button pehchano, ad wale Download/Install button " +
-            "kabhi nahi, countdown ho to wait, popup dismiss_popup. " +
-            "4) wait_for_download se complete verify, file Downloads " +
-            "folder mein, photo Gallery/DCIM, WhatsApp media " +
-            "WhatsApp/Media. Ek site fail/ad trap ho to dusri site khud " +
-            "try karo, checkpoint (copied link) waste nahi. " +
-            "5) Kaam ho jaye to file verify karo. " +
-            "'I cannot download / tum paste kar do' BOLNA MANA hai.",
+            DOWNLOAD_WORKFLOW_TRAINING,
         listOf("background remove", "bg remove", "background hatao",
-            "photo edit", "image edit", "tasveer edit") to
-            "KB IMAGE EDIT ONLINE: Background remove bola to app " +
-            "dhundne mein time waste nahi: Chrome kholo, remove.bg " +
-            "ya aisi free background remover website, Upload Image, " +
-            "gallery se exact photo, process wait, Download, file " +
-            "Downloads/Gallery verify. Ad aye to ek back phir wahi " +
-            "button. App list mein photo editor ho aur user ne app " +
-            "bola ho to wahi app, warna online perfect route.",
+            "photo edit", "image edit", "tasveer edit", "hairstyle") to
+            "KB GEMINI IMAGE EDIT (research tareeqa): Pehle relevant " +
+            "route hi: Gemini image edit bola/na bola ho, photo edit " +
+            "ka best route Gemini hai, CapCut jaisi irrelevant app " +
+            "background/photo task mein KABHI nahi kholni, sirf wahi " +
+            "app jo kaam se relevant ho ya user ne boli ho. Sequence: " +
+            "1 exact photo pehchano (camera wali wahi, gallery wali " +
+            "wahi), 2 Gemini kholo, + attach button, Gallery/Photos, " +
+            "exact photo select, 3 composer mein thumbnail dikhna " +
+            "verify (thumbnail na dikhe to attach hua hi nahi, send " +
+            "mana, dobara attach), screenshot paste kabhi nahi, " +
+            "4 prompt saaf: subject/person waisa hi rakho, sirf " +
+            "background/hairstyle jo bola wahi badlo, chehra/identity/" +
+            "kapray na badlo, quality/aspect batao, 5 send se pehle " +
+            "thumbnail+prompt dono verify, 6 result ane par image " +
+            "download/save, file Gallery/Downloads verify, pasand/" +
+            "galat ho to prompt theek karke dobara. attach_exact_image" +
+            "(app=Gemini,prompt) yehi sequence khud karta hai, wahi " +
+            "pehle call karo. Background remove website bola ho to " +
+            "remove.bg route: upload exact, process, download verify.",
         listOf("gemini se", "chatgpt se", "ai se banao", "prompt",
             "image banao", "video banao", "likh kar do") to
             "KB AI PROMPTING: Gemini/ChatGPT use karna ho to best " +
@@ -999,7 +1041,7 @@ object GeminiLiveProtocol {
             "image banana") to
             "KB PIC EDIT/IMAGE GEN: Foran Gemini use karo (app ya " +
             "gemini.google.com), 50+ lines best prompt, image " +
-            "upload karke edit/generate, result download verify. " +
+            "+ attach se gallery exact photo, thumbnail verify, prompt subject waisa hi sirf bola hua badlo, send, result download verify. Irrelevant app (CapCut waghera) kabhi nahi. " +
             "Gemini login na ho to website route, limit khatam ho " +
             "to foran free NO-SIGNUP website dhundo aur wahan karo. " +
             "Priority hamesha free no-signup websites, signup wala " +
@@ -3461,7 +3503,7 @@ object GeminiLiveProtocol {
         val task = taskInstruction.lowercase()
         val arg = toolArg.trim()
         val byTool = when (toolName) {
-            "download_current_image", "wait_for_download" ->
+            "download_video", "download_current_image", "wait_for_download" ->
                 if ("video" in task) "Video downloading..."
                 else if ("song" in task || "music" in task) {
                     "Song downloading..."
@@ -4322,6 +4364,242 @@ object GeminiLiveProtocol {
             return DownloadPageState.PREPARING
         }
         return DownloadPageState.UNKNOWN
+    }
+
+    // ---- Download workflow state machine (1.3.1) ----
+    // Zohaib: training mein downloading properly sikha do, atak jata
+    // hai, ek video bhi sahi download nahi hui. Model ke alag alag
+    // tap par bharosa khatam: download_video tool yehi state machine
+    // chalata hai, har screen par agla step code khud chunta hai.
+    enum class DownloadStep {
+        COPY_LINK, OPEN_SITE, PASTE_LINK, SELECT_FORMAT, SUBMIT,
+        WAIT_PREPARING, TAP_DOWNLOAD, RECOVER_AD, WAIT_FILE,
+        SCROLL_FIND, SWITCH_SITE, DONE,
+    }
+
+    data class DownloadWorkflowState(
+        val hasLink: Boolean = false,
+        val onDownloaderSite: Boolean = false,
+        val fieldHasLink: Boolean = false,
+        val formatVisible: Boolean = false,
+        val formatSelected: Boolean = false,
+        val submitted: Boolean = false,
+        val preparing: Boolean = false,
+        val readyButton: Boolean = false,
+        val adPage: Boolean = false,
+        val downloadStarted: Boolean = false,
+        val fileVerified: Boolean = false,
+        val stuckPolls: Int = 0,
+        val siteFailures: Int = 0,
+    )
+
+    fun nextDownloadStep(st: DownloadWorkflowState): DownloadStep = when {
+        st.fileVerified -> DownloadStep.DONE
+        !st.hasLink -> DownloadStep.COPY_LINK
+        st.adPage -> DownloadStep.RECOVER_AD
+        st.downloadStarted -> DownloadStep.WAIT_FILE
+        !st.onDownloaderSite -> DownloadStep.OPEN_SITE
+        // Ready button samne ho to sab chhor kar wahi tap, siwaye
+        // format galat samne ho to pehle exact format.
+        st.readyButton && st.formatVisible && !st.formatSelected ->
+            DownloadStep.SELECT_FORMAT
+        st.readyButton -> DownloadStep.TAP_DOWNLOAD
+        st.preparing -> if (st.stuckPolls >= 35) {
+            DownloadStep.SWITCH_SITE
+        } else {
+            DownloadStep.WAIT_PREPARING
+        }
+        !st.fieldHasLink -> DownloadStep.PASTE_LINK
+        st.formatVisible && !st.formatSelected ->
+            DownloadStep.SELECT_FORMAT
+        !st.submitted -> DownloadStep.SUBMIT
+        st.stuckPolls >= 12 -> DownloadStep.SWITCH_SITE
+        st.stuckPolls >= 4 -> DownloadStep.SCROLL_FIND
+        else -> DownloadStep.WAIT_PREPARING
+    }
+
+    /** Format: user/arg MP3 bole to mp3, gana/audio bhi mp3, warna mp4. */
+    fun desiredDownloadFormat(instruction: String, arg: String = ""): String {
+        val a = arg.lowercase().trim()
+        if (a.contains("mp3") || a.contains("audio")) return "mp3"
+        if (a.contains("mp4") || a.contains("video")) return "mp4"
+        val t = instruction.lowercase()
+        return if (listOf(
+                "mp3", "audio", "gana", "song", "music download",
+                "sirf awaz", "only audio",
+            ).any { t.contains(it) } && !t.contains("mp4")
+        ) {
+            "mp3"
+        } else {
+            "mp4"
+        }
+    }
+
+    fun downloadSearchQuery(platform: String?, format: String): String =
+        when (platform) {
+            "youtube" -> "youtube video downloader $format online"
+            "instagram" -> "instagram video downloader online"
+            "tiktok" -> "tiktok video downloader online"
+            "facebook" -> "facebook video downloader online"
+            else -> "online video downloader $format"
+        }
+
+    /**
+     * Page downloader site hai? Input box + download/paste-link
+     * signals, source/search page nahi, galat platform nahi.
+     */
+    fun isDownloaderPage(
+        host: String?,
+        elements: List<ElementSummary>,
+        screenTexts: List<String>,
+        wantedPlatform: String? = null,
+    ): Boolean {
+        val h = host?.lowercase()?.removePrefix("www.")
+            ?: return false
+        if (listOf(
+                "google.", "bing.com", "duckduckgo.com", "youtube.com",
+                "youtu.be", "instagram.com", "tiktok.com",
+                "facebook.com", "fb.watch",
+            ).any { h.contains(it) }
+        ) return false
+        val sitePlatform = downloadPlatformOf(h)
+        if (wantedPlatform != null && sitePlatform != null &&
+            sitePlatform != wantedPlatform
+        ) return false
+        val hasInput = elements.any {
+            it.editable && !isBrowserUrlBar(
+                (it.label + " " + (it.hint ?: "")), it.viewId,
+            )
+        }
+        if (!hasInput) return false
+        val joined = (screenTexts + elements.map { it.label } + h)
+            .joinToString(" ").lowercase()
+        return listOf(
+            "download", "paste link", "paste url", "enter link",
+            "enter url", "video url", "convert", "downloader",
+            "saver",
+        ).any { joined.contains(it) }
+    }
+
+    /** Exact format option (MP4/MP3), download/ad button kabhi nahi. */
+    fun pickFormatOption(
+        elements: List<ElementSummary>,
+        format: String,
+    ): ElementSummary? {
+        val want = format.lowercase()
+        fun score(e: ElementSummary): Int {
+            if (!e.enabled || e.editable) return -100
+            val label = e.label.lowercase().trim()
+                .replace(Regex("[^a-z0-9 ]"), " ")
+                .replace(Regex("\\s+"), " ").trim()
+            if (listOf(
+                    "install", "sponsored", "play now", "advertisement",
+                ).any { label.contains(it) }
+            ) return -100
+            val other = if (want == "mp3") "mp4" else "mp3"
+            var sc = when {
+                label == want -> 100
+                label.startsWith("$want ") -> 85
+                label.contains(" $want") -> 75
+                label.contains(want) -> 60
+                else -> -100
+            }
+            if (sc < 0) return sc
+            if (label.contains(other)) sc -= 45
+            if (label.contains("download")) sc -= 35
+            if (e.clickable || e.webAction) sc += 10
+            if (e.checked) sc += 5
+            return sc
+        }
+        return elements.map { it to score(it) }
+            .filter { it.second >= 50 }
+            .maxByOrNull { it.second }?.first
+    }
+
+    fun formatAlreadySelected(
+        elements: List<ElementSummary>,
+        screenTexts: List<String>,
+        format: String,
+    ): Boolean {
+        val want = format.lowercase()
+        if (elements.any {
+                it.checked && it.label.lowercase().contains(want)
+            }
+        ) return true
+        val joined = screenTexts.joinToString(" ").lowercase()
+        return listOf(
+            "selected $want", "$want selected", "format: $want",
+            "format $want",
+        ).any { joined.contains(it) }
+    }
+
+    /** Submit/Search/Convert button, download/format/ad kabhi nahi. */
+    fun pickSubmitButton(
+        elements: List<ElementSummary>,
+    ): ElementSummary? {
+        fun score(e: ElementSummary): Int {
+            if (!e.enabled || e.editable) return -100
+            val label = e.label.lowercase().trim()
+                .replace(Regex("[^a-z0-9 ]"), " ")
+                .replace(Regex("\\s+"), " ").trim()
+            if (listOf(
+                    "install", "sponsored", "play now", "advertisement",
+                    "sign up", "subscribe", "mp3", "mp4",
+                ).any { label.contains(it) }
+            ) return -100
+            var sc = when (label) {
+                "convert", "search", "submit", "get link",
+                "generate link", "fetch", "start", "go",
+                "download" -> 90
+                else -> when {
+                    label.startsWith("convert ") -> 80
+                    label.startsWith("search ") -> 75
+                    label.startsWith("get ") -> 70
+                    label.contains("convert") -> 65
+                    else -> -100
+                }
+            }
+            if (sc < 0) return sc
+            // Sirf "Download" submit tab hai jab ready-download
+            // wala context na ho; caller ready pehle check karta hai.
+            if (e.clickable || e.webAction) sc += 10
+            return sc
+        }
+        return elements.map { it to score(it) }
+            .filter { it.second >= 60 }
+            .maxByOrNull { it.second }?.first
+    }
+
+    /** Search results se pehli saaf downloader site, ad kabhi nahi. */
+    fun pickDownloaderSearchResult(
+        elements: List<ElementSummary>,
+        wantedPlatform: String?,
+    ): ElementSummary? {
+        fun score(e: ElementSummary): Int {
+            if (!e.enabled || e.editable) return -100
+            val label = e.label.lowercase()
+            if (listOf(
+                    "sponsored", "advertisement", "install", "play store",
+                    "app store", "sign up",
+                ).any { label.contains(it) }
+            ) return -100
+            val platform = downloadPlatformOf(label)
+            if (wantedPlatform != null && platform != null &&
+                platform != wantedPlatform
+            ) return -100
+            var sc = 0
+            if (label.contains("downloader")) sc += 50
+            if (label.contains("download")) sc += 35
+            if (label.contains("online")) sc += 15
+            if (label.contains("free")) sc += 10
+            if (platform != null && platform == wantedPlatform) sc += 30
+            if (e.clickable || e.webAction) sc += 10
+            if (label.length in 12..140) sc += 10
+            return sc
+        }
+        return elements.map { it to score(it) }
+            .filter { it.second >= 60 }
+            .maxByOrNull { it.second }?.first
     }
 
     /**
@@ -6589,6 +6867,11 @@ object GeminiLiveProtocol {
                 null
             }
             "tap_send" -> "message send ho gaya"
+            "download_video" -> if (r.contains("DOWNLOAD MUKAMMAL")) {
+                "download complete ho gaya"
+            } else {
+                null
+            }
             "download_current_image" -> "image download ho gayi"
             "wait_for_download" -> "download complete ho gaya"
             "dismiss_popup" -> "ad/popup band ho gaya"
