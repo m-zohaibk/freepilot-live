@@ -676,9 +676,17 @@ class GeminiLiveProtocolTest {
         // Unchanged: only 5s heartbeat.
         assertFalse(GeminiLiveProtocol.shouldSendFrame(smart, false, 2000, false, false))
         assertTrue(GeminiLiveProtocol.shouldSendFrame(smart, false, 5000, false, false, taskActive = true))
-        // After tool / explicit check: 400ms debounce.
-        assertTrue(GeminiLiveProtocol.shouldSendFrame(smart, false, 400, true, false, taskActive = true))
-        assertTrue(GeminiLiveProtocol.shouldSendFrame(smart, false, 400, false, true))
+        // Latest-only 1fps (1.2.8): 400ms par frame nahi, warna
+        // server queue mein purani screen late jati hai.
+        assertFalse(GeminiLiveProtocol.shouldSendFrame(smart, false, 400, true, false, taskActive = true))
+        assertFalse(GeminiLiveProtocol.shouldSendFrame(smart, false, 400, false, true))
+        assertTrue(GeminiLiveProtocol.shouldSendFrame(smart, false, 1000, true, false, taskActive = true))
+        assertTrue(GeminiLiveProtocol.shouldSendFrame(
+            GeminiLiveProtocol.FrameMode.AUTO, true, 1000, false,
+            false, taskActive = true))
+        assertFalse(GeminiLiveProtocol.shouldSendFrame(
+            GeminiLiveProtocol.FrameMode.AUTO, true, 150, false,
+            false, taskActive = true))
         // Elements-only never sends frames.
         val el = GeminiLiveProtocol.FrameMode.ELEMENTS_ONLY
         assertFalse(GeminiLiveProtocol.shouldSendFrame(el, true, 60000, true, true))
@@ -2033,11 +2041,11 @@ class GeminiLiveProtocolTest {
         assertEquals(
             600L, GeminiLiveProtocol.nudgeThresholdMs(3, false, true),
         )
-        // Task ke doran changed frame 400ms, idle 1000ms.
+        // Latest-only frame: changed frame 1s cap, idle band.
         val smart = GeminiLiveProtocol.FrameMode.SMART
         assertTrue(
             GeminiLiveProtocol.shouldSendFrame(
-                smart, true, 400, false, false, taskActive = true,
+                smart, true, 1000, false, false, taskActive = true,
             ),
         )
         assertFalse(
@@ -2423,7 +2431,7 @@ class GeminiLiveProtocolTest {
         // Explicit check par idle mein bhi frame jayega.
         assertTrue(
             GeminiLiveProtocol.shouldSendFrame(
-                smart, false, 400, false, true, taskActive = false,
+                smart, false, 1000, false, true, taskActive = false,
             ),
         )
         // Watchdog done ke baad (taskActive=false) kabhi nahi.
@@ -3032,9 +3040,14 @@ class GeminiLiveProtocolTest {
             GeminiLiveProtocol.parseFrameMode(null))
         assertEquals(GeminiLiveProtocol.FrameMode.AUTO,
             GeminiLiveProtocol.parseFrameMode("auto"))
-        assertTrue(GeminiLiveProtocol.shouldSendFrame(
+        // Latest-only 1fps: 300ms par purani queue wala frame nahi.
+        assertFalse(GeminiLiveProtocol.shouldSendFrame(
             GeminiLiveProtocol.FrameMode.AUTO, screenChanged = true,
             msSinceLastFrame = 300, afterTool = false,
+            explicitCheck = false, taskActive = true))
+        assertTrue(GeminiLiveProtocol.shouldSendFrame(
+            GeminiLiveProtocol.FrameMode.AUTO, screenChanged = true,
+            msSinceLastFrame = 1000, afterTool = false,
             explicitCheck = false, taskActive = true))
         assertFalse(GeminiLiveProtocol.shouldSendFrame(
             GeminiLiveProtocol.FrameMode.AUTO, screenChanged = true,
@@ -4615,5 +4628,107 @@ class GeminiLiveProtocolTest {
             """{"answers":{"button":{"choice":"other",""" +
             """"confidence":0.8}}}""") == null)
         assertTrue(GeminiLiveProtocol.parseDecisionPick("bad") == null)
+    }
+
+    @Test
+    fun quizMode128AndScholarMateGuards() {
+        fun qel(
+            i: Int, label: String, clickable: Boolean = true,
+            checkable: Boolean = false, enabled: Boolean = true,
+        ) = GeminiLiveProtocol.ElementSummary(
+            i, label, "android.view.View", false, false,
+            rect = GeminiLiveProtocol.IntRect(0, i * 100, 900, i * 100 + 90),
+            clickable = clickable, checkable = checkable,
+            enabled = enabled,
+        )
+        // Quiz options: Check Answer disabled/home/submit option nahi.
+        val els = listOf(
+            qel(1, "Open home page"),
+            qel(2, "Photosynthesis", checkable = true),
+            qel(3, "Respiration", checkable = true),
+            qel(4, "Check Answer", enabled = false),
+            qel(5, "Next"),
+            qel(6, "blog.google"),
+        )
+        val opts = GeminiLiveProtocol.quizOptionCandidates(els)
+        assertEquals(listOf(2, 3, 6), opts.map { it.index })
+        // Quiz request/parse probability.
+        val req = JSONObject(GeminiLiveProtocol.quizDecisionRequest(
+            "quiz solve karo", "", opts.take(2), "aGVsbG8="))
+        assertEquals("gemini-decision-2", req.getString("model"))
+        val qq = req.getJSONObject("questions").getJSONObject("quiz")
+        assertEquals("choice", qq.getString("type"))
+        assertTrue(qq.getJSONObject("criteria").has("el_2"))
+        val pick = GeminiLiveProtocol.parseDecisionPick(
+            "{\"answers\":{\"quiz\":{\"choice\":\"el_2\"," +
+                "\"confidence\":0.92,\"probabilities\":" +
+                "{\"el_2\":0.9,\"el_3\":0.08,\"other\":0.02}}}}",
+            "quiz",
+        )
+        assertEquals(2, pick?.index)
+        assertTrue((pick?.probabilities?.get(3) ?: 1.0) < 0.1)
+        assertTrue(GeminiLiveProtocol.quizDecisionShouldTap(pick))
+        assertFalse(GeminiLiveProtocol.quizDecisionShouldTap(
+            GeminiLiveProtocol.DecisionPick(2, 0.4, 0.45)))
+        assertFalse(GeminiLiveProtocol.quizDecisionShouldTap(null))
+        // Stale candidate: expect quiz option, home candidate kabhi
+        // nahi, generic 'open' match kaafi nahi.
+        assertFalse(GeminiLiveProtocol.staleCandidateAllowed(
+            "open quiz option", els[0]))
+        assertFalse(GeminiLiveProtocol.candidateMatches(
+            "open quiz option", els[0]))
+        assertTrue(GeminiLiveProtocol.staleCandidateAllowed(
+            "photosynthesis option", els[1]))
+        assertFalse(GeminiLiveProtocol.staleCandidateAllowed(
+            "check answer", els[3])) // disabled
+        // Center dialog: blog.google link dialog nahi, asal action hai.
+        val prev = listOf(qel(1, "Search"))
+        val blog = GeminiLiveProtocol.ElementSummary(
+            7, "blog.google", "android.view.View", false, false,
+            rect = GeminiLiveProtocol.IntRect(340, 1100, 740, 1220),
+            clickable = true,
+        )
+        assertEquals(null, GeminiLiveProtocol.diffElements(
+            prev, prev + blog, 1080, 2400).centerDialog)
+        val allow = blog.copy(index = 8, label = "Allow")
+        assertEquals(8, GeminiLiveProtocol.diffElements(
+            prev, prev + allow, 1080, 2400).centerDialog?.index)
+        // Named browser: Chrome logged in bola to Chrome hi, Brave nahi.
+        assertEquals("com.android.chrome",
+            GeminiLiveProtocol.preferredBrowserPackage(
+                listOf("com.brave.browser", "com.android.chrome"),
+                "quiz solve karo Chrome logged in hai"))
+        assertEquals("com.android.chrome",
+            GeminiLiveProtocol.preferredBrowserPackage(
+                listOf("com.brave.browser", "com.android.chrome"),
+                "krom mein kholo"))
+        // Quiz page open_url repeat roka.
+        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
+            "open_url", "https://scholarmate.example/quiz",
+            listOf("link/site khul gayi"), 0,
+            "ScholarMate quiz solve karo") != null)
+        // Done premature: page khulna done nahi.
+        assertTrue(GeminiLiveProtocol.missingDoneMilestones(
+            "ScholarMate quiz solve karo",
+            listOf("link/site khul gayi"),
+            listOf("open_url: browser mein khul gaya"),
+        ).isNotEmpty())
+        assertTrue(GeminiLiveProtocol.missingDoneMilestones(
+            "ScholarMate quiz solve karo",
+            listOf("quiz jawab select verify ho gaya",
+                "check answer press ho gaya"),
+            emptyList(),
+        ).isEmpty())
+        // Disabled tag list mein.
+        val listText = GeminiLiveProtocol.formatElements(
+            els, screenW = 1080, screenH = 2400)
+        assertTrue(listText.contains("Check Answer"))
+        assertTrue(listText.contains("[disabled]"))
+        // solve_quiz tool declaration maujood, setup size had mein.
+        val decl = GeminiLiveProtocol.functionDeclarations()
+            .toString()
+        assertTrue(decl.contains("solve_quiz"))
+        assertTrue(GeminiLiveProtocol.setupMessage(
+            "gemini-live-1", true).toByteArray().size < 36000)
     }
 }

@@ -2103,7 +2103,7 @@ class GeminiLiveService : Service() {
                 val checkNow = System.currentTimeMillis()
                 if (!screenEventDirty && !frameAfterTool &&
                     !frameExplicitCheck &&
-                    checkNow - lastSnapshotCheckMs < 300
+                    checkNow - lastSnapshotCheckMs < 80
                 ) {
                     continue
                 }
@@ -2206,6 +2206,23 @@ class GeminiLiveService : Service() {
                     lastSentElementHash = elementHash
                     lastRawDHash = rawDHash
                     hasRawDHash = true
+                    skippedThisMinute++; framesSkipped++
+                    continue
+                }
+                // Purani queue drop: socket queue bhari ho to ye
+                // frame mat bhejo, agla LATEST frame jayega.
+                // Queue mein para purana frame hi screen late
+                // karta tha.
+                val queueBytes = runCatching {
+                    webSocket?.queueSize() ?: 0L
+                }.getOrDefault(0L)
+                if (queueBytes > 262_144L) {
+                    GeminiLiveLog.log(
+                        "Frame drop: socket queue ${queueBytes}B " +
+                            "bhari hai, purana frame chhoda, " +
+                            "latest aglay second jayega",
+                    )
+                    lastSentMs = now
                     skippedThisMinute++; framesSkipped++
                     continue
                 }
@@ -2574,7 +2591,7 @@ class GeminiLiveService : Service() {
         // screen event na aya ho. Tool chain mein ye bar bar hota tha.
         val now = System.currentTimeMillis()
         if (!screenEventDirty && snapshotCache.isNotEmpty() &&
-            now - snapshotCacheAtMs < 120
+            now - snapshotCacheAtMs < 40
         ) return snapshotCache
         val fresh = captureSnapshotFresh()
         snapshotCache = fresh
@@ -2734,6 +2751,7 @@ class GeminiLiveService : Service() {
             checked = it.node.nodeInfo.isChecked,
             rangePercent = rangePercentOf(it.node),
             webAction = isWebActionLabelled(it.node),
+            enabled = it.node.nodeInfo.isEnabled,
         )
     }
 
@@ -2844,7 +2862,19 @@ class GeminiLiveService : Service() {
         val note = GeminiLiveProtocol.screenChangeNote(diff, screenW, screenH)
         lastKnownSummaries = sums
         lastScreenPushMs = System.currentTimeMillis()
-        if (note == null) return
+        if (note == null) {
+            // Latest list foran: diff note na ho tab bhi model ke
+            // paas purane naam na rahen. Sirf latest snapshot jata
+            // hai, beech wali purani queue drop (debounce caller).
+            webSocket?.send(
+                GeminiLiveProtocol.clientContentContext(
+                    "[latest screen - purani list/naam bhool jao, " +
+                        "yehi ab ki screen hai, jawab narrate mat " +
+                        "karo]\n" + compactListText(sums),
+                ),
+            )
+            return
+        }
         GeminiLiveLog.log(
             "Screen change push: " + note.replace("\n", " | ").take(220),
         )
@@ -3374,6 +3404,179 @@ class GeminiLiveService : Service() {
         } finally {
             conn.disconnect()
         }
+    }
+
+    /**
+     * Quiz mode (1.2.8): fresh snapshot latest options, Decisions
+     * API gemini-decision-2 probability, confidence zyada ho to
+     * sahi option tap + select verify, kam ho to ask_user ruk kar
+     * pooche, guess kabhi nahi. Log probability/confidence.
+     */
+    private fun solveQuizTool(questionHint: String): String {
+        val snapshot = captureSnapshotFresh()
+        snapshotCache = snapshot
+        snapshotCacheAtMs = System.currentTimeMillis()
+        val sums = summaries(snapshot)
+        val options = GeminiLiveProtocol.quizOptionCandidates(sums)
+        if (options.size < 2) {
+            GeminiLiveLog.log(
+                "Quiz mode: options ${options.size} mile, " +
+                    "sawal screen par saaf nahi",
+            )
+            return "QUIZ OPTIONS NAHI MILE: screen par kam az " +
+                "kam 2 options nahi dikhe. Scroll karke sawal+" +
+                "options poori screen par lao, phir solve_quiz " +
+                "dobara call karo. Guess tap mat karo."
+        }
+        GeminiLiveLog.log(
+            "Quiz mode: ${options.size} options latest list se: " +
+                options.joinToString(", ") {
+                    "${it.index}:'${it.label.take(40)}'"
+                },
+        )
+        if (apiKey.isBlank()) {
+            return askUserTool(
+                "Quiz ka sahi jawab konsa hai? API key nahi hai, " +
+                    "guess nahi karunga.",
+                options.joinToString(", ") { it.label },
+            )
+        }
+        val frame = captureAnnotatedJpeg(snapshot, 900, 70)
+        val b64 = (frame as? FrameCaptureResult.Encoded)?.let {
+            Base64.encodeToString(it.jpeg, Base64.NO_WRAP)
+        }
+        val body = GeminiLiveProtocol.quizDecisionRequest(
+            taskInstruction.ifBlank { lastUserInstruction },
+            questionHint, options, b64,
+        )
+        val pick = runCatching {
+            val client = OkHttpClient.Builder()
+                .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            val req = Request.Builder()
+                .url(GeminiLiveProtocol.DECISION_ENDPOINT)
+                .header("x-goog-api-key", apiKey)
+                .header("Content-Type", "application/json")
+                .post(body.toRequestBody(
+                    "application/json".toMediaType()))
+                .build()
+            val started = System.currentTimeMillis()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    GeminiLiveLog.log(
+                        "Quiz Decision API fail HTTP ${resp.code}",
+                    )
+                    return@use null
+                }
+                val parsed = GeminiLiveProtocol
+                    .parseDecisionPick(text, "quiz")
+                val probText = options.joinToString(", ") { o ->
+                    "${o.index}:'${o.label.take(30)}'=" +
+                        "%.2f".format(
+                            parsed?.probabilities?.get(o.index)
+                                ?: 0.0,
+                        )
+                }
+                GeminiLiveLog.log(
+                    "Quiz Decision API: pick=${parsed?.index} " +
+                        "prob=${parsed?.probability} " +
+                        "conf=${parsed?.confidence} " +
+                        "probabilities=[$probText] " +
+                        "(${System.currentTimeMillis() - started}ms)",
+                )
+                parsed
+            }
+        }.getOrElse {
+            GeminiLiveLog.log(
+                "Quiz Decision API error: ${it.message}",
+            )
+            null
+        }
+        val chosen = pick?.let { pk ->
+            options.firstOrNull { it.index == pk.index }
+        }
+        if (pick == null || chosen == null ||
+            !GeminiLiveProtocol.quizDecisionShouldTap(pick)
+        ) {
+            val probText = options.joinToString(", ") { o ->
+                "${o.label} (" + "%.0f%%".format(
+                    (pick?.probabilities?.get(o.index) ?: 0.0) * 100,
+                ) + ")"
+            }
+            GeminiLiveLog.log(
+                "Quiz confidence kam: pick=${pick?.index} " +
+                    "prob=${pick?.probability} " +
+                    "conf=${pick?.confidence}, ask_user se pooch " +
+                    "raha hun, guess tap nahi",
+            )
+            return askUserTool(
+                "Quiz jawab pakka nahi hai (confidence kam). " +
+                    "Sahi option konsa hai?",
+                probText,
+            ) + " Quiz probabilities: $probText"
+        }
+        // Tap se pehle fresh latest index verify: option ab bhi
+        // wahi number/label par hai?
+        val fresh = captureSnapshotFresh()
+        val latest = fresh.firstOrNull {
+            it.index == chosen.index &&
+                it.label.equals(chosen.label, ignoreCase = true) &&
+                it.node.nodeInfo.isEnabled
+        } ?: fresh.firstOrNull {
+            it.label.equals(chosen.label, ignoreCase = true) &&
+                it.node.nodeInfo.isEnabled
+        } ?: return "QUIZ PAGE BADAL GAYA: option " +
+            "'${chosen.label}' latest screen par nahi mila, " +
+            "purane number par tap nahi kiya. solve_quiz dobara " +
+            "call karo fresh screen par."
+        if (latest.index != chosen.index) {
+            GeminiLiveLog.log(
+                "Quiz latest index: option '${chosen.label}' " +
+                    "purana ${chosen.index} ab ${latest.index} hai",
+            )
+        }
+        val r = performTap(
+            latest, false, "Quiz option ${latest.index}",
+        )
+        Thread.sleep(350)
+        val after = summaries(captureSnapshotFresh())
+        val selected = after.any {
+            it.label.equals(chosen.label, ignoreCase = true) &&
+                it.checked
+        }
+        val checkAnswer = after.firstOrNull {
+            it.label.contains("check answer", ignoreCase = true)
+        }
+        GeminiLiveLog.log(
+            "Quiz jawab tap: index=${latest.index} " +
+                "'${chosen.label}' prob=${pick.probability} " +
+                "conf=${pick.confidence} selectedVerify=$selected " +
+                "checkAnswerEnabled=${checkAnswer?.enabled}",
+        )
+        return "QUIZ JAWAB: Decisions API probability " +
+            "${"%.2f".format(pick.probability)} confidence " +
+            "${"%.2f".format(pick.confidence)} se sahi option " +
+            "${latest.index} '${chosen.label}' tap kiya: $r " +
+            (if (selected) {
+                "option select verify ho gaya. "
+            } else {
+                "select screen par verify nahi hua, fresh list " +
+                    "dekh kar confirm karo. "
+            }) +
+            (when {
+                checkAnswer == null ->
+                    "Ab Next/submit enabled ho to wahi tap karo, " +
+                        "phir agla sawal solve_quiz se."
+                checkAnswer.enabled ->
+                    "Check Answer enabled hai index " +
+                        "${checkAnswer.index}, ab wahi tap karke " +
+                        "result verify karo, done mat bolo pehle."
+                else ->
+                    "Check Answer abhi disabled hai, us par tap " +
+                        "mat karo, option select dobara verify karo."
+            })
     }
 
     /** Confusion par sawal screen box mein, guess nahi. */
@@ -3976,7 +4179,8 @@ class GeminiLiveService : Service() {
                 "zoom_crop" -> zoomCrop(args.optInt("index", -1))
                 "long_press_element" -> tapElement(args.optInt("index", -1), longPress = true)
                 "tap" -> run {
-                    val freshMap = captureSnapshot().associate {
+                    val freshSnap = captureSnapshotFresh()
+                    val freshMap = freshSnap.associate {
                         it.index to (it.label to it.intRect())
                     }
                     if (GeminiLiveProtocol.screenShiftedSinceSent(
@@ -4000,6 +4204,22 @@ class GeminiLiveService : Service() {
                     // 0-1000 maps directly onto screenW/screenH pixels.
                     val x = GeminiLiveProtocol.relativeToPixel(args.optInt("x"), screenW)
                     val y = GeminiLiveProtocol.relativeToPixel(args.optInt("y"), screenH)
+                    // Disabled jagah coord tap bhi mana.
+                    val atCoord = freshSnap.firstOrNull {
+                        val r = it.intRect()
+                        x in r.left..r.right && y in r.top..r.bottom &&
+                            !it.node.nodeInfo.isEnabled
+                    }
+                    if (atCoord != null) {
+                        GeminiLiveLog.log(
+                            "Coord tap roka disabled: " +
+                                "'${atCoord.label}' disabled hai",
+                        )
+                        return@run "DISABLED BUTTON: " +
+                            "'${atCoord.label}' disabled hai, tap " +
+                            "nahi kiya. Pehle option select karo, " +
+                            "enabled ho tab tap karo."
+                    }
                     val before = screenHash()
                     cursor?.moveToAndPulse(x, y)
                     val ok = dispatchGestureAwait(
@@ -4036,6 +4256,9 @@ class GeminiLiveService : Service() {
                     args.optString("target", ""),
                 )
                 "show_gif" -> showGifTool(args.optString("query"))
+                "solve_quiz" -> solveQuizTool(
+                    args.optString("question"),
+                )
                 "ask_user" -> askUserTool(
                     args.optString("question"),
                     args.optString("options"),
@@ -4787,6 +5010,20 @@ class GeminiLiveService : Service() {
                 val el = snapshot.firstOrNull {
                     it.index == pick.index
                 } ?: return@runCatching null
+                // Home/back ya disabled pick kabhi tap nahi.
+                if (!el.node.nodeInfo.isEnabled ||
+                    (GeminiLiveProtocol.isNavEscapeCandidate(
+                        el.label, el.node.nodeInfo.viewIdResourceName,
+                    ) && !GeminiLiveProtocol.expectWantsNavEscape(
+                        expect.ifBlank { taskInstruction },
+                    ))
+                ) {
+                    GeminiLiveLog.log(
+                        "Decision API pick roka: index ${el.index} " +
+                            "'${el.label}' home/back ya disabled hai",
+                    )
+                    return@runCatching null
+                }
                 el to pick
             }
         }.getOrElse {
@@ -4833,9 +5070,13 @@ class GeminiLiveService : Service() {
         expect: String = "",
     ): String {
         if (index <= 0) return "invalid index"
-        // Re-resolve against a FRESH flattened snapshot at execution time.
-        val snapshot = captureSnapshot()
-        val element = snapshot.firstOrNull { it.index == index }
+        // HAR TAP SE PEHLE fresh snapshot: purana number kabhi
+        // nahi, latest index verify lazmi (page badal gaya tha).
+        // Cache wala snapshot tap par kabhi nahi.
+        val snapshot = captureSnapshotFresh()
+        snapshotCache = snapshot
+        snapshotCacheAtMs = System.currentTimeMillis()
+        var element = snapshot.firstOrNull { it.index == index }
             ?: run {
                 // Stale index: fresh list khud bhejo, expect se sahi
                 // candidate mile to wahi tap kar do, model ko dobara
@@ -4843,7 +5084,11 @@ class GeminiLiveService : Service() {
                 val freshSums = summaries(snapshot)
                 val cand = if (expect.isNotBlank()) {
                     GeminiLiveProtocol.bestCandidates(expect, freshSums)
-                        .firstOrNull()
+                        .firstOrNull { (c, _) ->
+                            GeminiLiveProtocol.staleCandidateAllowed(
+                                expect, c,
+                            )
+                        }
                 } else null
                 val candElement = cand?.let { c ->
                     snapshot.firstOrNull { it.index == c.first.index }
@@ -4890,6 +5135,50 @@ class GeminiLiveService : Service() {
                     compactListText(freshSums)
             }
         val sent = lastSentSnapshot[index]
+        // Latest index verify: model ne jo label dekha tha, fresh
+        // snapshot mein usi number par wahi label hai? Page badal
+        // gaya ho to purane number par tap KABHI nahi; wahi label
+        // fresh list mein naye number par mile to latest number
+        // khud use karo, warna tap roko fresh list do.
+        if (sent != null && sent.first.isNotBlank() &&
+            !sent.first.equals(element.label, ignoreCase = true)
+        ) {
+            val latest = snapshot.firstOrNull { el ->
+                el.label.equals(sent.first, ignoreCase = true) &&
+                    el.node.nodeInfo.isEnabled
+            } ?: if (expect.isNotBlank()) {
+                GeminiLiveProtocol.bestCandidates(
+                    expect, summaries(snapshot),
+                ).firstOrNull { (c, _) ->
+                    GeminiLiveProtocol.staleCandidateAllowed(expect, c)
+                }?.let { (c, _) ->
+                    snapshot.firstOrNull { it.index == c.index }
+                }
+            } else null
+            if (latest == null) {
+                GeminiLiveLog.log(
+                    "Tap index $index roka: page badal gaya, model " +
+                        "ne '${sent.first}' dekha tha ab is number " +
+                        "par '${element.label}' hai, latest list " +
+                        "mein asal button nahi mila, tap nahi kiya",
+                )
+                val freshSums = summaries(snapshot)
+                lastSentSnapshot = snapshot.associate {
+                    it.index to (it.label to it.intRect())
+                }
+                return "STALE INDEX: page badal gaya hai, purana " +
+                    "number $index ab '${element.label}' hai, " +
+                    "'${sent.first}' nahi. Tap nahi kiya. FRESH " +
+                    "LIST se latest number expect ke sath tap " +
+                    "karo:\n" + compactListText(freshSums)
+            }
+            GeminiLiveLog.log(
+                "Tap latest index: purana $index '${sent.first}' " +
+                    "ab fresh number ${latest.index} par hai, " +
+                    "latest number tap kar raha hun",
+            )
+            element = latest
+        }
         when (
             GeminiLiveProtocol.checkIndex(
                 sent?.first, sent?.second, element.label, element.intRect(),
@@ -4910,17 +5199,37 @@ class GeminiLiveService : Service() {
             }
             GeminiLiveProtocol.IndexCheck.LABEL_CHANGED_SAME_PLACE ->
                 GeminiLiveLog.log(
-                    "Tap index $index: label badla '${sent?.first}' -> " +
-                        "'${element.label}', jagah wahi hai, tap kar raha hun",
+                    "Tap index ${element.index}: latest verify ke " +
+                        "baad label '${element.label}' confirm hai",
                 )
             GeminiLiveProtocol.IndexCheck.OK -> Unit
         }
-        if (!element.node.nodeInfo.isEnabled || !element.node.nodeInfo.isVisibleToUser) {
+        if (!element.node.nodeInfo.isEnabled) {
+            // Disabled button tap kabhi nahi (Check Answer option
+            // select se pehle disabled tha, phir bhi tap attempts
+            // hue). Pehle option select karo, enabled verify karo.
             GeminiLiveLog.log(
-                "Tap index $index '${element.label}': enabled=" +
-                    "${element.node.nodeInfo.isEnabled} visible=" +
-                    "${element.node.nodeInfo.isVisibleToUser}",
+                "Tap roka disabled: index ${element.index} " +
+                    "'${element.label}' disabled hai, tap nahi kiya",
             )
+            return "DISABLED BUTTON: '${element.label}' abhi " +
+                "disabled hai, tap nahi kiya. Pehle sahi option " +
+                "select karo (quiz ho to solve_quiz), phir fresh " +
+                "list mein [disabled] hat jaye tab hi ye tap karo."
+        }
+        if (!element.node.nodeInfo.isVisibleToUser) {
+            GeminiLiveLog.log(
+                "Tap roka invisible: index ${element.index} " +
+                    "'${element.label}' visible nahi, tap nahi kiya",
+            )
+            val freshSums = summaries(snapshot)
+            lastSentSnapshot = snapshot.associate {
+                it.index to (it.label to it.intRect())
+            }
+            return "STALE INDEX: '${element.label}' screen par " +
+                "visible nahi, tap nahi kiya. FRESH LIST se " +
+                "latest number tap karo:\n" +
+                compactListText(freshSums)
         }
         // Tap se pehle verify: expect LAZMI (label ho to baghair
         // expect tap nahi), expect se match na ho to galat button mat
@@ -5044,7 +5353,12 @@ class GeminiLiveService : Service() {
             val fresh = captureSnapshot()
             val next = GeminiLiveProtocol
                 .bestCandidates(expect, summaries(fresh))
-                .firstOrNull { it.first.index != index }
+                .firstOrNull { (c, _) ->
+                    c.index != index &&
+                        GeminiLiveProtocol.staleCandidateAllowed(
+                            expect, c,
+                        )
+                }
             val nextElement = next?.let { n ->
                 fresh.firstOrNull { it.index == n.first.index }
             }
@@ -6555,7 +6869,8 @@ class GeminiLiveService : Service() {
                 packageManager.getLaunchIntentForPackage(it) != null
             }
             GeminiLiveProtocol.preferredBrowserPackage(
-                installedBrowsers, taskInstruction,
+                installedBrowsers,
+                taskInstruction + " " + lastUserInstruction,
             )?.let { browserPkg ->
                 viewIntent.setPackage(browserPkg)
                 expectedPackage = browserPkg
