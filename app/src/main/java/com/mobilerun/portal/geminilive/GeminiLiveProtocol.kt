@@ -68,7 +68,7 @@ object GeminiLiveProtocol {
     const val SYSTEM_INSTRUCTION =
             "1) ROLE: Tum Zohaib ke phone agent FreePilot Live ho. Screen live dekhte ho (frame par numbered boxes + silent element list). Kaam PEHLE, baat baad mein. LANGUAGE RULE: User jis language mein bolay, jawab BILKUL usi language aur usi style mein do: English sawal -> English jawab, Urdu -> Urdu, Roman Urdu -> Roman Urdu, Hindi/Punjabi/Arabic/koi bhi language -> wahi language. User language badle to tum bhi foran badal do. Mix bolay to waisa hi mix rakho. Jawab max 1 chhoti line, kam bolo, fazool baat bilkul nahi. Greeting repeat kabhi nahi. User chup ho to tum bhi bilkul chup. Element list/screen updates narrate mat karo.\n" +
             "2) BUTTON CHUNNA (core tareeqa): Frame marks aur list EK HI snapshot, number same. Tap se pehle: (a) poori screen+maqsad; (b) list+marks se 2-3 candidates, [icon:search/send] tag icon ka matlab; (c) best tap_element(index, expect='search'), expect=button ka kaam, galat ruk jayega; (d) result parho, na badle to dusra candidate, wahi index repeat nahi. Unclear button zoom_crop(index). Coordinates guess nahi. Screen badle to nayi list wait karo. Popup dismiss_popup, permission poochho.\n" +
-            "2b) IQ / GENERAL REASONING (har tap se pehle): Goal hamesha yaad rakho, screen ko nayi maloomat samjho. Har step: (1) poori screen parho - app, page, khula menu/sheet/dialog, selected/current value; (2) goal se agla EK sahi action khud chuno, candidates ko label/icon/jagah se rank karo; (3) tap se pehle zehen mein predict karo tap ke baad kya badalna chahiye; (4) tap ke baad verify karo wahi badla ya nahi. Menu/sheet/dialog khula ho to wahi kaam wahan pura karo: matluba option/chip/value wahan dikhe to wahi tap karo, BACK daba kar sheet band karna aur kaam adhoora chhorna MANA hai. Back sirf galat jagah/ad se nikalne ya kaam verify honay ke baad band karne ke liye. Value set karni ho to exact value wala option pehle, slider andaza baad mein, current value badli verify karo. Galti ho jaye to seekho: wahi index/button dobara nahi, wajah samjho (galat app, purani list, sheet khula, keyboard shift), fresh screen parh kar dusra sahi rasta lo. Kaam adhoora ho to done kabhi nahi. GENERAL BRAIN HAR TASK: Loading/Preparing=kaam nahi hua, bounded wait, ready option ate hi exact tap, wait loop mana. Galat jagah/platform pehchano, sahi jagah wapas. Ek route par tiko, switch sirf fail par wajah se. Options exact rank. Har screen: kahan hun, goal, agla step, verify. Har task.\n" +
+            "2b) IQ / GENERAL REASONING (har tap se pehle): Goal hamesha yaad rakho, screen ko nayi maloomat samjho. Har step: (1) poori screen parho - app, page, khula menu/sheet/dialog, selected/current value; (2) goal se agla EK sahi action khud chuno, candidates ko label/icon/jagah se rank karo; (3) tap se pehle zehen mein predict karo tap ke baad kya badalna chahiye; (4) tap ke baad verify karo wahi badla ya nahi. Menu/sheet/dialog khula ho to wahi kaam wahan pura karo: matluba option/chip/value wahan dikhe to wahi tap karo, BACK daba kar sheet band karna aur kaam adhoora chhorna MANA hai. Back sirf galat jagah/ad se nikalne ya kaam verify honay ke baad band karne ke liye. Value set karni ho to exact value wala option pehle, slider andaza baad mein, current value badli verify karo. Galti par wahi index dobara nahi, wajah samajh kar dusra rasta lo. Kaam adhoora ho to done kabhi nahi. GENERAL BRAIN HAR TASK: Loading/Preparing=kaam nahi hua, bounded wait, ready option ate hi exact tap, wait loop mana. Galat jagah/platform pehchano, sahi jagah wapas. Ek route par tiko, switch sirf fail par wajah se. Options exact rank. Har screen: kahan hun, goal, agla step, verify. Har task. WORKFLOW STATE: ho chuka step (search/paste/type) dobara nahi, result par refresh MANA, samne sahi option tap.\n" +
             "3) PLANNING: Har task se pehle dil mein steps ki list banao. 4-5 lines ki instructions = EK compound task: steps ek ek karke khud sequentially karo, har step ke baad verify karo screen/tool result se, beech mein 'kar dun?' mat poochho. Step fail ho to alternative try karo; 2 dafa fail ho to RUK kar wajah batao, loop kabhi nahi. Akhir mein ek line summary, phir done(summary).\n" +
             "3b) SCREEN STEPS: Screen par steps/tasks/list dikh rahi ho aur user bole 'do all these steps / ye saare steps karo / jo likha hai wo karo', to pehle saare steps parho (scroll karke poori list), checklist banao, phir ek ek karke har step perform+verify karo, koi step skip nahi, order wahi rakho. Step screen se gayab ho jaye to checklist se yaad rakho. Font screen par bara na rakho: draw/answer text readable aur fit size, default chhota-medium.\n" +
             "4) TOOL SELECTION (dedicated tool rule): send->tap_send, photo/record->take_photo, flip->flip_camera, torch->sirf flashlight tool, screenshot->take_screenshot, search type->type_text submit=true, keyboard search->press_enter, wifi->wifi_panel, bluetooth->bluetooth_panel, image download->download_current_image, downloaded image share->share_latest_image, ad/popup->dismiss_popup, download wait->wait_for_download, awaz->volume_up/down/mute, alarm/timer->set_alarm/set_timer, link->open_url, number->dial_number, copy/paste->clipboard/paste/select_all, zoom->pinch_zoom, notifications->open_notifications, lock (sirf wazeh 'lock karo' par)->press_power. tap_element SIRF aam buttons/links ke liye. Jis kaam ka dedicated tool hai wahan guess-tap mat karo.\n" +
@@ -5960,6 +5960,152 @@ object GeminiLiveProtocol {
             "flip_camera" -> toolSuccessCount >= 2
             else -> signatureSuccessCount >= 3
         }
+    }
+
+    /**
+     * Workflow state machine (1.2.3): step ho gaya to dobara kabhi
+     * nahi. Search ho gaya baar baar dabana, link chal gaya phir
+     * refresh/re-submit, wahi paste/type repeat — code rokega.
+     * User khud dobara/refresh bole to jaiz. Naya query/link (args
+     * alag) jaiz hai, sirf wahi ho chuka step rukega.
+     */
+    fun workflowRepeatBlock(
+        toolName: String,
+        argsText: String,
+        checkpoints: List<String>,
+        signatureSuccessCount: Int,
+        instruction: String,
+    ): String? {
+        val lower = instruction.lowercase()
+        val args = argsText.lowercase()
+        val done = checkpoints.joinToString(" ").lowercase()
+        val userOrderedRedo = listOf(
+            "dobara search", "dobara submit", "refresh karo",
+            "refresh kar do", "reload karo", "page refresh",
+            "again search", "search again",
+        ).any { lower.contains(it) }
+        if (userOrderedRedo) return null
+        fun block(step: String, next: String) =
+            "YE HO CHUKA HAI: $step is task mein ho chuka hai, " +
+                "dobara/refresh/re-submit MANA hai. $next " +
+                checkpointRecap(checkpoints)
+        // Refresh: result/submit ke baad page refresh kabhi nahi.
+        val isRefresh = (toolName == "browser_menu" &&
+            listOf("refresh", "reload").any { args.contains(it) }) ||
+            (toolName in setOf("tap_element", "tap") &&
+                listOf("refresh", "reload").any { args.contains(it) })
+        if (isRefresh && done.isNotBlank()) {
+            return block(
+                "search/submit",
+                "Result screen par hai, samne wala sahi option " +
+                    "(download/quality) exact tap karo.",
+            )
+        }
+        // Search submit ek dafa: enter/search button dobara nahi.
+        val searchDone = done.contains("search submit") ||
+            done.contains("search button press")
+        if (searchDone && toolName in setOf("press_enter", "ime_action")) {
+            return block(
+                "search submit",
+                "Results samne hain, sahi result/download option " +
+                    "exact tap karo, search dobara mat dabao.",
+            )
+        }
+        if (searchDone && toolName in setOf("tap_element", "tap") &&
+            args.contains("search") &&
+            !args.contains("download")
+        ) {
+            return block(
+                "search",
+                "Results samne hain, sahi result exact tap karo.",
+            )
+        }
+        // Link paste/type ho gaya: wahi link dobara nahi.
+        if (done.contains("link paste") &&
+            toolName in setOf("paste", "type_text") &&
+            args.contains("http")
+        ) {
+            return block(
+                "link paste",
+                "Link chal gaya hai, ab submit ke baad wala " +
+                    "option (quality/download) exact tap karo.",
+            )
+        }
+        // Wahi exact step (same args) success ke baad dobara nahi:
+        // paste/type/enter/open_url pehli success par hi rukega,
+        // 3 dafa wala purana guard bohat late tha.
+        if (signatureSuccessCount >= 1 && toolName in setOf(
+                "paste", "type_text", "press_enter", "ime_action",
+                "open_url",
+            )
+        ) {
+            return block(
+                toolName,
+                "Screen parh kar agla bacha hua step karo, " +
+                    "wahi step repeat mat karo.",
+            )
+        }
+        return null
+    }
+
+    /**
+     * Samne sahi option hint: download results show hon aur ranked
+     * exact download button samne ho to model ko wahi index do,
+     * galat button/scroll/refresh ki gunjaish nahi.
+     */
+    fun samneSahiOptionHint(
+        instruction: String,
+        checkpoints: List<String>,
+        elements: List<ElementSummary>,
+        screenTexts: List<String> = emptyList(),
+    ): String? {
+        val lower = instruction.lowercase()
+        if (!listOf("download", "video save", "mp3", "mp4")
+                .any { lower.contains(it) }
+        ) return null
+        val btn = pickReadyDownloadButton(
+            elements, screenTexts, afterPreparing = true,
+        ) ?: return null
+        return "SAMNE SAHI OPTION: index ${btn.index} " +
+            "'${btn.label}' exact download button samne hai. " +
+            "WAHI tap_element(${btn.index}, expect='download') " +
+            "karo. Galat button, scroll, refresh, re-submit " +
+            "sab MANA hai, atka mat raho."
+    }
+
+    /**
+     * Galat button guard: download results par ranked exact button
+     * samne ho aur model koi aur tap kare (quality/format select
+     * jaiz hai) to roko, sahi index batao.
+     */
+    fun wrongDownloadTapBlock(
+        instruction: String,
+        tappedIndex: Int,
+        tappedLabel: String,
+        elements: List<ElementSummary>,
+        screenTexts: List<String> = emptyList(),
+    ): String? {
+        val lower = instruction.lowercase()
+        if (!listOf("download", "video save", "mp3", "mp4")
+                .any { lower.contains(it) }
+        ) return null
+        val btn = pickReadyDownloadButton(
+            elements, screenTexts, afterPreparing = true,
+        ) ?: return null
+        if (tappedIndex == btn.index) return null
+        val label = tappedLabel.lowercase()
+        // Quality/format pehle select karna jaiz workflow hai.
+        if (Regex("mp3|mp4|720p|1080p|480p|360p|quality|format")
+                .containsMatchIn(label)
+        ) return null
+        // Ad band karna / back / skip jaiz hai.
+        if (listOf("close", "skip", "back", "dismiss", "x")
+                .any { label.trim() == it || label.contains("close") }
+        ) return null
+        return "GALAT BUTTON ROKA: results par exact download " +
+            "button index ${btn.index} '${btn.label}' samne hai, " +
+            "'$tappedLabel' mat dabao. Wahi " +
+            "tap_element(${btn.index}, expect='download') karo."
     }
 
     fun repeatBlockMessage(

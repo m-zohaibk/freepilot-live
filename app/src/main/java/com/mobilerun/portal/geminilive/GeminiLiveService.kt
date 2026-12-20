@@ -967,7 +967,20 @@ class GeminiLiveService : Service() {
                         val sig = GeminiLiveProtocol.toolSignature(
                             call.name, call.args.toString(),
                         )
-                        var result = if (
+                        val workflowBlock =
+                            GeminiLiveProtocol.workflowRepeatBlock(
+                                call.name, call.args.toString(),
+                                checkpoints,
+                                signatureSuccessCounts[sig] ?: 0,
+                                taskInstruction,
+                            )
+                        var result = if (workflowBlock != null) {
+                            GeminiLiveLog.log(
+                                "Workflow state: ${call.name} ho " +
+                                    "chuka step dobara roka",
+                            )
+                            workflowBlock
+                        } else if (
                             GeminiLiveProtocol.shouldBlockRepeat(
                                 call.name,
                                 toolSuccessCounts[call.name] ?: 0,
@@ -2656,8 +2669,16 @@ class GeminiLiveService : Service() {
         }
         lastElementList = elementListText(snapshot)
         frameAfterTool = true
+        val hint = GeminiLiveProtocol.samneSahiOptionHint(
+            taskInstruction, checkpoints, sums,
+            sums.map { it.label },
+        )
+        if (hint != null) {
+            GeminiLiveLog.log("Samne sahi option: $hint")
+        }
         return GeminiLiveProtocol.toolResultWithScreen(
-            result, note, compactListText(sums),
+            if (hint != null) "$result\n$hint" else result,
+            note, compactListText(sums),
         )
     }
 
@@ -3315,6 +3336,21 @@ class GeminiLiveService : Service() {
                 }
             }
             foregroundGuard(name)?.let { return it }
+            if (name == "tap_element") {
+                val snap = captureSnapshot()
+                val tapped = snap.firstOrNull {
+                    it.index == args.optInt("index", -1)
+                }
+                GeminiLiveProtocol.wrongDownloadTapBlock(
+                    taskInstruction,
+                    args.optInt("index", -1),
+                    tapped?.label ?: args.optString("expect", ""),
+                    summaries(snap), snap.map { it.label },
+                )?.let { block ->
+                    GeminiLiveLog.log("Galat button roka: $block")
+                    return block
+                }
+            }
             when (name) {
                 "tap_element" -> tapElement(
                     args.optInt("index", -1), longPress = false,

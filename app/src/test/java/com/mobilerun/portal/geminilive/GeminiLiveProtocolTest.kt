@@ -4132,4 +4132,53 @@ class GeminiLiveProtocolTest {
         assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
             .contains("GENERAL BRAIN HAR TASK"))
     }
+
+    @Test
+    fun workflowStateHoChukaStepDobaraNahi() {
+        val cp = listOf("link paste ho gaya", "search submit (enter) ho gaya")
+        // Search ho gaya, enter/search dobara roka.
+        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
+            "press_enter", "{}", cp, 0, "video download karo") != null)
+        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
+            "tap_element", "{expect:search}", cp, 0,
+            "video download karo") != null)
+        // Link chal gaya, wahi link paste dobara roka.
+        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
+            "paste", "{text:https://youtu.be/x}", cp, 0,
+            "video download karo") != null)
+        // Result aa gaya, refresh roka.
+        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
+            "browser_menu", "{action:refresh}", cp, 0,
+            "video download karo") != null)
+        // Wahi exact type success ke baad dobara roka (1 dafa par).
+        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
+            "type_text", "{text:safari}", emptyList(), 1,
+            "safari search karo") != null)
+        // Naya query jaiz, user khud refresh bole to jaiz.
+        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
+            "type_text", "{text:lofi}", emptyList(), 0,
+            "lofi search karo") == null)
+        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
+            "browser_menu", "{action:refresh}", cp, 0,
+            "page refresh karo") == null)
+        // Samne sahi download option hint + galat button guard.
+        val els = listOf(
+            el(3, "Download Now", 540, 1200), el(4, "MP3", 200, 900), el(5, "Install", 540, 400),
+        )
+        val hint = GeminiLiveProtocol.samneSahiOptionHint(
+            "video download karo", cp, els, listOf("MP4 720p"))
+        assertTrue(hint != null && hint.contains("index 3"))
+        assertTrue(GeminiLiveProtocol.wrongDownloadTapBlock(
+            "video download karo", 5, "Install", els,
+            listOf("MP4 720p")) != null)
+        assertTrue(GeminiLiveProtocol.wrongDownloadTapBlock(
+            "video download karo", 3, "Download Now", els,
+            listOf("MP4 720p")) == null)
+        // MP3 quality select jaiz hai.
+        assertTrue(GeminiLiveProtocol.wrongDownloadTapBlock(
+            "video download karo", 4, "MP3", els,
+            listOf("MP4 720p")) == null)
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
+            .contains("WORKFLOW STATE"))
+    }
 }
