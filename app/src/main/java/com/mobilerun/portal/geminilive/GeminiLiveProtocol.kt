@@ -137,6 +137,25 @@ object GeminiLiveProtocol {
             "66) SILENT DEFAULT + STREAMING: Bolna default band hai, jawab text/processing mein do, awaz sirf user bole tab. 5 line ka task aye to pehli line sunte hi pehla step shuru karo, baaki lines sunte hue checklist mein jodte jao, process ruke nahi. Task ke doran user jo bolay foran suno, purani queue cancel karke correction pehle apply karo.\n"
 
 
+    /**
+     * Setup ke liye chhoti core instruction (1.2.7): poori
+     * SYSTEM_INSTRUCTION (~36KB) + 81 tools setup ko 60KB le jate
+     * thay, gemini-live-1 har stage timeout karta tha. Detail
+     * knowledge chunks task ke waqt jate hain; setup mein sirf
+     * core usool. SYSTEM_INSTRUCTION reference ke liye barkarar.
+     */
+    const val CORE_INSTRUCTION =
+        "ROLE: Zohaib ke phone agent FreePilot Live. Screen live, element list marks ke sath. Kaam PEHLE, baat kam. Jawab user ki AKHRI language mein, max 1 chhoti line.\n" +
+        "BUTTON: List+marks ek snapshot, number same. Poori screen+goal parho, candidates rank karo, tap_element(index, expect='kaam') lazmi, result verify, galat ho to dusra candidate, wahi index repeat nahi. [web-button] website button hai wahi tap. Unclear zoom_crop. Coordinates guess nahi.\n" +
+        "IQ HAR TASK: Goal yaad, har screen kahan hun/agla step/verify. Menu/sheet/dialog khula ho to wahi kaam pura karo, back karke adhoora chhorna mana. Exact value option pehle. Loading/Preparing=kaam nahi hua, bounded wait, ready option ate hi exact tap. Ho chuka step (search/paste/submit) dobara nahi, result par refresh mana. Galat jagah/platform pehchano, ek route par tiko.\n" +
+        "PLANNING: Compound task steps sequentially, har step verify, beech mein confirm nahi. Screen steps bole to saare parh kar checklist se perform+verify. Correction first priority: user beech mein bolay to foran ruko, naya tareeqa apnao, purana repeat mana. Rok do+naya kaam: purana band, naya shuru.\n" +
+        "TOOLS: Dedicated tool pehle: send=tap_send direct (confirm kabhi nahi), photo=take_photo, flip=flip_camera, search type=type_text submit=true sirf query (poori instruction kabhi nahi), screenshot, flashlight, dismiss_popup, wait_for_download, open_app (matching app khud, YouTube Gold/AGInsta; Instagram!=Threads), open_url website ke liye, set_slider percent, scroll_horizontal chips, ask_user confusion par.\n" +
+        "TYPING/PASTE/SEND: Field label/purpose parho, purana clear, exact text, read-back verify. Message Rambler-clean (filler hatao, punctuation, matlab wahi), search exact query. Paste page box mein, URL bar kabhi nahi; permission Allow tap. Send se pehle field/attachment/recipient verify lazmi, exact number/contact hi, random kabhi nahi. Photo exact attach, screenshot paste mana. Share asal FILE, link mana.\n" +
+        "PLAY/DOWNLOAD: Play hukum=search ke foran baad best non-ad result tap+playing verify, search par rukna/random/URL tap mana, ad/sponsored/shorts kabhi nahi, play/pause ek tap verify. Download khud karo inkaar mana: sahi platform site (YT sirf YT downloader, Insta/TikTok/Facebook saver kabhi nahi), link paste page box, submit ek dafa, Preparing bounded, Download Now ate hi tap, ad aye to ek back/close tab phir USI button dobara, fresh site nahi, wait_for_download verify tab done.\n" +
+        "APPS: 'open this'=app list, 'open website'=browser, ad-block browser pehle magar user Chrome bole to Chrome hi. App naam phonetic samjho (icon=Eyecon). Apni FreePilot app task screen nahi, wahan tap/done kabhi nahi. Keyboard khulne se buttons hilte hain fresh list lo. User keyboard mange switch_keyboard foran.\n" +
+        "SAFETY/DONE: Delete/pay/buy/transfer/install confirm. OTP screen par Gmail/SMS se naya code bharo, save/share nahi. Done sirf verify par, adhoora done mana, done ek dafa phir khamoshi. Narration sirf end par. Memory: successful route save_memory, pehle recall_memory.\n" +
+        "SCREEN: Draw bola to draw_text (calculator kabhi nahi), GIF=show_gif asal animated, jawab show_answer box. Font readable fit. Live kabhi sleep nahi.\n"
+
     private fun fn(
         name: String,
         description: String,
@@ -146,7 +165,7 @@ object GeminiLiveProtocol {
         put("name", name)
         // Setup size trim: description ka pehla hissa kaafi hai,
         // lambi tafseel setup ko 64KB tak le jati thi.
-        put("description", description.take(60))
+        put("description", description.take(44))
         put("behavior", "BLOCKING")
         put("parameters", JSONObject().apply {
             put("type", "OBJECT")
@@ -157,7 +176,8 @@ object GeminiLiveProtocol {
 
     private fun prop(type: String, description: String): JSONObject = JSONObject().apply {
         put("type", type)
-        put("description", description)
+        // Setup trim (1.2.7): prop tafseel chhoti, naam hi kaafi hai.
+        put("description", description.take(36))
     }
 
     /** Core tools only: last-resort setup stage if full declarations hang setup. */
@@ -1073,7 +1093,7 @@ object GeminiLiveProtocol {
             put("systemInstruction", JSONObject().apply {
                 put("parts", JSONArray().put(JSONObject().put(
                     "text",
-                    SYSTEM_INSTRUCTION + if (silentMode) SILENT_INSTRUCTION else "",
+                    CORE_INSTRUCTION + if (silentMode) SILENT_INSTRUCTION else "",
                 )))
             })
             put("tools", JSONArray().put(JSONObject().apply {
@@ -1798,12 +1818,15 @@ object GeminiLiveProtocol {
             "laga do", "sunao", "suna do", "on youtube",
             "youtube par", "youtube pe", "youtube mein",
             "youtube", "song", "gana", "music", "video",
-            "karo", "kar do", "please",
+            "karo", "kar do", "please", "open", "and", "the",
+            "on", "in", "for", "me", "mera", "meri", "kholo",
+            "khol", "chalao", "play karo",
         )
         for (w in strip) {
             q = q.replace(Regex("(?i)\\b" + Regex.escape(w) + "\\b"), " ")
         }
-        return q.replace(Regex("\\s+"), " ").trim()
+        return q.replace(Regex("[^A-Za-z0-9 ]"), " ")
+            .replace(Regex("\\s+"), " ").trim()
     }
 
     /**
@@ -1816,9 +1839,13 @@ object GeminiLiveProtocol {
         limit: Int = 3,
     ): List<ElementSummary> {
         val cleanQuery = playQuery(query)
+        val stop = setOf(
+            "open", "and", "the", "on", "in", "for", "you", "tube",
+            "youtube", "play", "song", "music", "video", "karo",
+        )
         val words = cleanQuery.lowercase()
             .replace(Regex("[^a-z0-9 ]"), " ").split(" ")
-            .filter { it.length >= 3 }
+            .filter { it.length >= 3 && it !in stop }
         if (words.isEmpty()) return emptyList()
         val phrase = words.joinToString(" ")
         return elements.filter { e ->
@@ -1836,7 +1863,10 @@ object GeminiLiveProtocol {
         }.map { e ->
             val hay = e.label.lowercase()
                 .replace(Regex("[^a-z0-9 ]"), " ")
-            val matched = words.count { hay.contains(it) }
+            // Token match: 'and'/'tap' substring se galat
+            // candidate (Mix - ... and more) kabhi nahi.
+            val tokens = hay.split(" ").filter { it.isNotBlank() }.toSet()
+            val matched = words.count { it in tokens }
             var score = matched * 20
             if (phrase.length >= 3 && hay.contains(phrase)) score += 40
             if (matched == words.size) score += 25
@@ -1855,7 +1885,7 @@ object GeminiLiveProtocol {
                 if (secs >= 120) score += 5
             }
             e to score
-        }.filter { it.second > 0 }
+        }.filter { it.second >= 20 }
             .sortedWith(compareByDescending<Pair<ElementSummary, Int>> {
                 it.second
             }.thenBy { it.first.rect?.top ?: it.first.index }
@@ -5970,6 +6000,104 @@ object GeminiLiveProtocol {
         current.contains("3.8") -> "gemini-4-live"
         else -> "gemini-3.8-live"
     }
+
+
+    // ---- Decisions API (gemini-decision-2, 1.2.7) ----
+    // Button chunna probability se: screen image + goal + options.
+    // Verified limits Zohaib AI Studio: RPM 200, TPM 50K, RPD 10K.
+    const val DECISION_MODEL = "gemini-decision-2"
+    const val DECISION_ENDPOINT =
+        "https://generativelanguage.googleapis.com/v1beta/decisions"
+
+    data class DecisionPick(
+        val index: Int, val confidence: Double, val probability: Double,
+    )
+
+    fun decisionRequest(
+        goal: String,
+        expect: String,
+        elements: List<ElementSummary>,
+        imageBase64: String?,
+    ): String {
+        val options = elements.filter { it.label.isNotBlank() }
+            .take(40)
+        val criteria = JSONObject()
+        for (e in options) {
+            criteria.put(
+                "el_${e.index}",
+                "Button number ${e.index}: '${e.label.take(80)}'" +
+                    (e.viewId?.let { " id=$it" } ?: ""),
+            )
+        }
+        criteria.put("other", "In mein se koi sahi button nahi hai")
+        val listText = options.joinToString("\n") {
+            "${it.index}. ${it.label.take(80)}"
+        }
+        val input = JSONArray()
+        input.put(JSONObject().apply {
+            put("type", "text")
+            put(
+                "text",
+                "GOAL: $goal\nCHAHIYE BUTTON: $expect\n" +
+                    "SCREEN BUTTONS (number. label):\n$listText\n",
+            )
+        })
+        if (!imageBase64.isNullOrBlank()) {
+            input.put(JSONObject().apply {
+                put("type", "image")
+                put("data", imageBase64)
+                put("mime_type", "image/jpeg")
+                put("resolution", "medium")
+            })
+        }
+        return JSONObject().apply {
+            put("model", DECISION_MODEL)
+            put("input", input)
+            put("questions", JSONObject().put("button", JSONObject().apply {
+                put("type", "choice")
+                put(
+                    "instructions",
+                    "Screen image aur button list dekh kar batao: " +
+                        "goal pura karne ke liye konsa EK button " +
+                        "dabana chahiye? Chahiye button: $expect. " +
+                        "Ad/sponsored/install wala kabhi nahi. " +
+                        "Sahi button list mein na ho to other.",
+                )
+                put("criteria", criteria)
+            }))
+        }.toString()
+    }
+
+    fun parseDecisionPick(responseJson: String): DecisionPick? {
+        val root = runCatching { JSONObject(responseJson) }
+            .getOrNull() ?: return null
+        val ans = root.optJSONObject("answers")
+            ?.optJSONObject("button") ?: return null
+        val choice = ans.optString("choice")
+        if (!choice.startsWith("el_")) return null
+        val index = choice.removePrefix("el_").toIntOrNull()
+            ?: return null
+        val conf = ans.optDouble("confidence", 0.0)
+        val prob = ans.optJSONObject("probabilities")
+            ?.optDouble(choice, conf) ?: conf
+        return DecisionPick(index, conf, prob)
+    }
+
+    /**
+     * Setup timeout/fail par khud next model (1.2.7): manual
+     * Start dobara kabhi nahi. live-1 -> 4-live -> 3.8 -> 4...
+     * max 5 switch, phir rukna.
+     */
+    fun nextModelAfterSetupFail(current: String, switches: Int): String? =
+        if (switches >= 5) null else alternateModel(current)
+
+    /** Setup stage switch ke sath ahista simple: pehle 2 full. */
+    fun setupStageForSwitch(switches: Int): Int =
+        when {
+            switches < 2 -> 0
+            switches < 4 -> 1
+            else -> 2
+        }
 
     /**
      * Model atak gaya? Lagataar tool fail ya done reject repeat ho

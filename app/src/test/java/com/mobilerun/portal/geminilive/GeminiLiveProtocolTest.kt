@@ -4534,4 +4534,86 @@ class GeminiLiveProtocolTest {
             "Home", hasCapturedPhoto = false,
         ) != null)
     }
+
+    @Test
+    fun setupTrimmedCoreAndAutoNextModel() {
+        val full = GeminiLiveProtocol.setupMessage("gemini-live-1", true)
+        val minimal = GeminiLiveProtocol.setupMessage(
+            "gemini-live-1", false, null, false, minimalTools = true,
+        )
+        // 1.2.6 log: 60084 bytes timeout. Ab core instruction.
+        assertTrue(full.toByteArray().size < 36000)
+        assertTrue(minimal.toByteArray().size < 20000)
+        assertTrue(GeminiLiveProtocol.CORE_INSTRUCTION.length < 6000)
+        assertEquals(
+            "gemini-4-live",
+            GeminiLiveProtocol.nextModelAfterSetupFail("gemini-live-1", 0),
+        )
+        assertEquals(
+            "gemini-3.8-live",
+            GeminiLiveProtocol.nextModelAfterSetupFail("gemini-4-live", 1),
+        )
+        assertTrue(
+            GeminiLiveProtocol.nextModelAfterSetupFail("gemini-4-live", 5)
+                == null,
+        )
+    }
+
+    @Test
+    fun playCandidateStopwordsMixNahi() {
+        fun el(i: Int, label: String) = GeminiLiveProtocol.ElementSummary(
+            i, label, "android.view.View", false, false,
+            rect = GeminiLiveProtocol.IntRect(0, i * 100, 900, i * 100 + 90),
+            clickable = true,
+        )
+        val home = listOf(el(17,
+            "Mix - AASHIQUI 2 MASHUP FULL SONG - Jeet Ganguly, " +
+                "Arijit Singh, Mithoon, and more - 50+ videos"))
+        // Tap K: 'open/and' stopword, Mix candidate kabhi nahi.
+        assertTrue(GeminiLiveProtocol.pickPlayResult(
+            home, "Open YouTube and play Tap K.") == null)
+        assertEquals("Tap K", GeminiLiveProtocol.playQuery(
+            "Open YouTube and play Tap K."))
+        assertEquals("Serena Safari", GeminiLiveProtocol.playQuery(
+            "Open YouTube and play Serena Safari."))
+        val results = listOf(
+            el(1, "Serena Safari Official Audio 3:45"),
+            el(2, "Mix - Bollywood songs and more"),
+        )
+        assertEquals(1, GeminiLiveProtocol.pickPlayResult(
+            results, "Open YouTube and play Serena Safari.")?.index)
+    }
+
+    @Test
+    fun decisionRequestAndParse() {
+        val els = listOf(
+            GeminiLiveProtocol.ElementSummary(
+                3, "Download Now", "android.view.View",
+                false, false, clickable = true),
+            GeminiLiveProtocol.ElementSummary(
+                5, "Install", "android.view.View",
+                false, false, clickable = true),
+        )
+        val req = JSONObject(GeminiLiveProtocol.decisionRequest(
+            "video download karo", "download", els, "aGVsbG8="))
+        assertEquals("gemini-decision-2", req.getString("model"))
+        val q = req.getJSONObject("questions").getJSONObject("button")
+        assertEquals("choice", q.getString("type"))
+        assertTrue(q.getJSONObject("criteria").has("el_3"))
+        assertTrue(q.getJSONObject("criteria").has("other"))
+        val input = req.getJSONArray("input")
+        assertEquals("image", input.getJSONObject(1).getString("type"))
+        assertEquals("image/jpeg",
+            input.getJSONObject(1).getString("mime_type"))
+        val pick = GeminiLiveProtocol.parseDecisionPick(
+            """{"answers":{"button":{"choice":"el_3",""" +
+            """"confidence":0.91,"probabilities":""" +
+            """{"el_3":0.91,"el_5":0.05,"other":0.04}}}}""")
+        assertEquals(3, pick?.index)
+        assertTrue((pick?.probability ?: 0.0) > 0.9)
+        assertTrue(GeminiLiveProtocol.parseDecisionPick(
+            """{"answers":{"button":{"choice":"other",""" +
+            """"confidence":0.8}}}""") == null)
+        assertTrue(GeminiLiveProtocol.parseDecisionPick("bad") == null)
+    }
 }

@@ -63,7 +63,9 @@ import com.mobilerun.portal.config.ConfigManager
 import com.mobilerun.portal.model.ElementNode
 import com.mobilerun.portal.service.GestureController
 import com.mobilerun.portal.service.MobilerunAccessibilityService
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -156,6 +158,7 @@ class GeminiLiveService : Service() {
     // socket close/failure, or 8s setup timeout with no server message
     // (0.9.3 hung exactly like that on every model).
     private var setupStage = 0
+    private var setupModelSwitches = 0
     @Volatile private var setupSentAtMs = 0L
     @Volatile private var firstServerMessageLogged = false
     private var setupTimeoutRunnable: Runnable? = null
@@ -258,6 +261,7 @@ class GeminiLiveService : Service() {
     // random tap code se roka jata hai, best result hi chalega.
     @Volatile private var playSearchSubmittedAtMs = 0L
     @Volatile private var playSearchQuery = ""
+    @Volatile private var playSearchDoneForTask = ""
     // App the current task belongs to; a browser redirect away from it
     // (ad click) auto-recovers with press_back. Null = unknown, no recovery.
     @Volatile private var expectedPackage: String? = null
@@ -355,6 +359,7 @@ class GeminiLiveService : Service() {
         }
 
         setupStage = 0
+        setupModelSwitches = 0
         silentMode = prefs.getBoolean(KEY_SILENT_MODE, true)
         languageSetting = GeminiLiveProtocol.normalizeLanguage(
             prefs.getString(KEY_LANGUAGE, "auto"),
@@ -669,7 +674,33 @@ class GeminiLiveService : Service() {
         connectWebSocket()
     }
 
-    /** 6s without setupComplete = hung setup: degrade a stage and retry. */
+    /**
+     * Setup fail/timeout par khud next model (1.2.7): manual
+     * Start dobara kabhi nahi. live-1 timeout -> 4-live foran.
+     */
+    private fun autoNextModelAfterSetupFail(reason: String): Boolean {
+        val next = GeminiLiveProtocol.nextModelAfterSetupFail(
+            model, setupModelSwitches,
+        ) ?: return false
+        val old = model
+        setupModelSwitches++
+        model = next
+        setupStage = GeminiLiveProtocol.setupStageForSwitch(
+            setupModelSwitches,
+        )
+        resumptionHandle = null
+        setupTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        setupDone.set(false)
+        GeminiLiveLog.log(
+            "Setup fail ($reason) $old: auto next model $model " +
+                "par switch (koshish $setupModelSwitches/5, " +
+                "manual Start nahi)",
+        )
+        connectWebSocket()
+        return true
+    }
+
+    /** 5s without setupComplete = hung: khud next model, fast. */
     private fun scheduleSetupTimeout(generation: Int) {
         setupTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         val runnable = Runnable {
@@ -677,30 +708,22 @@ class GeminiLiveService : Service() {
                 setupDone.get() || userStopped
             ) return@Runnable
             GeminiLiveLog.log(
-                "Setup timeout: 6s mein setupComplete nahi aya " +
-                    "(stage $setupStage, last server message: $lastServerMessageType)",
+                "Setup timeout: 5s mein setupComplete nahi aya " +
+                    "(stage $setupStage, model $model, last server " +
+                    "message: $lastServerMessageType)",
             )
-            // Invalidate callbacks from the hung socket, then degrade/retry.
             socketGeneration.incrementAndGet()
             runCatching { webSocket?.cancel() }
-            val nextStage = GeminiLiveProtocol.nextSetupStage(
-                setupStage, setupDone = false, httpCode = null, timedOut = true,
-            )
-            if (nextStage != null) {
-                setupStage = nextStage
+            if (!autoNextModelAfterSetupFail("timeout")) {
                 GeminiLiveLog.log(
-                    "Simple setup (stage $setupStage) se dobara try...",
-                )
-                connectWebSocket()
-            } else if (!silentAudioFallback()) {
-                GeminiLiveLog.log(
-                    "Setup har stage par fail. Dobara Start Live dabao.",
+                    "Setup har model par fail. Network/key check " +
+                        "karke Start Live dabao.",
                 )
                 stopSelf()
             }
         }
         setupTimeoutRunnable = runnable
-        mainHandler.postDelayed(runnable, 6000)
+        mainHandler.postDelayed(runnable, 5000)
     }
 
     /**
@@ -713,16 +736,17 @@ class GeminiLiveService : Service() {
         if (!running.get() || userStopped) return
         // Any failure before setupComplete (400, close, failure): step the
         // setup down a stage and retry immediately.
-        val nextStage = GeminiLiveProtocol.nextSetupStage(
-            setupStage, setupDone.get(), httpCode, timedOut = false,
-        )
-        if (nextStage != null) {
-            setupStage = nextStage
+        if (!setupDone.get() && httpCode != 401 && httpCode != 403 &&
+            httpCode != 429
+        ) {
+            if (autoNextModelAfterSetupFail(
+                    "connection fail HTTP $httpCode",
+                )
+            ) return
             GeminiLiveLog.log(
-                "Setup complete nahi hua, simple setup (stage $setupStage) " +
-                    "se dobara try...",
+                "Setup har model par fail. Network/key check karo.",
             )
-            connectWebSocket()
+            stopSelf()
             return
         }
         // Silent TEXT har stage fail: AUDIO wapas (429 quota par nahi).
@@ -808,6 +832,7 @@ class GeminiLiveService : Service() {
             root.has("setupComplete") -> {
                 setupDone.set(true)
                 reconnectAttempts = 0
+                setupModelSwitches = 0
                 val isReconnect = everConnected
                 everConnected = true
                 GeminiLiveLog.log(
@@ -2253,7 +2278,35 @@ class GeminiLiveService : Service() {
                 // deterministic play khud, nudge ka wait nahi.
                 if (GeminiLiveProtocol.isPlayCommand(
                         taskInstruction,
-                    ) && !toolRunning
+                    ) && !toolRunning &&
+                    currentPackage()?.lowercase()
+                        ?.contains("youtube") == true &&
+                    playSearchDoneForTask !=
+                        taskInstruction.lowercase()
+                ) {
+                    // Serena Safari wala rukna: open_app ke baad
+                    // model search hi na kare to code khud search
+                    // icon + query submit + play karega.
+                    toolRunning = true
+                    try {
+                        val r = deterministicPlaySearchStart()
+                        GeminiLiveLog.log(
+                            "Watchdog deterministic play search: $r",
+                        )
+                        if (r.contains("PLAY HO GAYA")) {
+                            lastActivityMs =
+                                System.currentTimeMillis()
+                            continue
+                        }
+                    } finally {
+                        toolRunning = false
+                    }
+                }
+                if (GeminiLiveProtocol.isPlayCommand(
+                        taskInstruction,
+                    ) && !toolRunning &&
+                    playSearchDoneForTask ==
+                        taskInstruction.lowercase()
                 ) {
                     val snap0 = runCatching {
                         captureSnapshotFresh()
@@ -2297,10 +2350,13 @@ class GeminiLiveService : Service() {
                 // Play task search par atka ho to best result ka
                 // number khud batao, model andaza na lagaye.
                 val playNote = if (
-                    GeminiLiveProtocol.isPlayTask(taskInstruction)
+                    GeminiLiveProtocol.isPlayTask(taskInstruction) &&
+                    playSearchDoneForTask ==
+                        taskInstruction.lowercase()
                 ) {
                     GeminiLiveProtocol.pickPlayResult(
-                        summaries(snap), taskInstruction,
+                        summaries(snap),
+                        GeminiLiveProtocol.playQuery(taskInstruction),
                     )?.let { cand ->
                         GeminiLiveLog.log(
                             "Watchdog play candidate: index=" +
@@ -2929,13 +2985,46 @@ class GeminiLiveService : Service() {
 
 
     /**
+     * Play task YouTube khulne ke baad atka ho (search hi nahi
+     * hua) to code khud: search icon tap, query type+submit,
+     * phir deterministic play. Model ke wait par rukna nahi.
+     */
+    private fun deterministicPlaySearchStart(): String {
+        val task = taskInstruction.ifBlank { lastUserInstruction }
+        val query = GeminiLiveProtocol.playQuery(task)
+        if (query.isBlank()) return "query khali"
+        val snap = captureSnapshotFresh()
+        val searchBtn = snap.firstOrNull { e ->
+            val l = e.label.lowercase()
+            val v = e.node.nodeInfo.viewIdResourceName
+                ?.lowercase() ?: ""
+            !e.node.nodeInfo.isEditable &&
+                (l == "search" || l.startsWith("search ") ||
+                    v.contains("search") && !v.contains("box"))
+        }
+        if (searchBtn != null) {
+            GeminiLiveLog.log(
+                "Deterministic play search: search icon " +
+                    "index=${searchBtn.index} tap, query='$query'",
+            )
+            performTap(searchBtn, false, "Play search icon")
+            Thread.sleep(700)
+        }
+        // typeText submit ke baad khud deterministic play chalata hai.
+        val r = typeText(query, true, true)
+        return r
+    }
+
+    /**
      * PLAY hukum deterministic: search submit ke baad model ke
      * wait par nahi rukna. Results aate hi best non-ad result
      * khud tap, playing verify; na chale to play button ek dafa,
      * phir back karke dusra result. "play Safari" par sirf
      * search karke atakna yahin khatam hota hai.
      */
-    private fun deterministicPlayAfterSearch(typedText: String): String {
+    private fun deterministicPlayAfterSearch(
+        typedText: String, searchSubmitted: Boolean = false,
+    ): String {
         val task = taskInstruction.ifBlank { lastUserInstruction }
         if (!GeminiLiveProtocol.isPlayCommand(task)) return ""
         val pkg = currentPackage()?.lowercase() ?: ""
@@ -2944,6 +3033,12 @@ class GeminiLiveService : Service() {
         if (!pkg.contains("youtube")) return ""
         val query = GeminiLiveProtocol.playQuery(task, typedText)
         if (query.isBlank()) return ""
+        // Search submit hue baghair home feed se candidate tap
+        // kabhi nahi (Tap K par Mix wala galat candidate yahi tha).
+        if (!searchSubmitted &&
+            playSearchDoneForTask != task.lowercase()
+        ) return ""
+        playSearchDoneForTask = task.lowercase()
         playSearchSubmittedAtMs = System.currentTimeMillis()
         playSearchQuery = query
         GeminiLiveLog.log(
@@ -3627,9 +3722,11 @@ class GeminiLiveService : Service() {
                     val candidate = GeminiLiveProtocol
                         .pickPlayResult(
                             sums,
-                            taskInstruction.ifBlank {
-                                lastUserInstruction
-                            },
+                            GeminiLiveProtocol.playQuery(
+                                taskInstruction.ifBlank {
+                                    lastUserInstruction
+                                },
+                            ),
                         )
                     val candidateAttempted = candidate?.let { cand ->
                         val key = taskInstruction.lowercase() + "|" +
@@ -3654,7 +3751,7 @@ class GeminiLiveService : Service() {
                             )
                             return redirect +
                                 deterministicPlayAfterSearch(
-                                    playSearchQuery,
+                                    playSearchQuery, true,
                                 )
                         }
                     }
@@ -3923,10 +4020,10 @@ class GeminiLiveService : Service() {
                 )
                 "tap_send" -> tapSend()
                 "press_enter" -> pressEnter("search") +
-                    deterministicPlayAfterSearch("")
+                    deterministicPlayAfterSearch("", true)
                 "ime_action" -> pressEnter(
                     args.optString("action", "search"),
-                ) + deterministicPlayAfterSearch("")
+                ) + deterministicPlayAfterSearch("", true)
                 "scroll" -> scrollTool(
                     args.optString("direction", "down"), args.optInt("index", -1),
                     args.optString("amount", "bara"),
@@ -4627,6 +4724,109 @@ class GeminiLiveService : Service() {
         }
     }
 
+    @Volatile private var lastDecisionAtMs = 0L
+    @Volatile private var decisionFailUntilMs = 0L
+
+    /**
+     * Decisions API se sahi button (gemini-decision-2): screen
+     * image + goal + options, probability se pick. Same API key.
+     * Fail/timeout/low-confidence par null = purana tareeqa.
+     * RPM 200 hai, phir bhi 300ms gap + fail par 60s band.
+     */
+    private fun decisionPickButton(
+        snapshot: List<SnapshotElement>, expect: String,
+    ): Pair<SnapshotElement, GeminiLiveProtocol.DecisionPick>? {
+        val now = System.currentTimeMillis()
+        if (apiKey.isBlank() || now < decisionFailUntilMs) return null
+        if (now - lastDecisionAtMs < 300) return null
+        lastDecisionAtMs = now
+        return runCatching {
+            val sums = summaries(snapshot)
+            val frame = captureAnnotatedJpeg(snapshot, 900, 60)
+            val b64 = (frame as? FrameCaptureResult.Encoded)?.let {
+                Base64.encodeToString(it.jpeg, Base64.NO_WRAP)
+            }
+            val body = GeminiLiveProtocol.decisionRequest(
+                taskInstruction.ifBlank { lastUserInstruction },
+                expect.ifBlank { taskInstruction }, sums, b64,
+            )
+            val client = OkHttpClient.Builder()
+                .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            val req = Request.Builder()
+                .url(GeminiLiveProtocol.DECISION_ENDPOINT)
+                .header("x-goog-api-key", apiKey)
+                .header("Content-Type", "application/json")
+                .post(body.toRequestBody(
+                    "application/json".toMediaType()))
+                .build()
+            val started = System.currentTimeMillis()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    GeminiLiveLog.log(
+                        "Decision API fail HTTP ${resp.code}, " +
+                            "purana tareeqa chalega",
+                    )
+                    decisionFailUntilMs =
+                        System.currentTimeMillis() + 60_000
+                    return@runCatching null
+                }
+                val pick = GeminiLiveProtocol
+                    .parseDecisionPick(text)
+                GeminiLiveLog.log(
+                    "Decision API: pick=${pick?.index} " +
+                        "prob=${pick?.probability} " +
+                        "conf=${pick?.confidence} " +
+                        "(${System.currentTimeMillis() - started}ms)",
+                )
+                if (pick == null || pick.confidence < 0.5) {
+                    return@runCatching null
+                }
+                val el = snapshot.firstOrNull {
+                    it.index == pick.index
+                } ?: return@runCatching null
+                el to pick
+            }
+        }.getOrElse {
+            GeminiLiveLog.log(
+                "Decision API error: ${it.message}, purana tareeqa",
+            )
+            decisionFailUntilMs = System.currentTimeMillis() + 60_000
+            null
+        }
+    }
+
+    /** Decision pick ko guards ke sath tap karo. */
+    private fun tapDecisionPick(
+        snapshot: List<SnapshotElement>, expect: String,
+        reason: String,
+    ): String? {
+        val (el, pick) = decisionPickButton(snapshot, expect)
+            ?: return null
+        val (playing, _) = mediaPlayingState()
+        GeminiLiveProtocol.mediaToggleBlock(
+            taskInstruction,
+            el.label + " " +
+                (el.node.nodeInfo.viewIdResourceName ?: ""),
+            playing,
+        )?.let { return it }
+        GeminiLiveProtocol.commandPlaceViolation(
+            taskInstruction, currentPackage(), el.label,
+        )?.let { return it }
+        if (GeminiLiveProtocol.needsConfirmation(el.label) &&
+            !confirmWithUser(
+                "Ye action confirm karo: \"${el.label}\" tap karun?",
+            )
+        ) return "user ne mana kar diya"
+        val r = performTap(el, false, "Decision pick ${el.index}")
+        return "$reason Decision API (gemini-decision-2) ne " +
+            "probability ${"%.2f".format(pick.probability)} se " +
+            "sahi button ${el.index} '${el.label}' chuna, " +
+            "khud tap kiya: $r"
+    }
+
     private fun tapElement(
         index: Int,
         longPress: Boolean,
@@ -4745,6 +4945,10 @@ class GeminiLiveService : Service() {
                         "'${element.label}' score=$myScore best=$bestScore. " +
                         "Candidates: $cands",
                 )
+                tapDecisionPick(
+                    snapshot, taskInstruction,
+                    "Expect khali tha.",
+                )?.let { return it }
                 return "EXPECT LAZMI: tap_element mein expect likho " +
                     "(button ka kaam/label). Index $index " +
                     "'${element.label}' task se match nahi lagta. " +
@@ -4769,6 +4973,10 @@ class GeminiLiveService : Service() {
                 "Tap roka: index $index '${element.label}' expect " +
                     "'$expect' se match nahi. Candidates: $cands",
             )
+            tapDecisionPick(
+                snapshot, expect,
+                "Galat button $index roka.",
+            )?.let { return it }
             return "GALAT BUTTON: index $index '${element.label}' hai, " +
                 "'$expect' nahi. Tap nahi kiya. Sahi candidates: " +
                 (cands.ifEmpty {
@@ -5250,7 +5458,7 @@ class GeminiLiveService : Service() {
         GeminiLiveLog.log("Search auto-submit: $submitResult")
         // Play hukum ho to deterministic: results aate hi best
         // result khud tap + playing verify, model wait nahi.
-        val playStep = deterministicPlayAfterSearch(text)
+        val playStep = deterministicPlayAfterSearch(text, true)
             .ifBlank {
                 if (GeminiLiveProtocol.isPlayTask(
                         taskInstruction.ifBlank {
