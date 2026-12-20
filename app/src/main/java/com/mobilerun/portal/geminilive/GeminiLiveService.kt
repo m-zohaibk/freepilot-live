@@ -225,6 +225,8 @@ class GeminiLiveService : Service() {
         toolSuccessCounts.clear()
         signatureSuccessCounts.clear()
         repeatBlockCounts.clear()
+        downloadStartedForLink = ""
+        downloadedForLink = ""
         successfulActionsThisTask = 0
         awaitingUserAnswer = false
         adRecoveriesThisTask = 0
@@ -308,6 +310,9 @@ class GeminiLiveService : Service() {
     @Volatile private var deliberateBrowserUntilMs = 0L
     // 1.2.9: ek task/session mein ek hi browser pin.
     @Volatile private var taskBrowserPackage: String? = null
+    // Ek download ek dafa (1.3.0): wahi link dobara download nahi.
+    @Volatile private var downloadStartedForLink: String = ""
+    @Volatile private var downloadedForLink: String = ""
     private val repeatBlockCounts =
         java.util.concurrent.ConcurrentHashMap<String, Int>()
     // Kheenchhi/download hui exact photo ki pehchan (id+naam+time),
@@ -4234,10 +4239,44 @@ class GeminiLiveService : Service() {
                 }
             }
             when (name) {
-                "tap_element" -> tapElement(
-                    args.optInt("index", -1), longPress = false,
-                    expect = args.optString("expect", ""),
-                )
+                "tap_element" -> run {
+                    val expect = args.optString("expect", "")
+                    val isDownloadTap = expect.contains(
+                        "download", ignoreCase = true,
+                    )
+                    if (isDownloadTap && taskLink.isNotBlank() &&
+                        downloadedForLink == taskLink
+                    ) {
+                        GeminiLiveLog.log(
+                            "Download repeat roka: ye link pehle hi " +
+                                "download+verify ho chuka hai",
+                        )
+                        "DOWNLOAD HO CHUKA HAI (verified): wahi " +
+                            "video dobara download mat karo. Agla " +
+                            "step karo ya done bolo."
+                    } else if (isDownloadTap && taskLink.isNotBlank() &&
+                        downloadStartedForLink == taskLink
+                    ) {
+                        GeminiLiveLog.log(
+                            "Download repeat roka: download chal " +
+                                "raha hai, wait verify karo",
+                        )
+                        "DOWNLOAD CHAL RAHA HAI: dobara download " +
+                            "button mat dabao. wait_for_download se " +
+                            "ek dafa verify karo."
+                    } else {
+                        val r = tapElement(
+                            args.optInt("index", -1),
+                            longPress = false, expect = expect,
+                        )
+                        if (isDownloadTap && taskLink.isNotBlank() &&
+                            r.contains("TAP KAAM KIYA")
+                        ) {
+                            downloadStartedForLink = taskLink
+                        }
+                        r
+                    }
+                }
                 "zoom_crop" -> zoomCrop(args.optInt("index", -1))
                 "long_press_element" -> tapElement(args.optInt("index", -1), longPress = true)
                 "tap" -> run {
@@ -4399,6 +4438,7 @@ class GeminiLiveService : Service() {
                 "volume_down" -> adjustVolume(AudioManager.ADJUST_LOWER, "volume down")
                 "volume_mute" -> adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE, "mute toggle")
                 "flashlight" -> setFlashlight(args.optBoolean("on", true))
+                "copy_video_link" -> copyVideoLink()
                 "clipboard_set" -> clipboardSet(args.optString("text"))
                 "clipboard_get" -> clipboardGet()
                 "paste" -> pasteIntoField(args.optString("text"))
@@ -6576,6 +6616,78 @@ class GeminiLiveService : Service() {
         return ok
     }
 
+    /**
+     * Exact current video link copy + verify (1.3.0): Brave download
+     * mein link sahi copy hi nahi ho raha tha, har step user ko help
+     * karni pari. Ab deterministic: address bar URL mile to wahi,
+     * warna Share > Copy link khud, clipboard URL verify lazmi.
+     * Guess/type kiya link kabhi nahi.
+     */
+    private fun copyVideoLink(): String {
+        fun clipboardText(): String {
+            val cm = getSystemService(ClipboardManager::class.java)
+            return cm.primaryClip?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        }
+        // 1) Browser address bar / screen par exact URL dikh raha ho.
+        val screenUrl = GeminiLiveProtocol.extractVideoUrl(
+            allElementTexts() +
+                captureSnapshotFresh().map { it.label },
+        )
+        if (screenUrl != null) {
+            setClipboardVerified(screenUrl)
+            taskLink = screenUrl
+            GeminiLiveLog.log(
+                "Copy video link VERIFY: screen se exact URL $screenUrl",
+            )
+            return "EXACT VIDEO LINK COPY HO GAYA (verify): $screenUrl. " +
+                "Ab download website par yahi link paste karo, " +
+                "dusra link type mat karo."
+        }
+        // 2) Share > Copy link deterministic.
+        fun findAndTap(vararg labels: String): Boolean {
+            val el = captureSnapshotFresh().firstOrNull { e ->
+                labels.any { e.label.contains(it, ignoreCase = true) }
+            } ?: return false
+            GeminiLiveLog.log(
+                "Copy video link: '${el.label}' index=${el.index} tap",
+            )
+            tapElement(el.index, false, el.label)
+            return true
+        }
+        if (!findAndTap("Share", "share")) {
+            return "LINK COPY NAHI HUA: Share button screen par nahi " +
+                "mila. Video kholo, phir copy_video_link dobara call " +
+                "karo. Link guess/type mat karo."
+        }
+        Thread.sleep(900)
+        val copied = findAndTap(
+            "Copy link", "Copy URL", "Copy", "Link copy",
+        )
+        if (!copied) {
+            return "LINK COPY NAHI HUA: share sheet mein Copy link " +
+                "option nahi mila, screen parh kar wahi option tap " +
+                "karo. Link guess/type mat karo."
+        }
+        repeat(10) {
+            Thread.sleep(300)
+            val clip = clipboardText().trim()
+            val url = GeminiLiveProtocol.extractVideoUrl(listOf(clip))
+            if (url != null) {
+                taskLink = url
+                GeminiLiveLog.log(
+                    "Copy video link VERIFY: clipboard exact URL $url",
+                )
+                return "EXACT VIDEO LINK COPY HO GAYA (clipboard " +
+                    "verify): $url. Ab download website par yahi " +
+                    "link paste karo, dusra link type mat karo."
+            }
+        }
+        return "LINK COPY VERIFY NAHI HUA: clipboard mein video URL " +
+            "nahi aya. Dobara copy_video_link call karo, guess link " +
+            "paste mat karo."
+    }
+
     private fun clipboardSet(text: String): String {
         if (text.isEmpty()) return "empty text"
         val verified = setClipboardVerified(text)
@@ -8177,6 +8289,17 @@ class GeminiLiveService : Service() {
      * log mein, success sirf file verify honay par.
      */
     private fun waitForDownload(timeoutSec: Int, nameHint: String): String {
+        if (taskLink.isNotBlank() && downloadedForLink == taskLink &&
+            downloadedFileName.isNotBlank()
+        ) {
+            GeminiLiveLog.log(
+                "Download ek dafa verify: wahi link dobara nahi, " +
+                    "file=$downloadedFileName",
+            )
+            return "DOWNLOAD MUKAMMAL HO GAYA (pehle hi verified " +
+                "file: $downloadedFileName). Wahi video dobara " +
+                "download mat karo, agla step/done."
+        }
         val timeoutMs = timeoutSec.coerceIn(10, 600) * 1000L
         val startMs = System.currentTimeMillis()
         val startSec = startMs / 1000
@@ -8291,8 +8414,12 @@ class GeminiLiveService : Service() {
                                     target.intRect(),
                                 )
                             val nowMs = System.currentTimeMillis()
+                            // Ek download ek dafa: READY button
+                            // ek hi tap; dobara sirf 60s baad jab
+                            // koi download nazar hi na aya ho.
                             if (sig != readyTapSignature ||
-                                nowMs - readyTapAtMs >= 15_000
+                                (!sawActiveOrPending &&
+                                    nowMs - readyTapAtMs >= 60_000)
                             ) {
                                 readyTapSignature = sig
                                 readyTapAtMs = nowMs
@@ -8307,6 +8434,9 @@ class GeminiLiveService : Service() {
                                     target, false,
                                     "Ready download ${target.index}",
                                 )
+                                if (taskLink.isNotBlank()) {
+                                    downloadStartedForLink = taskLink
+                                }
                                 Thread.sleep(700)
                             }
                         }
@@ -8446,6 +8576,9 @@ class GeminiLiveService : Service() {
                             "Exact downloaded file yaad: ${f.name} " +
                                 "mime=${f.mime}",
                         )
+                    }
+                    if (taskLink.isNotBlank()) {
+                        downloadedForLink = taskLink
                     }
                     GeminiLiveLog.log(
                         "Tool wait_for_download: COMPLETE file=${f?.name} " +

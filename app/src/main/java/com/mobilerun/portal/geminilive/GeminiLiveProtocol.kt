@@ -383,6 +383,13 @@ object GeminiLiveProtocol {
                 listOf("text"),
             ),
             fn(
+                "copy_video_link",
+                "Copy the EXACT current video link (Share > Copy link) " +
+                    "and verify clipboard URL. Use before any video " +
+                    "download; never guess/type a video URL yourself.",
+                JSONObject(), emptyList(),
+            ),
+            fn(
                 "clipboard_get",
                 "Read clipboard text. Only when the user asks to paste/read it.",
                 JSONObject(), emptyList(),
@@ -950,7 +957,7 @@ object GeminiLiveProtocol {
         listOf("download", "file", "folder", "pdf", "document", "link se", "video save", "gana save", "mp3", "mp4") to
             "KB DOWNLOAD PLAYBOOK (khud karo, inkaar kabhi nahi): " +
             "1) Sahi download route/site khud chuno. " +
-            "2) Video/song download: video ka link copy karo (share>copy " +
+            "2) Video/song download: copy_video_link tool se exact current video URL copy+verify karo, khud link guess/type kabhi nahi. " +
             "link ya address bar), Chrome kholo, download website khud " +
             "dhundo (search: video downloader / song downloader, pehli " +
             "saaf site), link wahan paste karo, search/convert dabao. " +
@@ -5234,6 +5241,26 @@ object GeminiLiveProtocol {
             t.contains("aloha") -> "com.alohamobile.browser"
             else -> null
         }
+    }
+
+    /** Screen/address-bar text se exact video URL nikalo. */
+    fun extractVideoUrl(texts: List<String>): String? {
+        val re = Regex(
+            "https?://[^\\s\"'<>]+", RegexOption.IGNORE_CASE,
+        )
+        return texts.flatMap { re.findAll(it).map { m -> m.value } }
+            .map { it.trimEnd('.', ',', ')', ']') }
+            .firstOrNull { isVideoUrl(it) }
+    }
+
+    fun isVideoUrl(url: String): Boolean {
+        val u = url.lowercase()
+        return listOf(
+            "youtube.com/watch", "youtu.be/", "youtube.com/shorts/",
+            "instagram.com/reel", "instagram.com/p/",
+            "tiktok.com/", "facebook.com/watch", "fb.watch/",
+            "x.com/", "twitter.com/",
+        ).any { u.contains(it) }
     }
 
     fun preferredBrowserPackage(

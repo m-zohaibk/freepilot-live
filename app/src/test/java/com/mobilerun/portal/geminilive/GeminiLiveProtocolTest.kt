@@ -2320,6 +2320,25 @@ class GeminiLiveProtocolTest {
     }
 
     @Test
+    fun exactVideoUrlExtract() {
+        assertEquals(
+            "https://www.youtube.com/watch?v=abc123XYZ",
+            GeminiLiveProtocol.extractVideoUrl(
+                listOf("youtube.com", "https://www.youtube.com/watch?v=abc123XYZ&t=4"),
+            )?.substringBefore("&"),
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.extractVideoUrl(
+                listOf("https://example.com/page"),
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.isVideoUrl("https://youtu.be/abc123"),
+        )
+    }
+
+    @Test
     fun bottomNavMapping() {
         assertEquals(
             "hero",
