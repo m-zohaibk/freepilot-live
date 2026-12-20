@@ -3194,11 +3194,11 @@ class GeminiLiveProtocolTest {
     fun autoFrameQualityDetailSaafActionHalki() {
         val auto = GeminiLiveProtocol.FrameMode.AUTO
         // Detail task / explicit / chhotay elements: bari saaf frame.
-        assertEquals(768 to 72, GeminiLiveProtocol.frameQuality(
+        assertEquals(900 to 75, GeminiLiveProtocol.frameQuality(
             auto, explicitCheck = true, afterTool = false,
             screenChanged = false, smallElementRatio = 0.0,
             detailTask = false))
-        assertEquals(768 to 72, GeminiLiveProtocol.frameQuality(
+        assertEquals(900 to 75, GeminiLiveProtocol.frameQuality(
             auto, false, false, true, 0.6, false))
         assertTrue(GeminiLiveProtocol.isDetailTask(
             "screen par likha text parho"))
@@ -4306,4 +4306,56 @@ class GeminiLiveProtocolTest {
             .contains("PER-SITE"))
     }
 
+    @Test
+    fun webDivButtonsListMeinAyen() {
+        // Div button: clickable nahi, phir bhi action label pehchana jaye.
+        assertTrue(GeminiLiveProtocol.isWebActionLabel("Download Now"))
+        assertTrue(GeminiLiveProtocol.isWebActionLabel("Submit"))
+        assertTrue(GeminiLiveProtocol.isWebActionLabel("Convert"))
+        assertTrue(GeminiLiveProtocol.isWebActionLabel("Get Link"))
+        assertTrue(GeminiLiveProtocol.isWebActionLabel("MP3"))
+        assertTrue(GeminiLiveProtocol.isWebActionLabel(
+            "Kuch bhi", "android.widget.Button"))
+        // Lambi heading/jumla button nahi.
+        assertFalse(GeminiLiveProtocol.isWebActionLabel(
+            "Download your favourite videos in high quality free"))
+        assertFalse(GeminiLiveProtocol.isWebActionLabel("Serena - Safari"))
+        // Browser cap zyada, aam app wahi purana.
+        assertEquals(90, GeminiLiveProtocol.elementListCap(true, false))
+        assertEquals(60, GeminiLiveProtocol.elementListCap(true, true))
+        assertEquals(40, GeminiLiveProtocol.elementListCap(false, false))
+        assertEquals(25, GeminiLiveProtocol.elementListCap(false, true))
+        // Web button list mein tag ke sath aur cap se bahar na gire:
+        // 60 aam elements ke baad bhi Download Now top mein aye.
+        val many = (1..60).map {
+            GeminiLiveProtocol.ElementSummary(
+                it, "Item $it", "android.view.View", false, false,
+                rect = GeminiLiveProtocol.IntRect(0, it * 30, 400, it * 30 + 28),
+                clickable = true,
+            )
+        } + GeminiLiveProtocol.ElementSummary(
+            99, "Download Now", "android.view.View", false, false,
+            rect = GeminiLiveProtocol.IntRect(100, 1800, 900, 1950),
+            clickable = false, webAction = true,
+        )
+        val text = GeminiLiveProtocol.formatElements(
+            many, maxItems = 90, screenW = 1080, screenH = 2340,
+        )
+        assertTrue(text.contains("99: Download Now"))
+        assertTrue(text.contains("[web-button]"))
+        assertTrue(99 in GeminiLiveProtocol.marksIndices(many, max = 90))
+        // Browser frame bara/saaf, aam app wahi.
+        assertEquals(900 to 75, GeminiLiveProtocol.frameQuality(
+            GeminiLiveProtocol.FrameMode.AUTO,
+            explicitCheck = false, afterTool = true,
+            screenChanged = false, smallElementRatio = 0.0,
+            detailTask = false, isBrowser = true,
+        ))
+        assertEquals(640 to 55, GeminiLiveProtocol.frameQuality(
+            GeminiLiveProtocol.FrameMode.AUTO,
+            explicitCheck = false, afterTool = true,
+            screenChanged = false, smallElementRatio = 0.0,
+            detailTask = false, isBrowser = false,
+        ))
+    }
 }

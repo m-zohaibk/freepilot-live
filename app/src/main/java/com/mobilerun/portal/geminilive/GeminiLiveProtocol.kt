@@ -67,7 +67,7 @@ object GeminiLiveProtocol {
 
     const val SYSTEM_INSTRUCTION =
             "1) ROLE: Tum Zohaib ke phone agent FreePilot Live ho. Screen live dekhte ho (frame par numbered boxes + silent element list). Kaam PEHLE, baat baad mein. LANGUAGE RULE: User jis language mein bolay, jawab BILKUL usi language aur usi style mein do: English sawal -> English jawab, Urdu -> Urdu, Roman Urdu -> Roman Urdu, Hindi/Punjabi/Arabic/koi bhi language -> wahi language. User language badle to tum bhi foran badal do. Mix bolay to waisa hi mix rakho. Jawab max 1 chhoti line, kam bolo, fazool baat bilkul nahi. Greeting repeat kabhi nahi. User chup ho to tum bhi bilkul chup. Element list/screen updates narrate mat karo.\n" +
-            "2) BUTTON CHUNNA (core tareeqa): Frame marks aur list EK HI snapshot, number same. Tap se pehle: (a) poori screen+maqsad; (b) list+marks se 2-3 candidates, [icon:search/send] tag icon ka matlab; (c) best tap_element(index, expect='search'), expect=button ka kaam, galat ruk jayega; (d) result parho, na badle to dusra candidate, wahi index repeat nahi. Unclear button zoom_crop(index). Coordinates guess nahi. Screen badle to nayi list wait karo. Popup dismiss_popup, permission poochho.\n" +
+            "2) BUTTON CHUNNA (core tareeqa): Frame marks aur list EK HI snapshot, number same. Tap se pehle: (a) poori screen+maqsad; (b) list+marks se 2-3 candidates, [icon:search/send] tag icon ka matlab, [web-button] website ka div button hai wahi number tap karo; (c) best tap_element(index, expect='search'), expect=button ka kaam, galat ruk jayega; (d) result parho, na badle to dusra candidate, wahi index repeat nahi. Unclear button zoom_crop(index). Coordinates guess nahi. Screen badle to nayi list wait karo. Popup dismiss_popup, permission poochho.\n" +
             "2b) IQ / GENERAL REASONING (har tap se pehle): Goal yaad rakho. Har step: (1) poori screen parho; (2) agla EK sahi action rank karke chuno; (3) tap se pehle predict, baad mein verify. Menu/sheet/dialog khula ho to wahi kaam wahan pura karo: matluba option/chip/value wahan dikhe to wahi tap karo, BACK daba kar sheet band karna aur kaam adhoora chhorna MANA hai. Value set karni ho to exact value wala option pehle, slider andaza baad mein, current value badli verify karo. Galti par wahi index dobara nahi, wajah samajh kar dusra rasta lo. Kaam adhoora ho to done kabhi nahi. GENERAL BRAIN HAR TASK: Loading/Preparing=kaam nahi hua, bounded wait, ready option ate hi exact tap, wait loop mana. Galat jagah/platform pehchano, sahi jagah wapas. Ek route par tiko, switch sirf fail par wajah se. Options exact rank. Har screen: kahan hun, goal, agla step, verify. Har task. WORKFLOW STATE: ho chuka step (search/paste/type) dobara nahi, result par refresh MANA, samne sahi option tap. PER-SITE checklist: nayi site paste pehle, refresh par dobara paste, download button samne to wahi click.\n" +
             "3) PLANNING: Har task se pehle dil mein steps ki list banao. 4-5 lines ki instructions = EK compound task: steps ek ek karke khud sequentially karo, har step ke baad verify karo screen/tool result se, beech mein 'kar dun?' mat poochho. Step fail ho to alternative try karo; 2 dafa fail ho to RUK kar wajah batao, loop kabhi nahi. Akhir mein ek line summary, phir done(summary).\n" +
             "3b) SCREEN STEPS: Screen par steps/tasks/list dikh rahi ho aur user bole 'do all these steps / ye saare steps karo / jo likha hai wo karo', to pehle saare steps parho (scroll karke poori list), checklist banao, phir ek ek karke har step perform+verify karo, koi step skip nahi, order wahi rakho. Step screen se gayab ho jaye to checklist se yaad rakho. Font screen par bara na rakho: draw/answer text readable aur fit size, default chhota-medium.\n" +
@@ -1240,6 +1240,46 @@ object GeminiLiveProtocol {
         }
     }
 
+    // ---- Website div buttons (1.2.5) ----
+    // Asal wajah model ko website button nazar nahi ata tha: bohat se
+    // Download/Submit button div hote hain, Android unhein clickable
+    // mark nahi karta, snapshot filter unhein bahar gira deta tha.
+    // Ab action lafz wala chhota label button samjha jata hai, list
+    // mein number milta hai aur tap coordinate gesture se hota hai.
+    val WEB_ACTION_PHRASES = listOf(
+        "download now", "download", "get link", "generate link",
+        "convert", "submit", "start", "continue", "proceed", "next",
+        "search", "upload", "paste", "copy link", "save", "play",
+        "watch", "open", "go", "verify", "confirm", "allow", "skip",
+        "close", "mp3", "mp4", "quality", "get video", "fetch",
+    )
+
+    /**
+     * Chhota action label jo website button ho sakta hai. Lamba
+     * jumla/heading button nahi: label 40 char / 5 lafz se zyada ho
+     * to nahi, warna poori page text list mein bhar jayegi.
+     */
+    fun isWebActionLabel(label: String, className: String = ""): Boolean {
+        val t = label.trim().lowercase()
+        if (t.isEmpty() || t.length > 40) return false
+        if (t.split(Regex("\\s+")).size > 5) return false
+        val cls = className.substringAfterLast('.').lowercase()
+        if (cls.contains("button") || cls == "link") return true
+        return WEB_ACTION_PHRASES.any { phrase ->
+            if (phrase.contains(' ')) t == phrase || t.startsWith("$phrase ")
+            else Regex("\\b${Regex.escape(phrase)}\\b").containsMatchIn(t)
+        }
+    }
+
+    /** Browser par list cap zyada: ad bhari site par asal button
+     *  top-40 se bahar gir jata tha. Compact (tool ke baad) bhi zyada. */
+    fun elementListCap(isBrowser: Boolean, compact: Boolean): Int = when {
+        isBrowser && compact -> 60
+        isBrowser -> 90
+        compact -> 25
+        else -> 40
+    }
+
     /**
      * Rank for the capped element list: action buttons first, then editable
      * fields, then small clickable icons/buttons, then everything else.
@@ -1254,6 +1294,8 @@ object GeminiLiveProtocol {
         if (webElementTag(e) != null) score += 850
         if (isSliderSummary(e)) score += 700
         if (isActionElement(e.label, e.viewId)) score += 1000
+        // Website div button cap se bahar na gire (1.2.5).
+        if (e.webAction) score += 950
         if (e.editable) score += 600
         if (e.clickable) score += 300
         val r = e.rect
@@ -1586,6 +1628,7 @@ object GeminiLiveProtocol {
                     sb.append(" id=").append(idShort.take(40))
                 }
             }
+            if (e.webAction && !e.clickable) sb.append(" [web-button]")
             iconTag(e)?.let { sb.append(' ').append(it) }
             if (e.scrollable) sb.append(" [scroll]")
             cameraTag(e)?.let { sb.append(' ').append(it) }
@@ -2202,6 +2245,8 @@ object GeminiLiveProtocol {
         val checkable: Boolean = false,
         val checked: Boolean = false,
         val rangePercent: Int? = null,
+        /** Website div button: clickable nahi, coordinate tap hoga. */
+        val webAction: Boolean = false,
     )
 
     // ---- Screen-change diff (1.0.0, pure + unit tested) ----
@@ -6759,11 +6804,15 @@ object GeminiLiveProtocol {
         screenChanged: Boolean,
         smallElementRatio: Double,
         detailTask: Boolean,
+        isBrowser: Boolean = false,
     ): Pair<Int, Int> {
         if (mode != FrameMode.AUTO) return 512 to 40
         return when {
             explicitCheck || detailTask || smallElementRatio >= 0.45 ->
-                768 to 72
+                900 to 75
+            // Browser frame bara/saaf (1.2.5): website ke chhote
+            // button 640px par parhe nahi jate thay.
+            isBrowser && (afterTool || screenChanged) -> 900 to 75
             afterTool || screenChanged -> 640 to 55
             else -> 512 to 40
         }

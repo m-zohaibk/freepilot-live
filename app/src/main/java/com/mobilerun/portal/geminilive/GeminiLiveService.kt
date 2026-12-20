@@ -502,10 +502,10 @@ class GeminiLiveService : Service() {
         (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
         screenW = metrics.widthPixels
         screenH = metrics.heightPixels
-        // 768 capture: AUTO detail frame (chhota text) saaf jaye,
+        // 900 capture (1.2.5): website ke chhote button saaf dikhen,
         // aam frame isi se downscale ho kar halki jati hai.
-        val captureW = 768
-        val captureH = (768f * screenH / screenW).toInt().coerceAtLeast(1)
+        val captureW = 900
+        val captureH = (900f * screenH / screenW).toInt().coerceAtLeast(1)
         // Geometry audit (0.9.6): frame is the FULL real display downscaled,
         // no crop. Accessibility bounds are raw display pixels; annotation
         // scales display->frame; tap_element uses raw bounds, never frame px.
@@ -2133,6 +2133,9 @@ class GeminiLiveService : Service() {
                 val (frameW, frameQ) = GeminiLiveProtocol.frameQuality(
                     frameMode, explicit, afterTool, changed, smallRatio,
                     GeminiLiveProtocol.isDetailTask(taskInstruction),
+                    isBrowser = GeminiLiveProtocol.isBrowserPackage(
+                        currentPackage(),
+                    ),
                 )
                 val skipHash = if (!explicit && !afterTool && !changed && hasRawDHash) {
                     lastRawDHash
@@ -2399,7 +2402,13 @@ class GeminiLiveService : Service() {
                 Bitmap.createScaledBitmap(bitmap, targetWidth, h, true)
                     .also { scaled = it }
             } else bitmap
-            val marks = GeminiLiveProtocol.marksIndices(summaries(snapshot))
+            val marks = GeminiLiveProtocol.marksIndices(
+                summaries(snapshot),
+                max = GeminiLiveProtocol.elementListCap(
+                    GeminiLiveProtocol.isBrowserPackage(currentPackage()),
+                    compact = false,
+                ),
+            )
             annotateFrame(
                 outBitmap,
                 snapshot.filter { it.index in marks },
@@ -2538,7 +2547,7 @@ class GeminiLiveService : Service() {
                         it.nodeInfo.packageName?.toString(), packageName,
                     )) &&
                     it.overlayIndex > 0 && (isInteractive(it) ||
-                    isSliderNode(it) ||
+                    isSliderNode(it) || isWebActionLabelled(it) ||
                     isCameraFlipLabelled(it) || isWebSignalLabelled(it))
             }
             .sortedBy { it.overlayIndex }
@@ -2583,6 +2592,28 @@ class GeminiLiveService : Service() {
         val n = el.nodeInfo
         return n.isClickable || n.isLongClickable || n.isCheckable ||
             n.isEditable || n.isScrollable
+    }
+
+    /**
+     * Website div button (1.2.5): clickable mark nahi hota lekin
+     * label action wala aur size button jaisa hai. Sirf browser mein,
+     * warna har app ki heading list mein bhar jayegi. Tap is par
+     * coordinate gesture se hoga (performTap).
+     */
+    private fun isWebActionLabelled(el: ElementNode): Boolean {
+        if (!GeminiLiveProtocol.isBrowserPackage(
+                el.nodeInfo.packageName?.toString(),
+            )
+        ) return false
+        val n = el.nodeInfo
+        if (n.isEditable || n.isScrollable) return false
+        val r = el.rect
+        if (r.width() !in 50..(screenW * 0.98).toInt() ||
+            r.height() !in 26..300
+        ) return false
+        return GeminiLiveProtocol.isWebActionLabel(
+            elementLabel(el), el.className,
+        )
     }
 
     /**
@@ -2642,18 +2673,29 @@ class GeminiLiveService : Service() {
             checkable = it.node.nodeInfo.isCheckable,
             checked = it.node.nodeInfo.isChecked,
             rangePercent = rangePercentOf(it.node),
+            webAction = isWebActionLabelled(it.node),
         )
     }
 
     private fun elementListText(snapshot: List<SnapshotElement>): String =
         GeminiLiveProtocol.formatElements(
-            summaries(snapshot), screenW = screenW, screenH = screenH,
+            summaries(snapshot),
+            maxItems = GeminiLiveProtocol.elementListCap(
+                GeminiLiveProtocol.isBrowserPackage(currentPackage()),
+                compact = false,
+            ),
+            screenW = screenW, screenH = screenH,
         )
 
     private fun compactListText(
         sums: List<GeminiLiveProtocol.ElementSummary>,
     ): String = GeminiLiveProtocol.formatElements(
-        sums, maxItems = 25, screenW = screenW, screenH = screenH,
+        sums,
+        maxItems = GeminiLiveProtocol.elementListCap(
+            GeminiLiveProtocol.isBrowserPackage(currentPackage()),
+            compact = true,
+        ),
+        screenW = screenW, screenH = screenH,
     )
 
     /**
@@ -4650,6 +4692,15 @@ class GeminiLiveService : Service() {
                 changed = waitForScreenChange(before, 400)
                 attempts.add("node-long-click(ok=$nodeOk,changed=$changed)")
             }
+        } else if (!element.node.nodeInfo.isClickable) {
+            // Website div button: node click chalega hi nahi, seedha
+            // coordinate gesture (neeche escalation), 300ms wait nahi.
+            cursor?.moveToAndPulse(best.x, best.y, holdMs = 0)
+            attempts.add("web-button-coordinate")
+            GeminiLiveLog.log(
+                "$logPrefix '${element.label}' web-button hai, " +
+                    "coordinate tap (${best.x},${best.y})",
+            )
         } else {
             // Attempt 1: node click (exact element, no coordinates).
             cursor?.moveToAndPulse(best.x, best.y, holdMs = 0)
