@@ -3938,6 +3938,54 @@ class GeminiLiveProtocolTest {
     }
 
     @Test
+    fun speedSheetChip120() {
+        // Screenshot wala sheet: title 1.00x, chips 0.25x..8.0x.
+        fun chip(i: Int, label: String, left: Int, top: Int) =
+            GeminiLiveProtocol.ElementSummary(
+                i, label, "android.widget.Button", false, false,
+                null, GeminiLiveProtocol.IntRect(left, top, left + 180, top + 110),
+                clickable = true,
+            )
+        val labels = listOf(
+            "0.25x", "0.5x", "0.75x", "1.0x", "1.25x",
+            "1.5x", "1.75x", "2.0x", "2.5x", "3.0x",
+            "4.0x", "5.0x", "6.0x", "7.0x", "8.0x",
+        )
+        val els = labels.mapIndexed { idx, label ->
+            chip(idx + 1, label, 40 + (idx % 5) * 200, 1700 + (idx / 5) * 180)
+        } + GeminiLiveProtocol.ElementSummary(
+            99, "1.00x", "android.widget.TextView", false, false,
+            null, GeminiLiveProtocol.IntRect(430, 1500, 650, 1600),
+            clickable = false,
+        )
+        assertTrue(GeminiLiveProtocol.speedSheetPresent(els))
+        // Exact chip 2.0x, title/slider nahi.
+        assertEquals("2.0x", GeminiLiveProtocol.pickSpeedChip(
+            els, "2", 1080, 2340)?.label)
+        assertEquals("2.0x", GeminiLiveProtocol.pickSpeedChip(
+            els, "2.00x", 1080, 2340)?.label)
+        assertEquals("1.0x", GeminiLiveProtocol.pickSpeedChip(
+            els, "normal", 1080, 2340)?.label)
+        // Numeric match: 2 == 2.0 == 2.00, 12.0/2.5 kabhi 2 nahi.
+        assertTrue(GeminiLiveProtocol.speedLabelMatches("2.00x", "2"))
+        assertTrue(GeminiLiveProtocol.speedLabelMatches("2.0x", "2.00"))
+        assertFalse(GeminiLiveProtocol.speedLabelMatches("12.0x", "2"))
+        assertFalse(GeminiLiveProtocol.speedLabelMatches("2.5x", "2"))
+        // Title verify sirf 2.00x par, chip 2.0x par nahi.
+        assertTrue(GeminiLiveProtocol.currentSpeedMatches(
+            listOf("Serena - Safari", "2.00x", "2.0x"), "2"))
+        assertFalse(GeminiLiveProtocol.currentSpeedMatches(
+            listOf("1.00x", "2.0x"), "2"))
+        assertEquals("2.00x", GeminiLiveProtocol.formatSpeedValue("2"))
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
+            .contains("2b) IQ / GENERAL REASONING"))
+        assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
+            .contains("BACK daba kar sheet band karna"))
+        assertFalse(GeminiLiveProtocol.speedSheetPresent(
+            listOf(chip(1, "2.0x", 40, 1700))))
+    }
+
+    @Test
     fun playerSpeedAndGif115() {
         assertTrue(GeminiLiveProtocol.speedLabelMatches("2.0×", "2"))
         assertTrue(GeminiLiveProtocol.speedLabelMatches("Speed 2x", "2"))

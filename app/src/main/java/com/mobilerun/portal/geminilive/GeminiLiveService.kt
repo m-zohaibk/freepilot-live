@@ -7258,136 +7258,264 @@ class GeminiLiveService : Service() {
         }
     }
 
+    /** Screen ke saare text labels (non-clickable title samait). */
+    private fun allScreenLabels(): List<String> {
+        val roots = MobilerunAccessibilityService.getInstance()
+            ?.getVisibleElements() ?: return emptyList()
+        val out = mutableListOf<String>()
+        val visited = Collections.newSetFromMap(
+            IdentityHashMap<ElementNode, Boolean>(),
+        )
+        fun collect(node: ElementNode) {
+            if (!visited.add(node)) return
+            try {
+                val label = elementLabel(node).trim()
+                if (label.isNotEmpty()) out.add(label)
+                node.children.forEach { collect(it) }
+            } finally {
+                visited.remove(node)
+            }
+        }
+        roots.forEach { collect(it) }
+        return out
+    }
+
     /**
-     * Player controls 2-3s mein gayab: reveal + gear tap ATOMIC ek
-     * batch mein, frame/model wait nahi. Gear na mile to known
-     * top-right jagah, phir Playback speed, exact value verify.
+     * Player speed: controls 2-3s mein gayab, reveal+gear atomic.
+     * Speed sheet khul jaye (chips 0.25x..8.0x) to BACK KABHI NAHI:
+     * exact chip tap lazmi, slider se pehle chip, title "2.00x"
+     * verify, phir sheet band. Purana bug: speed row tap ke baad
+     * poll purane menu ko hi ready samajhta, chip na milne par
+     * back daba kar sheet band kar deta tha, 2x hota hi nahi tha.
      */
     private fun playerSpeed(value: String): String {
+        val targetLabel = GeminiLiveProtocol.formatSpeedValue(value)
+        if (GeminiLiveProtocol.speedValueNumber(value) == null) {
+            return "PLAYER SPEED value samajh nahi ayi: '$value'. " +
+                "2 ya 1.5 jaisi value bhejo, done mat bolo."
+        }
+
+        fun sheetOpen(snap: List<SnapshotElement>): Boolean =
+            GeminiLiveProtocol.speedSheetPresent(summaries(snap))
+
+        /** Sheet band karo sirf verify ke baad. */
+        fun closeSheetVerified(): Boolean {
+            repeat(2) {
+                if (!sheetOpen(captureSnapshot())) return true
+                runCatching {
+                    GestureController.performGlobalAction(
+                        AccessibilityService.GLOBAL_ACTION_BACK,
+                    )
+                }
+                Thread.sleep(450)
+            }
+            return !sheetOpen(captureSnapshot())
+        }
+
+        /**
+         * Sheet khula hai: exact chip tap + title verify. Chip
+         * maujood ho to back kabhi nahi, retry bhi chip par hi.
+         * Returns result string, ya null agar sheet hi nahi.
+         */
+        fun handleSpeedSheet(): String? {
+            var snap = captureSnapshot()
+            if (!sheetOpen(snap)) return null
+            repeat(4) { chipAttempt ->
+                snap = captureSnapshot()
+                if (!sheetOpen(snap)) return null
+                val chipSum = GeminiLiveProtocol.pickSpeedChip(
+                    summaries(snap), value, screenW, screenH,
+                )
+                if (chipSum == null) {
+                    // Sheet hai lekin exact chip snapshot mein nahi
+                    // (animation/cap): wait karo, back kabhi nahi.
+                    GeminiLiveLog.log(
+                        "Player speed sheet khula, exact chip " +
+                            "'$targetLabel' abhi nahi mila, wait " +
+                            "${chipAttempt + 1}/4 labels=" +
+                            snap.filter {
+                                GeminiLiveProtocol
+                                    .isExactSpeedChipLabel(it.label)
+                            }.joinToString { it.label },
+                    )
+                    Thread.sleep(500)
+                    return@repeat
+                }
+                val chip = snap.firstOrNull { it.index == chipSum.index }
+                    ?: return@repeat
+                val r = effectiveRect(chip)
+                cursor?.moveToAndPulse(r.centerX(), r.centerY())
+                val semantic = chip.node.nodeInfo.isClickable &&
+                    runCatching {
+                        chip.node.nodeInfo.performAction(
+                            AccessibilityNodeInfo.ACTION_CLICK,
+                        )
+                    }.getOrDefault(false)
+                if (!semantic) {
+                    gestureTapAt(
+                        r.centerX(), r.centerY(), "Speed chip $value",
+                    )
+                }
+                GeminiLiveLog.log(
+                    "Player speed chip tap: label='${chip.label}' " +
+                        "index=${chip.index} semantic=$semantic " +
+                        "attempt=${chipAttempt + 1}",
+                )
+                // Title "2.00x" verify, sheet khula rehte hue.
+                val deadline = System.currentTimeMillis() + 1400
+                var verified = false
+                while (System.currentTimeMillis() < deadline) {
+                    if (GeminiLiveProtocol.currentSpeedMatches(
+                            allScreenLabels(), value,
+                        )
+                    ) { verified = true; break }
+                    Thread.sleep(160)
+                }
+                GeminiLiveLog.log(
+                    "Player speed VERIFY: target=$targetLabel " +
+                        "verified=$verified attempt=${chipAttempt + 1}",
+                )
+                if (verified) {
+                    val closed = closeSheetVerified()
+                    return "VIDEO SPEED $targetLabel set ho gayi " +
+                        "(exact chip '${chip.label}' tap, title " +
+                        "$targetLabel verify=true, sheet band=$closed). " +
+                        "Done bolo, controls dobara mat chhedo."
+                }
+                // Verify nahi: fresh snapshot se wahi chip dobara,
+                // back kabhi nahi jab sheet/chip maujood hai.
+                Thread.sleep(350)
+            }
+            return "PLAYER SPEED SHEET KHULA HAI lekin $targetLabel " +
+                "verify nahi hua. Sheet band mat karo, back mat " +
+                "dabao; player_speed dobara call karo, done mat bolo."
+        }
+
+        /** Sheet khulne ka wait: purana speed-row menu ready nahi. */
+        fun pollSpeedSheet(timeoutMs: Long): Boolean {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                if (sheetOpen(captureSnapshot())) return true
+                Thread.sleep(180)
+            }
+            return sheetOpen(captureSnapshot())
+        }
+
         fun pollMenu(timeoutMs: Long): List<SnapshotElement> {
             val deadline = System.currentTimeMillis() + timeoutMs
             var snap = captureSnapshot()
             while (System.currentTimeMillis() < deadline) {
                 val has = snap.any {
-                    GeminiLiveProtocol.isSpeedRowLabel(it.label) ||
-                        GeminiLiveProtocol.speedLabelMatches(
-                            it.label, value,
-                        )
-                }
+                    GeminiLiveProtocol.isSpeedRowLabel(it.label)
+                } || sheetOpen(snap)
                 if (has) return snap
                 Thread.sleep(180)
                 snap = captureSnapshot()
             }
             return snap
         }
+
         repeat(3) { attempt ->
+            // Sheet pehle se khula (screenshot wala hal): seedha chip.
+            handleSpeedSheet()?.let { return it }
             var snap = captureSnapshot()
-            // Menu pehle se khula ho to reveal tap nahi (controls
-            // band/pause ho jata tha).
-            var pick = snap.firstOrNull {
-                GeminiLiveProtocol.speedLabelMatches(it.label, value) &&
-                    it.label.length <= 12
-            }
-            if (pick == null) {
-                var gearSum = GeminiLiveProtocol.pickGearCandidate(
+            var gearSum = GeminiLiveProtocol.pickGearCandidate(
+                summaries(snap), screenH,
+            )
+            if (gearSum == null) {
+                // Reveal: video ke upar wale hisse tap, center
+                // nahi (center play/pause toggle hai).
+                gestureTapAt(
+                    screenW / 2, (screenH * 0.16).toInt(),
+                    "Player reveal",
+                )
+                Thread.sleep(300)
+                handleSpeedSheet()?.let { return it }
+                snap = captureSnapshot()
+                gearSum = GeminiLiveProtocol.pickGearCandidate(
                     summaries(snap), screenH,
                 )
-                if (gearSum == null) {
-                    // Reveal: video ke upar wale hisse tap, center
-                    // nahi (center play/pause toggle hai).
-                    gestureTapAt(
-                        screenW / 2, (screenH * 0.16).toInt(),
-                        "Player reveal",
-                    )
-                    Thread.sleep(300)
-                    snap = captureSnapshot()
-                    gearSum = GeminiLiveProtocol.pickGearCandidate(
-                        summaries(snap), screenH,
-                    )
-                }
-                val gear = gearSum?.let { g ->
-                    snap.firstOrNull { it.index == g.index }
-                }
-                if (gear != null) {
-                    val r = effectiveRect(gear)
-                    gestureTapAt(r.centerX(), r.centerY(), "Player gear")
-                } else {
-                    gestureTapAt(
-                        (screenW * 0.92).toInt(),
-                        (screenH * 0.08).toInt(), "Player gear known",
-                    )
-                }
-                var menu = pollMenu(1600)
-                val speedRow = menu.firstOrNull {
-                    GeminiLiveProtocol.isSpeedRowLabel(it.label)
-                }
-                if (speedRow != null) {
-                    val r = effectiveRect(speedRow)
-                    gestureTapAt(
-                        r.centerX(), r.centerY(), "Playback speed",
-                    )
-                    menu = pollMenu(1600)
-                }
-                pick = menu.firstOrNull {
-                    GeminiLiveProtocol.speedLabelMatches(
-                        it.label, value,
-                    ) && it.label.length <= 16
-                }
-                // Slider wala speed menu: SeekBar par proportion tap.
-                if (pick == null) {
-                    val slider = menu.firstOrNull {
-                        it.node.className.contains(
-                            "SeekBar", ignoreCase = true,
-                        ) || it.node.nodeInfo.viewIdResourceName
-                            ?.contains("speed", ignoreCase = true) == true
-                    }
-                    if (slider != null) {
-                        val r = effectiveRect(slider)
-                        val frac = ((value.toFloatOrNull() ?: 2f) /
-                            2f).coerceIn(0f, 1f)
-                        val x = r.left + (r.width() * frac).toInt()
-                        gestureTapAt(x, r.centerY(), "Speed slider")
-                        Thread.sleep(600)
-                        GeminiLiveLog.log(
-                            "Player speed slider: value=$value " +
-                                "attempt=${attempt + 1}",
-                        )
-                        return "VIDEO SPEED $value slider se set ki " +
-                            "(verify screen par speed label dekho). " +
-                            "Done bolo, controls dobara mat chhedo."
-                    }
-                }
             }
-            if (pick != null) {
-                val r = effectiveRect(pick)
-                gestureTapAt(r.centerX(), r.centerY(), "Speed $value")
-                Thread.sleep(700)
-                val after = captureSnapshot()
-                val menuGone = after.none {
-                    GeminiLiveProtocol.isSpeedRowLabel(it.label)
-                }
-                GeminiLiveLog.log(
-                    "Player speed: value=$value attempt=${attempt + 1} " +
-                        "label='${pick.label}' menuGone=$menuGone",
+            val gear = gearSum?.let { g ->
+                snap.firstOrNull { it.index == g.index }
+            }
+            if (gear != null) {
+                val r = effectiveRect(gear)
+                gestureTapAt(r.centerX(), r.centerY(), "Player gear")
+            } else {
+                gestureTapAt(
+                    (screenW * 0.92).toInt(),
+                    (screenH * 0.08).toInt(), "Player gear known",
                 )
-                return "VIDEO SPEED $value set ho gayi ('${pick.label}' " +
-                    "exact tap, menu band verify=$menuGone). Done " +
-                    "bolo, controls dobara mat chhedo."
+            }
+            var menu = pollMenu(1600)
+            handleSpeedSheet()?.let { return it }
+            val speedRow = menu.firstOrNull {
+                GeminiLiveProtocol.isSpeedRowLabel(it.label)
+            }
+            if (speedRow != null) {
+                val r = effectiveRect(speedRow)
+                gestureTapAt(
+                    r.centerX(), r.centerY(), "Playback speed",
+                )
+                // Sheet animation ka asal wait: purana menu/speed
+                // row ready nahi, chips aane tak ruko, back nahi.
+                if (pollSpeedSheet(2200)) {
+                    handleSpeedSheet()?.let { return it }
+                }
+                menu = captureSnapshot()
+            }
+            // Chip pehle, slider sirf jab chips hon hi na.
+            handleSpeedSheet()?.let { return it }
+            val slider = menu.firstOrNull {
+                it.node.className.contains("SeekBar", ignoreCase = true) ||
+                    it.node.nodeInfo.viewIdResourceName
+                        ?.contains("speed", ignoreCase = true) == true
+            }
+            if (slider != null && !sheetOpen(menu)) {
+                val r = effectiveRect(slider)
+                val target = GeminiLiveProtocol
+                    .speedValueNumber(value) ?: 2.0
+                // YouTube slider 0.25x..8x log scale jaisa hai;
+                // chip na ho tab hi ye rasta, verify lazmi.
+                val frac = ((kotlin.math.ln(target / 0.25) /
+                    kotlin.math.ln(8.0 / 0.25))).coerceIn(0.0, 1.0)
+                val x = r.left + (r.width() * frac).toInt()
+                gestureTapAt(x, r.centerY(), "Speed slider")
+                Thread.sleep(600)
+                val verified = GeminiLiveProtocol.currentSpeedMatches(
+                    allScreenLabels(), value,
+                )
+                GeminiLiveLog.log(
+                    "Player speed slider: value=$value " +
+                        "verified=$verified attempt=${attempt + 1}",
+                )
+                if (verified) {
+                    val closed = closeSheetVerified()
+                    return "VIDEO SPEED $targetLabel slider se set " +
+                        "ho gayi (title verify=true, sheet " +
+                        "band=$closed). Done bolo."
+                }
+                handleSpeedSheet()?.let { return it }
             }
             GeminiLiveLog.log(
                 "Player speed attempt ${attempt + 1}: gear/menu/" +
-                    "speed nahi mila labels=" +
+                    "sheet nahi mila labels=" +
                     captureSnapshot().take(14).joinToString {
                         it.label.take(24)
                     },
             )
-            // Menu adhoora khula ho to back karke saaf retry.
-            runCatching {
-                GestureController.performGlobalAction(
-                    AccessibilityService.GLOBAL_ACTION_BACK,
-                )
+            // Back sirf tab jab sheet khula NA ho.
+            if (!sheetOpen(captureSnapshot())) {
+                runCatching {
+                    GestureController.performGlobalAction(
+                        AccessibilityService.GLOBAL_ACTION_BACK,
+                    )
+                }
+                Thread.sleep(400)
+            } else {
+                handleSpeedSheet()?.let { return it }
             }
-            Thread.sleep(400)
         }
         return "PLAYER SPEED NAHI HUI: 3 dafa reveal+gear+menu try " +
             "kiya. ask_user se user ko batao ya screen dekh kar " +

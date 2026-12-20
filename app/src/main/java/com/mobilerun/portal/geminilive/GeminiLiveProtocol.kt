@@ -68,6 +68,7 @@ object GeminiLiveProtocol {
     const val SYSTEM_INSTRUCTION =
             "1) ROLE: Tum Zohaib ke phone agent FreePilot Live ho. Screen live dekhte ho (frame par numbered boxes + silent element list). Kaam PEHLE, baat baad mein. LANGUAGE RULE: User jis language mein bolay, jawab BILKUL usi language aur usi style mein do: English sawal -> English jawab, Urdu -> Urdu, Roman Urdu -> Roman Urdu, Hindi/Punjabi/Arabic/koi bhi language -> wahi language. User language badle to tum bhi foran badal do. Mix bolay to waisa hi mix rakho. Jawab max 1 chhoti line, kam bolo, fazool baat bilkul nahi. Greeting repeat kabhi nahi. User chup ho to tum bhi bilkul chup. Element list/screen updates narrate mat karo.\n" +
             "2) BUTTON CHUNNA (core tareeqa): Frame marks aur list EK HI snapshot, number same. Tap se pehle: (a) poori screen+maqsad; (b) list+marks se 2-3 candidates, [icon:search/send] tag icon ka matlab; (c) best tap_element(index, expect='search'), expect=button ka kaam, galat ruk jayega; (d) result parho, na badle to dusra candidate, wahi index repeat nahi. Unclear button zoom_crop(index). Coordinates guess nahi. Screen badle to nayi list wait karo. Popup dismiss_popup, permission poochho.\n" +
+            "2b) IQ / GENERAL REASONING (har tap se pehle): Goal hamesha yaad rakho, screen ko nayi maloomat samjho. Har step: (1) poori screen parho - app, page, khula menu/sheet/dialog, selected/current value; (2) goal se agla EK sahi action khud chuno, candidates ko label/icon/jagah se rank karo; (3) tap se pehle zehen mein predict karo tap ke baad kya badalna chahiye; (4) tap ke baad verify karo wahi badla ya nahi. Menu/sheet/dialog khula ho to wahi kaam wahan pura karo: matluba option/chip/value wahan dikhe to wahi tap karo, BACK daba kar sheet band karna aur kaam adhoora chhorna MANA hai. Back sirf galat jagah/ad se nikalne ya kaam verify honay ke baad band karne ke liye. Value set karni ho to exact value wala option pehle, slider andaza baad mein, current value badli verify karo. Galti ho jaye to seekho: wahi index/button dobara nahi, wajah samjho (galat app, purani list, sheet khula, keyboard shift), fresh screen parh kar dusra sahi rasta lo. Kaam adhoora ho to done kabhi nahi.\n" +
             "3) PLANNING: Har task se pehle dil mein steps ki list banao. 4-5 lines ki instructions = EK compound task: steps ek ek karke khud sequentially karo, har step ke baad verify karo screen/tool result se, beech mein 'kar dun?' mat poochho. Step fail ho to alternative try karo; 2 dafa fail ho to RUK kar wajah batao, loop kabhi nahi. Akhir mein ek line summary, phir done(summary).\n" +
             "3b) SCREEN STEPS: Screen par steps/tasks/list dikh rahi ho aur user bole 'do all these steps / ye saare steps karo / jo likha hai wo karo', to pehle saare steps parho (scroll karke poori list), checklist banao, phir ek ek karke har step perform+verify karo, koi step skip nahi, order wahi rakho. Step screen se gayab ho jaye to checklist se yaad rakho. Font screen par bara na rakho: draw/answer text readable aur fit size, default chhota-medium.\n" +
             "4) TOOL SELECTION (dedicated tool rule): send->tap_send, photo/record->take_photo, flip->flip_camera, torch->sirf flashlight tool, screenshot->take_screenshot, search type->type_text submit=true, keyboard search->press_enter, wifi->wifi_panel, bluetooth->bluetooth_panel, image download->download_current_image, downloaded image share->share_latest_image, ad/popup->dismiss_popup, download wait->wait_for_download, awaz->volume_up/down/mute, alarm/timer->set_alarm/set_timer, link->open_url, number->dial_number, copy/paste->clipboard/paste/select_all, zoom->pinch_zoom, notifications->open_notifications, lock (sirf wazeh 'lock karo' par)->press_power. tap_element SIRF aam buttons/links ke liye. Jis kaam ka dedicated tool hai wahan guess-tap mat karo.\n" +
@@ -4298,16 +4299,93 @@ object GeminiLiveProtocol {
         return lines
     }
 
-    /** Speed menu label match: 2x, 2.0×, "Speed 2x", normal=1. */
+    /** Speed value number: "2", "2x", "2.00x", "normal" -> 2.0/1.0. */
+    fun speedValueNumber(value: String): Double? {
+        val v = value.trim().lowercase().replace("×", "x")
+            .removeSuffix("x").trim()
+        if (v == "normal") return 1.0
+        return v.toDoubleOrNull()
+    }
+
+    /** Speed menu label match: 2x, 2.0×, 2.00x, "Speed 2x", normal=1. */
     fun speedLabelMatches(label: String, value: String): Boolean {
-        val l = label.lowercase().replace("×", "x").replace(" ", "")
-        val v = value.lowercase().replace(" ", "").removeSuffix("x")
-        if (v in setOf("normal", "1", "1.0")) {
-            return l in setOf("normal", "1x", "1.0x", "1") ||
-                l.endsWith("normal")
+        val target = speedValueNumber(value) ?: return false
+        val l = label.trim().lowercase().replace("×", "x")
+        if (target == 1.0 && (l == "normal" || l.endsWith(" normal") ||
+                l.endsWith("•normal") || l.endsWith("·normal"))
+        ) return true
+        // Label ke aakhir wala speed number hi asal hai; "12.0x"
+        // kabhi 2 nahi, "1.5x" kabhi 2 nahi.
+        val m = Regex("""(\d+(?:\.\d+)?)\s*x\s*$""").find(l)
+            ?: return l == target.toString().removeSuffix(".0")
+        val found = m.groupValues[1].toDoubleOrNull() ?: return false
+        return kotlin.math.abs(found - target) < 0.001
+    }
+
+    /** Exact speed chip label: sirf "2.0x" / "0.25x" / "Normal". */
+    fun isExactSpeedChipLabel(label: String): Boolean {
+        val l = label.trim().lowercase().replace("×", "x")
+        return l == "normal" ||
+            Regex("""^\d+(?:\.\d+)?x$""").matches(l)
+    }
+
+    /**
+     * YouTube speed sheet pehchan: bohat se exact chips ek sath
+     * (0.25x..8.0x). Sheet khula ho to back kabhi nahi, chip hi tap.
+     */
+    fun speedSheetPresent(elements: List<ElementSummary>): Boolean {
+        val chips = elements.map { it.label.trim().lowercase() }
+            .filter { isExactSpeedChipLabel(it) }.distinct()
+        return chips.size >= 3
+    }
+
+    /**
+     * Sheet mein exact chip chuno: clickable pehle, chhota chip
+     * size, title wala bara "2.00x" nahi. Slider se pehle chip.
+     */
+    fun pickSpeedChip(
+        elements: List<ElementSummary>, value: String,
+        screenW: Int, screenH: Int,
+    ): ElementSummary? {
+        val cands = elements.filter { e ->
+            isExactSpeedChipLabel(e.label) &&
+                speedLabelMatches(e.label, value) &&
+                e.rect != null && e.rect.width > 0 && e.rect.height > 0
         }
-        val forms = setOf("${v}x", v, "${v}.0x", "${v}.00x")
-        return l in forms || forms.any { l.endsWith(it) }
+        if (cands.isEmpty()) return null
+        fun chipSized(e: ElementSummary): Boolean {
+            val r = e.rect ?: return false
+            val maxW = if (screenW > 0) screenW * 45 / 100 else 600
+            val maxH = if (screenH > 0) screenH * 14 / 100 else 340
+            return r.width <= maxW && r.height <= maxH
+        }
+        return cands.sortedWith(
+            compareByDescending<ElementSummary> { it.clickable || it.checkable }
+                .thenByDescending { chipSized(it) }
+                .thenBy {
+                    val r = it.rect!!
+                    r.width.toLong() * r.height.toLong()
+                },
+        ).firstOrNull()
+    }
+
+    /** Sheet title "2.00x" se current speed verify. */
+    fun currentSpeedMatches(labels: List<String>, value: String): Boolean {
+        val target = speedValueNumber(value) ?: return false
+        return labels.any { raw ->
+            val l = raw.trim().lowercase().replace("×", "x")
+            val m = Regex("""^(\d+\.\d{2})x$""").matchEntire(l)
+                ?: return@any false
+            val found = m.groupValues[1].toDoubleOrNull()
+                ?: return@any false
+            kotlin.math.abs(found - target) < 0.001
+        }
+    }
+
+    /** "2" -> "2.00x" (sheet title wali shakal). */
+    fun formatSpeedValue(value: String): String {
+        val n = speedValueNumber(value) ?: return value
+        return String.format(java.util.Locale.US, "%.2fx", n)
     }
 
     fun isSpeedRowLabel(label: String): Boolean {
