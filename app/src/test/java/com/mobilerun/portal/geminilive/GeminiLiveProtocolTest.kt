@@ -4128,7 +4128,7 @@ class GeminiLiveProtocolTest {
         assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
             .contains("Preparing=download"))
         assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
-            .contains("Facebook wali site par kabhi nahi"))
+            .contains("Insta/TikTok/Facebook saver site par kabhi nahi"))
         assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
             .contains("GENERAL BRAIN HAR TASK"))
     }
@@ -4357,5 +4357,181 @@ class GeminiLiveProtocolTest {
             screenChanged = false, smallElementRatio = 0.0,
             detailTask = false, isBrowser = false,
         ))
+    }
+
+    @org.junit.Test
+    fun ytDownloadInstaTiktokSaverHarRasteRoka() {
+        // "YT" boli bhi platform hai, sirf "youtube" nahi.
+        assertEquals("youtube",
+            GeminiLiveProtocol.downloadPlatformOf("YT ki video"))
+        assertEquals("instagram",
+            GeminiLiveProtocol.downloadPlatformOf("instasave.site"))
+        assertEquals("tiktok",
+            GeminiLiveProtocol.downloadPlatformOf("savetik.app"))
+        // YT task: Insta/TikTok/Facebook saver tap/type/open roka.
+        assertTrue(GeminiLiveProtocol.wrongPlatformTargetBlock(
+            "YT ki video download karo",
+            "Instagram Video Downloader - instasave.site",
+        ) != null)
+        assertTrue(GeminiLiveProtocol.wrongPlatformTargetBlock(
+            "youtube video mp4 download",
+            "https://savetik.app/tiktok-downloader",
+        ) != null)
+        assertTrue(GeminiLiveProtocol.wrongPlatformTargetBlock(
+            "YT video download karo", "fbdown.com facebook saver",
+        ) != null)
+        // Source host youtube.com, task mein platform nahi bola.
+        assertTrue(GeminiLiveProtocol.wrongPlatformTargetBlock(
+            "is video ko download karo", "snapinsta.app",
+            contextHost = "youtube.com",
+        ) != null)
+        assertTrue(GeminiLiveProtocol.downloadSiteViolation(
+            "YT ki video download karo",
+            "https://instasave.site/", "google.com",
+        ) != null)
+        // Sahi YT site jaiz, insta task par insta site jaiz.
+        assertTrue(GeminiLiveProtocol.wrongPlatformTargetBlock(
+            "YT video download karo", "yt-downloader.com youtube",
+        ) == null)
+        assertTrue(GeminiLiveProtocol.wrongPlatformTargetBlock(
+            "insta reel download karo", "snapinsta.app",
+        ) == null)
+        // Download task na ho to guard khamosh.
+        assertTrue(GeminiLiveProtocol.wrongPlatformTargetBlock(
+            "instagram kholo", "instasave.site",
+        ) == null)
+    }
+
+    @org.junit.Test
+    fun playSearchKeBaadRandomUrlTapRoka() {
+        fun el(i: Int, label: String, editable: Boolean = false) =
+            GeminiLiveProtocol.ElementSummary(
+                i, label, "android.view.ViewGroup", editable, false,
+                null,
+                GeminiLiveProtocol.IntRect(0, i * 300, 1080, i * 300 + 280),
+                true)
+        val els = listOf(
+            el(1, "Search YouTube", editable = true),
+            el(2, "Safari Official Audio Song 3:42"),
+            el(3, "Home"),
+        )
+        // Search/URL bar tap roka, best result bataya.
+        val urlBlock = GeminiLiveProtocol.playTapRedirect(
+            "play Safari on YouTube", 1, "Search YouTube",
+            "com.google.android.youtube:id/search_edit_text",
+            true, els,
+        )
+        assertTrue(urlBlock != null && urlBlock.contains("index 2"))
+        // Random tap roka.
+        assertTrue(GeminiLiveProtocol.playTapRedirect(
+            "play Safari on YouTube", 3, "Home", null, false, els,
+        ) != null)
+        // Best result tap jaiz.
+        assertTrue(GeminiLiveProtocol.playTapRedirect(
+            "play Safari on YouTube", 2,
+            "Safari Official Audio Song 3:42", null, false, els,
+        ) == null)
+        assertTrue(GeminiLiveProtocol.isSearchBarElement(
+            "youtube.com", "omnibox", true))
+    }
+
+    @org.junit.Test
+    fun exactPhotoScreenshotPasteBanned() {
+        val task = "camera se photo lo, Gemini mein hairstyle fix karo"
+        // Asal photo maujood: screenshot/paste/picker sab roka.
+        assertTrue(GeminiLiveProtocol.screenshotInsteadOfPhotoBlock(
+            task, "take_screenshot", hasCapturedPhoto = true,
+            capturedAgeMs = 60_000,
+        ) != null)
+        assertTrue(GeminiLiveProtocol.screenshotInsteadOfPhotoBlock(
+            task, "paste", hasCapturedPhoto = true,
+            capturedAgeMs = 60_000,
+        ) != null)
+        assertTrue(GeminiLiveProtocol.screenshotInsteadOfPhotoBlock(
+            task, "tap_element", "Attach photo",
+            hasCapturedPhoto = true, capturedAgeMs = 60_000,
+        ) != null)
+        // Photo na ho ya user khud screenshot mange to jaiz.
+        assertTrue(GeminiLiveProtocol.screenshotInsteadOfPhotoBlock(
+            task, "take_screenshot", hasCapturedPhoto = false,
+            capturedAgeMs = 0,
+        ) == null)
+        assertTrue(GeminiLiveProtocol.screenshotInsteadOfPhotoBlock(
+            "screenshot bhejo", "take_screenshot",
+            hasCapturedPhoto = true, capturedAgeMs = 60_000,
+        ) == null)
+        // Screenshot newest ho tab bhi exact photo wahi asal wali.
+        val records = listOf(
+            GeminiLiveProtocol.ImageRecord(
+                10, "IMG_20261220_105400.jpg", 1000),
+            GeminiLiveProtocol.ImageRecord(
+                11, "FreePilot_20261220_105500.png", 1060),
+            GeminiLiveProtocol.ImageRecord(
+                12, "Screenshot_20261220.png", 1120),
+        )
+        assertEquals(10L, GeminiLiveProtocol.newestRealImageRecord(
+            records)?.id)
+        assertEquals(10L, GeminiLiveProtocol.pickCapturedImage(
+            9L, records)?.id)
+        assertTrue(GeminiLiveProtocol.isScreenshotImageName(
+            "Screenshot_2026.png"))
+        assertFalse(GeminiLiveProtocol.isScreenshotImageName(
+            "IMG_2026.jpg"))
+    }
+
+    @org.junit.Test
+    fun harPasteSendPreVerifyGate() {
+        val task = "Gemini mein hairstyle fix karo photo attach karke"
+        // Ainvi paste: clipboard khali / field editable nahi.
+        assertTrue(GeminiLiveProtocol.pastePreVerifyBlock(
+            task, "", "Message", null, true,
+            listOf("Attach", "Gallery"), clipboardIsImage = false,
+            clipboardHasText = false, hasCapturedPhoto = true,
+        ) != null)
+        assertTrue(GeminiLiveProtocol.pastePreVerifyBlock(
+            task, "hello", "Photo", null, false,
+            listOf("Attach"), clipboardIsImage = false,
+            clipboardHasText = true, hasCapturedPhoto = true,
+        ) != null)
+        // Photo clipboard paste ki jagah attach attempt.
+        val photoPaste = GeminiLiveProtocol.pastePreVerifyBlock(
+            task, "", "Ask Gemini", null, true,
+            listOf("Attach", "Gallery", "Camera"),
+            clipboardIsImage = true, clipboardHasText = false,
+            hasCapturedPhoto = true,
+        )
+        assertTrue(photoPaste != null &&
+            photoPaste.contains("attach_exact_image"))
+        // Sahi text paste jaiz.
+        assertTrue(GeminiLiveProtocol.pastePreVerifyBlock(
+            "message bhejo", "Kal meeting hai", "Message", null,
+            true, listOf("Send"), clipboardIsImage = false,
+            clipboardHasText = true, hasCapturedPhoto = false,
+        ) == null)
+        // Send: photo attach verify na ho to roka, khali bhi roka.
+        assertTrue(GeminiLiveProtocol.sendPreVerifyBlock(
+            task, listOf("hairstyle fix karo"),
+            listOf("Ask Gemini", "Send"), "Send",
+            hasCapturedPhoto = true,
+        ) != null)
+        assertTrue(GeminiLiveProtocol.sendPreVerifyBlock(
+            "message bhejo", emptyList(), listOf("Send"), "Send",
+            hasCapturedPhoto = false,
+        ) != null)
+        // Attachment + prompt verify ho to send jaiz.
+        assertTrue(GeminiLiveProtocol.sendPreVerifyBlock(
+            task, listOf("hairstyle fix karo"),
+            listOf("Remove attachment", "IMG_1.jpg", "Send"),
+            "Send", hasCapturedPhoto = true,
+        ) == null)
+        assertTrue(GeminiLiveProtocol.sendPreVerifyBlock(
+            "message bhejo", listOf("Kal meeting hai"),
+            listOf("Send"), "Send", hasCapturedPhoto = false,
+        ) == null)
+        // Galat send candidate roka.
+        assertTrue(GeminiLiveProtocol.sendPreVerifyBlock(
+            "message bhejo", listOf("hello"), listOf("Home"),
+            "Home", hasCapturedPhoto = false,
+        ) != null)
     }
 }

@@ -254,6 +254,10 @@ class GeminiLiveService : Service() {
     @Volatile private var toolRunning = false
     // Deterministic play: ek result ek dafa (60s), loop nahi.
     private val playAttemptedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    // Play search submit ho chuki: is ke baad search/URL bar ya
+    // random tap code se roka jata hai, best result hi chalega.
+    @Volatile private var playSearchSubmittedAtMs = 0L
+    @Volatile private var playSearchQuery = ""
     // App the current task belongs to; a browser redirect away from it
     // (ad click) auto-recovers with press_back. Null = unknown, no recovery.
     @Volatile private var expectedPackage: String? = null
@@ -2940,19 +2944,25 @@ class GeminiLiveService : Service() {
         if (!pkg.contains("youtube")) return ""
         val query = GeminiLiveProtocol.playQuery(task, typedText)
         if (query.isBlank()) return ""
+        playSearchSubmittedAtMs = System.currentTimeMillis()
+        playSearchQuery = query
         GeminiLiveLog.log(
             "Deterministic play: query='$query' pkg=$pkg, " +
                 "results ka wait karke best result khud tap karunga",
         )
-        // Results load honay ka wait (max ~6s), candidate milte hi tap.
+        // Results load honay ka wait (max ~6s), candidate milte hi
+        // foran tap, 5s watchdog ka wait kabhi nahi.
         var candidates: List<GeminiLiveProtocol.ElementSummary> =
             emptyList()
-        val deadline = System.currentTimeMillis() + 6000
+        var enterRetried = false
+        val startedAt = System.currentTimeMillis()
+        val deadline = startedAt + 6000
         while (System.currentTimeMillis() < deadline && running.get()) {
             lastActivityMs = System.currentTimeMillis()
             val snap = captureSnapshotFresh()
+            val sums = summaries(snap)
             val rawCandidates = GeminiLiveProtocol.pickPlayResults(
-                summaries(snap), query, limit = 3,
+                sums, query, limit = 3,
             )
             candidates = rawCandidates.filter { cand ->
                 val key = task.lowercase() + "|" +
@@ -2963,7 +2973,28 @@ class GeminiLiveService : Service() {
             if (candidates.isNotEmpty()) break
             // Results hain lekin sab try ho chuke: 6s wait bekaar.
             if (rawCandidates.isNotEmpty()) break
-            Thread.sleep(300)
+            // Enter asal mein laga hi nahi tha (suggestions/search
+            // field abhi samne hai): code khud ek dafa enter dabaye,
+            // model ka URL tap + 5s wait wala chakkar khatam.
+            if (!enterRetried &&
+                System.currentTimeMillis() - startedAt > 1200
+            ) {
+                val stillSearching = sums.any {
+                    it.editable && it.label.contains(
+                        query, ignoreCase = true,
+                    )
+                }
+                if (stillSearching) {
+                    enterRetried = true
+                    GeminiLiveLog.log(
+                        "Deterministic play: search submit nahi " +
+                            "hua tha, code khud enter daba raha hai",
+                    )
+                    pressEnter("search")
+                    continue
+                }
+            }
+            Thread.sleep(150)
         }
         if (candidates.isEmpty()) {
             GeminiLiveLog.log(
@@ -3523,6 +3554,196 @@ class GeminiLiveService : Service() {
                 }
             }
             foregroundGuard(name)?.let { return it }
+            // Platform guard har raste par (1.2.6): YT download
+            // task mein Insta/TikTok/Facebook saver site search
+            // result tap, address-bar type/paste, kisi raste se
+            // nahi khulegi. Pehle sirf open_url par guard tha.
+            if (name in setOf(
+                    "tap_element", "tap", "type_text", "paste",
+                )
+            ) {
+                val targetText = when (name) {
+                    "type_text", "paste" -> args.optString("text")
+                    "tap_element" -> captureSnapshot().firstOrNull {
+                        it.index == args.optInt("index", -1)
+                    }?.label ?: args.optString("expect", "")
+                    else -> {
+                        val tx = GeminiLiveProtocol.relativeToPixel(
+                            args.optInt("x"), screenW,
+                        )
+                        val ty = GeminiLiveProtocol.relativeToPixel(
+                            args.optInt("y"), screenH,
+                        )
+                        captureSnapshot().firstOrNull {
+                            val r = it.intRect()
+                            tx in r.left..r.right &&
+                                ty in r.top..r.bottom
+                        }?.label ?: ""
+                    }
+                }
+                GeminiLiveProtocol.wrongPlatformTargetBlock(
+                    taskInstruction.ifBlank { lastUserInstruction },
+                    targetText, adState.original?.host,
+                )?.let { block ->
+                    GeminiLiveLog.log(
+                        "Download site guard: $name roka, $block",
+                    )
+                    return block
+                }
+            }
+            // Play guard (1.2.6): search submit ke baad YouTube
+            // par search/URL bar ya random tap roka, code khud
+            // best result tap karke play verify karega. Model ka
+            // URL tap + 5s enter wala delay khatam.
+            if (name in setOf("tap_element", "tap") &&
+                GeminiLiveProtocol.isPlayCommand(
+                    taskInstruction.ifBlank { lastUserInstruction },
+                ) &&
+                (currentPackage()?.lowercase()?.contains("youtube")
+                    == true) &&
+                System.currentTimeMillis() - playSearchSubmittedAtMs
+                    in 0..90_000 &&
+                !mediaPlayingState().first
+            ) {
+                val snap = captureSnapshot()
+                val tapped = if (name == "tap_element") {
+                    snap.firstOrNull {
+                        it.index == args.optInt("index", -1)
+                    }
+                } else {
+                    val tx = GeminiLiveProtocol.relativeToPixel(
+                        args.optInt("x"), screenW,
+                    )
+                    val ty = GeminiLiveProtocol.relativeToPixel(
+                        args.optInt("y"), screenH,
+                    )
+                    snap.firstOrNull {
+                        val r = it.intRect()
+                        tx in r.left..r.right && ty in r.top..r.bottom
+                    }
+                }
+                if (tapped != null) {
+                    val sums = summaries(snap)
+                    val candidate = GeminiLiveProtocol
+                        .pickPlayResult(
+                            sums,
+                            taskInstruction.ifBlank {
+                                lastUserInstruction
+                            },
+                        )
+                    val candidateAttempted = candidate?.let { cand ->
+                        val key = taskInstruction.lowercase() + "|" +
+                            cand.label.lowercase().trim()
+                        System.currentTimeMillis() -
+                            (playAttemptedAt[key] ?: 0L) <= 60000
+                    } ?: false
+                    if (!candidateAttempted) {
+                        GeminiLiveProtocol.playTapRedirect(
+                            taskInstruction.ifBlank {
+                                lastUserInstruction
+                            },
+                            tapped.index, tapped.label,
+                            tapped.node.nodeInfo.viewIdResourceName,
+                            tapped.node.nodeInfo.isEditable, sums,
+                        )?.let { redirect ->
+                            GeminiLiveLog.log(
+                                "Play guard: random/URL tap roka " +
+                                    "index=${tapped.index} " +
+                                    "'${tapped.label}', best " +
+                                    "result khud tap kar raha hun",
+                            )
+                            return redirect +
+                                deterministicPlayAfterSearch(
+                                    playSearchQuery,
+                                )
+                        }
+                    }
+                }
+            }
+            // Exact photo guard (1.2.6): camera photo maujood ho
+            // to Gemini hairstyle/edit mein screenshot paste ya
+            // picker se choose MANA, exact photo attach hogi.
+            if (name in setOf(
+                    "take_screenshot", "paste", "tap_element", "tap",
+                )
+            ) {
+                val tappedLabel = if (name == "tap_element") {
+                    captureSnapshot().firstOrNull {
+                        it.index == args.optInt("index", -1)
+                    }?.label ?: args.optString("expect", "")
+                } else ""
+                val pkgNow = currentPackage()?.lowercase() ?: ""
+                val pickerContext = pkgNow.contains("bard") ||
+                    pkgNow.contains("chatgpt") ||
+                    pkgNow.contains("documentsui") ||
+                    pkgNow.contains("photopicker")
+                val clipboardImage = name == "paste" &&
+                    args.optString("text").isEmpty() &&
+                    runCatching {
+                        val cm = getSystemService(
+                            ClipboardManager::class.java,
+                        )
+                        val desc = cm.primaryClipDescription
+                        desc != null && (0 until desc.mimeTypeCount)
+                            .any {
+                                desc.getMimeType(it)
+                                    .startsWith("image/")
+                            }
+                    }.getOrDefault(false)
+                if (name == "take_screenshot" || clipboardImage ||
+                    (name in setOf("tap_element", "tap") &&
+                        pickerContext)
+                ) {
+                    GeminiLiveProtocol.screenshotInsteadOfPhotoBlock(
+                        taskInstruction.ifBlank {
+                            lastUserInstruction
+                        },
+                        name, tappedLabel,
+                        hasCapturedPhoto = capturedImage != null,
+                        capturedAgeMs = System.currentTimeMillis() -
+                            capturedImageAtMs,
+                    )?.let { block ->
+                        GeminiLiveLog.log(
+                            "Exact photo guard: $name roka, " +
+                                "screenshot/picker ki jagah exact " +
+                                "captured photo attach hogi",
+                        )
+                        return block
+                    }
+                }
+            }
+            // Send bypass band: send button direct tap / keyboard
+            // send bhi tap_send pre-verify gate se guzrega.
+            if (name == "tap_element") {
+                val tapped = captureSnapshot().firstOrNull {
+                    it.index == args.optInt("index", -1)
+                }
+                val l = tapped?.label?.trim()?.lowercase() ?: ""
+                val v = (tapped?.node?.nodeInfo
+                    ?.viewIdResourceName ?: "").lowercase()
+                if (tapped != null &&
+                    !tapped.node.nodeInfo.isEditable &&
+                    (l in setOf("send", "bhejo", "send message") ||
+                        l.contains("[icon:send]") ||
+                        v.contains("send_button") ||
+                        v.endsWith(":id/send"))
+                ) {
+                    GeminiLiveLog.log(
+                        "Send pre-verify gate: direct send tap " +
+                            "tap_send se verify kar raha hun",
+                    )
+                    return tapSend()
+                }
+            }
+            if (name == "ime_action" &&
+                args.optString("action", "").lowercase() == "send"
+            ) {
+                GeminiLiveLog.log(
+                    "Send pre-verify gate: keyboard send tap_send " +
+                        "se verify kar raha hun",
+                )
+                return tapSend()
+            }
             // Per-site workflow guard (1.2.4): download button
             // samne ho to code khud wahi tap; nayi site/refresh
             // ke baad submit se pehle code khud paste.
@@ -3844,7 +4065,7 @@ class GeminiLiveService : Service() {
                 )
                 "attach_exact_image" -> shareLatestImage(
                     args.optString("app"), args.optString("to"),
-                    args.optString("prompt"),
+                    args.optString("prompt"), exactPhotoOnly = true,
                 )
                 "take_photo" -> takePhoto()
                 "flip_camera" -> flipCamera()
@@ -5474,6 +5695,27 @@ class GeminiLiveService : Service() {
                 "phir tap_element se send tap karo"
         }
         val element = snapshot.first { it.index == pick.index }
+        // HAR send pre-verify gate: content/attachment/recipient/
+        // send button sahi verify, warna send roka.
+        run {
+            val fieldTexts = runCatching {
+                emailFieldNodes().map { it.first.text }
+            }.getOrDefault(emptyList()) + snapshot
+                .filter { it.node.nodeInfo.isEditable }
+                .map { it.label }
+            GeminiLiveProtocol.sendPreVerifyBlock(
+                taskInstruction.ifBlank { lastUserInstruction },
+                fieldTexts, snapshot.map { it.label },
+                pick.label, hasCapturedPhoto = capturedImage != null,
+            )?.let { block ->
+                GeminiLiveLog.log("Send pre-verify gate: $block")
+                return block
+            }
+            GeminiLiveLog.log(
+                "Send pre-verify gate: OK content/attachment " +
+                    "verify, send candidate '${pick.label}'",
+            )
+        }
         GeminiLiveLog.log(
             "Tap send: candidate index ${pick.index} '${pick.label}' " +
                 "viewId=${pick.viewId ?: "-"} bounds=${pick.rect}",
@@ -5517,6 +5759,26 @@ class GeminiLiveService : Service() {
                 }.getOrDefault(false)
             ) {
                 method = "ime-enter"
+            }
+        }
+        if (method == null) {
+            // Focus gaya to enter fail, phir model search/URL bar
+            // tap karta aur 5s baad enter hota tha. Code khud
+            // search button / keyboard enter key tap kare.
+            val btn = captureSnapshotFresh().firstOrNull { el ->
+                val v = (el.node.nodeInfo.viewIdResourceName ?: "")
+                    .lowercase()
+                val l = el.label.trim().lowercase()
+                !el.node.nodeInfo.isEditable &&
+                    el.node.nodeInfo.isClickable &&
+                    (l == "search" || l == "enter" ||
+                        v.contains("search_button") ||
+                        v.contains("search_icon") ||
+                        v.endsWith(":id/search"))
+            }
+            if (btn != null) {
+                performTap(btn, false, "Press enter fallback")
+                method = "search-button-tap"
             }
         }
         val changed = waitForScreenChange(before, 300)
@@ -5858,6 +6120,42 @@ class GeminiLiveService : Service() {
             }
         }
         val target = node ?: return "paste fail: koi input field nahi mila"
+        // HAR paste pre-verify gate (har app): sahi field/content/
+        // attach option analyze, ainvi paste mana.
+        run {
+            val cm = getSystemService(ClipboardManager::class.java)
+            val desc = runCatching { cm.primaryClipDescription }
+                .getOrNull()
+            val clipImage = desc != null &&
+                (0 until desc.mimeTypeCount).any {
+                    desc.getMimeType(it).startsWith("image/")
+                }
+            val clipText = desc != null &&
+                (0 until desc.mimeTypeCount).any {
+                    desc.getMimeType(it).startsWith("text/")
+                }
+            GeminiLiveProtocol.pastePreVerifyBlock(
+                taskInstruction.ifBlank { lastUserInstruction },
+                text,
+                listOfNotNull(
+                    target.hintText?.toString(),
+                    target.contentDescription?.toString(),
+                    target.text?.toString(),
+                ).joinToString(" "),
+                target.viewIdResourceName, target.isEditable,
+                captureSnapshot().map { it.label },
+                clipboardIsImage = clipImage,
+                clipboardHasText = clipText,
+                hasCapturedPhoto = capturedImage != null,
+            )?.let { block ->
+                GeminiLiveLog.log("Paste pre-verify gate: $block")
+                return block
+            }
+            GeminiLiveLog.log(
+                "Paste pre-verify gate: OK field=" +
+                    "'${target.hintText ?: target.viewIdResourceName}'",
+            )
+        }
         if (text.isNotEmpty()) {
             pasteEscalation(service, target, text)?.let { return it }
             // App ka apna keyboard hai hi nahi; akhri fallback exact
@@ -7708,7 +8006,8 @@ class GeminiLiveService : Service() {
                     "gallery mein nahi mili, sab se nayi le raha hun",
             )
         }
-        val newest = GeminiLiveProtocol.newestImageRecord(
+        // Fallback bhi asal photo hi, screenshot kabhi nahi.
+        val newest = GeminiLiveProtocol.newestRealImageRecord(
             latestImageRecords(),
         ) ?: return null
         val uri = android.content.ContentUris.withAppendedId(
@@ -7730,8 +8029,12 @@ class GeminiLiveService : Service() {
      */
     private fun shareLatestImage(
         app: String = "", to: String = "", text: String = "",
+        exactPhotoOnly: Boolean = false,
     ): String {
-        val useDownloaded = downloadedFileUri != null &&
+        // attach_exact_image: asal captured photo hi jayegi,
+        // baad ki downloaded file/screenshot uski jagah nahi.
+        val useDownloaded = !exactPhotoOnly &&
+            downloadedFileUri != null &&
             downloadedFileAtMs >= capturedImageAtMs
         val uri: Uri
         val name: String
