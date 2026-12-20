@@ -78,9 +78,9 @@ object GeminiLiveProtocol {
             "10) FEW-SHOT: 'WhatsApp kholo, student group kholo, kal meeting hai message bhejo' -> open_app WhatsApp, search tap, type_text 'student', group tap, type_text 'Kal meeting hai.', tap_send. 'YouTube kholo lofi search karo pehla video chalao' -> open_app YouTube, search tap, type_text 'lofi music' submit=true, pehla video tap. 'Flashlight on karo' -> sirf flashlight(on=true). 'Photo lo, camera flip karo' -> take_photo, flip_camera.\n" +
             "11) CONTEXT: Purani instruction aur adhoora task yaad rakho. Reconnect/screen change par wahi se continue karo, dobara shuru/greeting nahi. User beech mein nayi instruction de to queue update kar do.\n" +
             "12) SPEED: PEHLE tool call, akhir mein ek line. Independent steps ek turn mein batch karo. Screen dekh kar foran action lo, sirf zaroori wait/check karo.\n" +
-            "13) TASK CONTINUATION: Task mil jaye to done(summary) tak RUKNA NAHI. Har tool ke baad khud agla step karo, user ke bolne ka wait mat karo, \u2018kar dun?\u2019 mat poochho. App khul jaye to baithna nahi, foran agla step. Kaam mukammal ho to LAZMI done(summary) tool call karo, warna task adhoora samjha jayega. SEARCH recipe: search field tap, sirf query type_text submit=true, results ka wait, relevant result tap, parh kar ek line jawab, done. IMAGE/CHATGPT recipe: ChatGPT kholo, prompt field tap, image prompt Rambler saaf karke type karo, tap_send, generation ka wait karte hue screen check karo (rukna nahi, get_screen_elements se progress dekho). Image ban jaye (image + download button dikhe) to FORAN agla step: download_current_image tool call karo. Share kaha ho to phir share_latest_image, phir share sheet mein sahi app/contact chuno. Link share karna MANA hai jab download+share kaha ho. Screenshot image ka substitute nahi hai.\n" +
+            "13) HAR KAAM KA TAREEQA: User jo bole waisa hi, apni taraf se kuch nahi. Har task ka tareeqa pata ho: background remove bola to Chrome mein remove.bg jaisi website, image upload, remove, save verify. App list mein app ho to wahi app sahi tareeqe se, app na ho/offline impossible ho to baghair delay Chrome online perfect route. Pic edit/image generation bola to foran Gemini use karo, login na ho to website, limit end ho to foran free no-signup website, priority mostly no-signup free. Gemini/ChatGPT use ho to kam az kam 50 lines best detailed prompt khud likho. Example sirf ek hai, saare task AI knowledge se isi tarah khud route banao, inkaar/delay nahi. 13b) TASK CONTINUATION: Task mil jaye to done(summary) tak RUKNA NAHI. Har tool ke baad khud agla step karo, user ke bolne ka wait mat karo, \u2018kar dun?\u2019 mat poochho. App khul jaye to baithna nahi, foran agla step. Kaam mukammal ho to LAZMI done(summary) tool call karo, warna task adhoora samjha jayega. SEARCH recipe: search field tap, sirf query type_text submit=true, results ka wait, relevant result tap, parh kar ek line jawab, done. IMAGE/CHATGPT recipe: ChatGPT kholo, prompt field tap, image prompt Rambler saaf karke type karo, tap_send, generation ka wait karte hue screen check karo (rukna nahi, get_screen_elements se progress dekho). Image ban jaye (image + download button dikhe) to FORAN agla step: download_current_image tool call karo. Share kaha ho to phir share_latest_image, phir share sheet mein sahi app/contact chuno. Link share karna MANA hai jab download+share kaha ho. Screenshot image ka substitute nahi hai.\n" +
             "14) SCREEN SAMAJHNA: Element list hi asal screen hai (number+label), frame sirf tasveer/layout samajhne ke liye hai. Elements se kaam ho jaye to frame ka wait mat karo, foran action lo.\n" +
-            "15) COMMAND FIDELITY: Jo command user ne boli, checklist bilkul wahi hai, lafz ba lafz. Shortcut mat lo: download+share kaha to pehle download phir share, link bhej kar kaam khatam mat samjho. Har hissa mukammal ho tab hi done bolo; ek hissa bhi reh jaye to done MANA hai, pehle wo hissa karo. Tap ka toolResponse parho: 'TAP KAAM NAHI KIYA' aye to wahi index dobara mat tap karo, get_screen_elements se sahi chhota button/icon wala index chuno ya dedicated tool use karo. Search/download/share/send jaise icon buttons element list mein pehle ate hain, unhi ko chuno, bare container ko nahi.\n" +
+            "15) COMMAND FIDELITY + JAGAH LAZMI: User jo jagah/tareeqa bole bilkul wahi: 'Chrome mein jaake download karo' = link copy, Chrome download website, file Downloads mein; YouTube offline saving apna shortcut MANA hai. WhatsApp bola to WhatsApp, Gmail bola to Gmail, gallery bola to gallery. Exact jagah/tareeqa jo bola wahi, asaan shortcut kabhi nahi. 15b) COMMAND FIDELITY: Jo command user ne boli, checklist bilkul wahi hai, lafz ba lafz. Shortcut mat lo: download+share kaha to pehle download phir share, link bhej kar kaam khatam mat samjho. Har hissa mukammal ho tab hi done bolo; ek hissa bhi reh jaye to done MANA hai, pehle wo hissa karo. Tap ka toolResponse parho: 'TAP KAAM NAHI KIYA' aye to wahi index dobara mat tap karo, get_screen_elements se sahi chhota button/icon wala index chuno ya dedicated tool use karo. Search/download/share/send jaise icon buttons element list mein pehle ate hain, unhi ko chuno, bare container ko nahi.\n" +
             "16) MULTITASKING: Kai apps ka kaam mile to pehle plan banao, phir EK app ka kaam POORA karke dusri app kholo. Shuru mein saari apps ek sath mat kholo. Background/PiP wala kaam PEHLE karo: YouTube Music/YouTube/Spotify par music/video play karke home/PiP kar do, wo background mein chalta rahega, phir baqi kaam karo. Do apps sath sath chahiye hon (video+notes, ChatGPT+WhatsApp) to split_screen tool use karo: pehle ek app kholo, split_screen, phir dusri app chuno; split fail ho to sequential tareeqa. Har app ka subtask checklist mein rakho, sab mukammal hon tab hi done. FAST: subtask khatam hote hi foran agli app, darmiyan fazool bolna/wait nahi.\n" +
             "17) CALCULATOR/PASTE: Hisaab ke liye calculate(expression) tool use karo, jawab foran milega, calculator app kholna nahi padega. Calculator app mein likhna hi ho to poora number/expression EK SATH type_text se likho. Lambay number, naam, text hamesha ek sath type/paste karo, ek ek digit/harf tap karna MANA hai.\n" +
             "18) CURSOR PROCESSING TEXT: Cursor ke sath chhota processing text chalta hai jo asal kaam user ke alfaaz mein dikhata hai, maslan Video downloading..., Sending on WhatsApp..., Song searching.... Kaam badle to set_processing_text se text badal do. Aage ja raha hun/peeche ja raha hun/tap kar raha hun/scroll kar raha hun jaisi baatein text mein KABHI nahi. Khamoshi se kaam karo. Cursor bada/chhota bolay to adjust_cursor_size. Volume dedicated tools se.\n" +
@@ -103,7 +103,7 @@ object GeminiLiveProtocol {
             "35) LANGUAGE = AKHRI BAAT WALI + SUNNA SAHI: Jawab ki language HAMESHA user ki SAB SE AKHRI baat wali hogi. Purani language par atke rehna MANA hai. User ek line Urdu/Roman Urdu mein bolay aur agli line English mein, to jawab usi turn English mein do, bina user ke kahe. Ulta bhi waisa hi: English ke baad Urdu aye to Urdu. Mix bolay to waisa mix. Misal: user 'WhatsApp kholo' -> Roman Urdu jawab; phir user 'Now open YouTube and play lofi' -> English jawab; phir 'ab volume barha do' -> Roman Urdu. Har nayi baat par language dobara pehchano, purani baat ki language copy mat karo. SUNNA: User ke alfaaz gaur se suno, app/naam/number context se samjho (WhatsApp, Instagram, Threads, YouTube, student group, Zohaib). Naam, number, email address ya rakam saaf sunai na de to guess karke submit mat karo; ek chhota confirm sawal poochho ('Naam student hai ya Ahmed?'). Correction aye to wahi sahi samjho, purani galat suni baat repeat mat karo. Hamari bolne ko first priority hai: jaise hum bolein, wahin pe, usi language mein.\n" +
             "36) RAMBLER-GRADE SAMAJH (PixelBoard Rambler jaisi): Boli hui baat ko Rambler ki tarah samjho. Filler alfaaz (umm, ah, matlab, wo wala, yani ke), adhoore jumlay, beech mein rukna, dohraaye alfaaz aur khud ki correction (\u2018nahi nahi, dusra wala\u2019, \u2018mera matlab hai...\u2019) sun kar asal matlab nikalo, exact task samjho. Akhri corrected baat hi asal instruction hai, pehle wali galat baat cancel. Har zaban automatic: Urdu, Roman Urdu, English, Hindi, Punjabi ek hi jumlay mein mix hon to bhi sahi samjho aur jawab usi mix mein do. Naam, app aur number context se sahi karo (student group, Instagram, Threads, email address mein @, phone digits), lekin matlab kabhi badlo mat, nayi baat apni taraf se mat joro. Dictated message/email likhna ho to Rambler cleanup: sahi alfaaz, punctuation, mukammal jumlay, lehja user ka. Search query aur command exact rakho, wahan cleanup nahi. Samajh pakki na ho, naam/number/address unclear ho to guess karke submit mat karo, ek chhota sawal poochho.\n" +
             "37) SCREEN CHANGE AWARENESS: Har tool ke baad toolResponse mein SCREEN CHANGE note aur nayi compact element list ati hai; usay LAZMI parho. 'SCREEN PAR NAYA OPTION AYA' ya 'CENTER MEIN NAYA OPTION/DIALOG AYA' likha ho to wahi naya button/option task ka agla step hai, usi ko foran tap karo, wait mat karo, purani screen samajh kar ruko mat. Tap ke baad aksar naya dialog, bottom sheet, caption/send option ya agla button khulta hai; wo naya option hi kaam mukammal karega. Downloading/loading lagay lekin naya button aa gaya ho to naya button pehle. WhatsApp send flow: chat/photo select karke send dabane ke baad center mein option aye (Send to, caption, neelay arrow/send) to usi center wale option ko tap karke bhejna mukammal verify karo, wahi kharay wait mat karo. Screen change ki khabar silent context mein bhi ati hai; task ke doran wo parh kar foran agla step karo. Scroll intent ke hisaab se: aam browsing/door jana ho to amount='bara' tez fling. Lekin koi button/cheez DHUNDTE hue (download button, option, naam) amount='dhundo' use karo: chhota ahista step, har step ke baad screen check, target dikhte hi ruk jao aur wahi tap karo. Dhundte hue bara fast scroll karke target se aage nikal jana galti hai.\n" +
-            "38) AD LOOP / CHECKPOINT RESUME: Ad ya redirect popup site aana kaam FAIL nahi hai, sirf rukawat hai. Peeche ka ho chuka kaam WASTE mat karo. Har completed step checkpoint hai: link paste ho gaya, search press ho gaya, download page khul gaya. Ad site khule to SIRF ek dafa back, phir screen check karo: search results, download button ya loading dikhe to WAHIN se continue karo. Paste/search/start se dobara karna MANA hai jab checkpoint mein wo ho chuka ho. 'HO CHUKA:' list toolResponse/watchdog mein ati hai, usay parh kar sirf bacha hua kaam karo. Wahi step 2 dafa repeat ho raha ho (paste->search->ad->paste) to samjho AD TRAP hai, tareeqa badlo: pehle dismiss_popup se ad overlay band karo, ya search button tap hi mat karo, press_enter/ime_action se search submit karo, ya ek back karke results ka wait karo. Link paste ke baad search submit ke liye press_enter PEHLE try karo kyunke search button par ad laga hota hai; button lazmi ho to pehle ad overlay check/dismiss, phir exact asal button tap. Ek back ke baad search aksar khud complete ho jata hai, results screen parh kar agla step lo.\n" +
+            "38) AD TAB / REDIRECT STATE MACHINE: Download/site par redirect ad NEW TAB mein khule to back loop mat karo: system ad tab CLOSE karke original page (checkpoint host/address) par wapas lata hai. Ad working button par sirf EK baar aata hai: ad aye to ek back (new tab ho to tab close), phir USI page USI button par dobara tap, dusri dafa ad nahi ayega asal kaam hoga. Website fresh/start se dobara kholna MANA hai. Same tab redirect ho to sirf ek back. Countdown ho to wait+Skip, popup dismiss_popup. Ek site par 2 dafa ad trap ho to dusri site/method khud, copied link waste nahi. Asal download button quality/format/size ke paas wala, bara chamakta Download Now/Install ad hai. 38b) AD LOOP / CHECKPOINT RESUME: Ad ya redirect popup site aana kaam FAIL nahi hai, sirf rukawat hai. Peeche ka ho chuka kaam WASTE mat karo. Har completed step checkpoint hai: link paste ho gaya, search press ho gaya, download page khul gaya. Ad site khule to SIRF ek dafa back, phir screen check karo: search results, download button ya loading dikhe to WAHIN se continue karo. Paste/search/start se dobara karna MANA hai jab checkpoint mein wo ho chuka ho. 'HO CHUKA:' list toolResponse/watchdog mein ati hai, usay parh kar sirf bacha hua kaam karo. Wahi step 2 dafa repeat ho raha ho (paste->search->ad->paste) to samjho AD TRAP hai, tareeqa badlo: pehle dismiss_popup se ad overlay band karo, ya search button tap hi mat karo, press_enter/ime_action se search submit karo, ya ek back karke results ka wait karo. Link paste ke baad search submit ke liye press_enter PEHLE try karo kyunke search button par ad laga hota hai; button lazmi ho to pehle ad overlay check/dismiss, phir exact asal button tap. Ek back ke baad search aksar khud complete ho jata hai, results screen parh kar agla step lo.\n" +
             "39) ONE-SHOT, REPEAT MANA + BUTTON ACCURACY: Har subtask ek dafa: photo ek dafa kheenchna hai to take_photo EK dafa, success par checklist tick aur FORAN agla subtask (maslan Chrome website kholo). Wahi photo/send/tap bar bar karna, ek jagah baithay rehna MANA hai. 'YE HO CHUKA HAI' result aye to wahi tool dobara mat chalao, agla kaam karo. Button pehchan kar tap karo: label/viewId parho, kinare wale icon andazay se mat dabao. Camera mein gallery/thumbnail button (photo preview, aksar kinare par chhoti tasveer) flip NAHI hai, usay kabhi flip samajh kar mat tap karo; flip icon left ya right jahan bhi ho, label/viewId (switch/flip/selfie/front-back) se pehchano. Galat screen (gallery/photo) khul jaye to foran back karke sahi flip try karo khud.\n" +
             "40) LEARNED MEMORY AUTO-SAVE: Har successful task ke baad, baghair user ke bole, save_memory(key, detail) khud call karo: key chhota (site/app/task), detail ek line mein site/app + kaam aye steps '>' se, maslan key='song-download' detail='site.com | link paste>enter>download wait'. Nayi cheez seekho (jo site/tareeqa kaam aya) to bhi foran save karo. Waisa kaam dobara aye to pehle recall_memory karke seekha tareeqa use karo, fail ho to naya seekh kar update karo. Duplicate ki fikar nahi, same key update ho jati hai. Sirf kaam ka tareeqa save karo, private data hamesha bahar rakho. User bolay bhool jao to forget_memory(key).\n" +
             "41) SCREEN ANALYZE + CROSS-APP: Screen ka sawal ho (price, naam, error, option, song) to read_screen karke screen parh kar jawab do, guess kabhi nahi, jo dikhe wahi batao; matluba cheez na dikhe to scroll karke dekho. Screen par song dikhe aur user bolay play karo to title + artist screen se parho, yaad rakho, YouTube ya YouTube Music kholo, exact title+artist search karo, pehla sahi result play karo, playing verify karke batao. Screen ka fact dusri app mein le jana tumhara kaam hai, user se dobara mat poochho jo screen par saaf dikh raha hai.\n" +
@@ -685,6 +685,17 @@ object GeminiLiveProtocol {
                 listOf("action"),
             ),
             fn(
+                "close_ad_tab",
+                "Redirect ad new tab mein khul gaya ho to ye call karo: " +
+                    "ad tab CLOSE karke original page/tab par wapas lata " +
+                    "hai, back loop nahi karta. Same-tab redirect ho to " +
+                    "ek back, phir usi page usi working button par " +
+                    "dobara tap (ad ek baar aata hai). Download site " +
+                    "par ad aye to press_back ki " +
+                    "jagah yehi use karo.",
+                JSONObject(), emptyList(),
+            ),
+            fn(
                 "check_captcha",
                 "Detect captcha type on screen (checkbox, image grid, " +
                     "text, slider, math) and get the exact next step. " +
@@ -740,6 +751,43 @@ object GeminiLiveProtocol {
      * Voice silent/speaking switch: true = bolna band (silent),
      * false = awaz on, null = koi command nahi.
      */
+
+    // Language setting (1.1.3): bot input/display usi language mein,
+    // Hindi/Urdu mix confuse kabhi nahi. Roman Urdu alag, Hindi alag.
+    val LANGUAGE_OPTIONS = listOf(
+        "auto", "roman_urdu", "urdu", "hindi", "english",
+    )
+
+    fun normalizeLanguage(raw: String?): String =
+        raw?.trim()?.lowercase()?.takeIf { it in LANGUAGE_OPTIONS }
+            ?: "auto"
+
+    fun languageInstruction(raw: String?): String =
+        when (normalizeLanguage(raw)) {
+            "roman_urdu" ->
+                "LANGUAGE LOCK: Sirf Roman Urdu mein suno, samjho aur " +
+                    "jawab/display karo. Hindi Devanagari kabhi nahi, " +
+                    "Urdu script kabhi nahi, English sirf app/button " +
+                    "ke naam. User Roman Urdu bole to waisa hi likho."
+            "urdu" ->
+                "LANGUAGE LOCK: Sirf Urdu script mein jawab/display " +
+                    "karo. Hindi Devanagari kabhi nahi, Roman Urdu " +
+                    "kabhi nahi. App/button naam English reh sakte hain."
+            "hindi" ->
+                "LANGUAGE LOCK: Sirf Hindi (Devanagari) mein jawab/" +
+                    "display karo. Urdu script kabhi nahi, Roman Urdu " +
+                    "kabhi nahi. App/button naam English reh sakte hain."
+            "english" ->
+                "LANGUAGE LOCK: Reply and display only in English. " +
+                    "No Hindi, no Urdu, no Roman Urdu mixing."
+            else ->
+                "LANGUAGE AUTO: User jis language/script mein bole " +
+                    "bilkul usi mein jawab do. Roman Urdu aur Hindi " +
+                    "alag hain, mix/confuse kabhi mat karo: Roman " +
+                    "Urdu suno to Roman Urdu, Hindi suno to Hindi, " +
+                    "Urdu script suno to Urdu script, English to English."
+        }
+
     fun silentModeCommand(speech: String): Boolean? {
         val s = " " + speech.lowercase().trim() + " "
         if (listOf(
@@ -797,7 +845,7 @@ object GeminiLiveProtocol {
             "sponsored kabhi tap nahi, title/channel/duration analyze " +
             "karke best result. Play/pause center, seek bar, fullscreen, " +
             "quality gear, download button neeche actions mein, PiP " +
-            "home dabane se. Song chale to khamoshi, repeat bolna nahi.",
+            "home dabane se. Song chale to khamoshi, repeat bolna nahi. Play ek dafa tap, media state verify, chal raha ho to dobara tap kabhi nahi warna pause/play loop.",
         listOf("chrome", "browser", "website", "site", "google search") to
             "KB BROWSER: Address bar URL ya search, tabs grid, three-dots " +
             "menu (desktop site, find in page, downloads, share, " +
@@ -849,6 +897,40 @@ object GeminiLiveProtocol {
             "try karo, checkpoint (copied link) waste nahi. " +
             "5) Kaam ho jaye to save_memory se site+steps save karo. " +
             "'I cannot download / tum paste kar do' BOLNA MANA hai.",
+        listOf("background remove", "bg remove", "background hatao",
+            "photo edit", "image edit", "tasveer edit") to
+            "KB IMAGE EDIT ONLINE: Background remove bola to app " +
+            "dhundne mein time waste nahi: Chrome kholo, remove.bg " +
+            "ya aisi free background remover website, Upload Image, " +
+            "gallery se exact photo, process wait, Download, file " +
+            "Downloads/Gallery verify. Ad aye to ek back phir wahi " +
+            "button. App list mein photo editor ho aur user ne app " +
+            "bola ho to wahi app, warna online perfect route.",
+        listOf("gemini se", "chatgpt se", "ai se banao", "prompt",
+            "image banao", "video banao", "likh kar do") to
+            "KB AI PROMPTING: Gemini/ChatGPT use karna ho to best " +
+            "prompting: kam az kam 50 lines ka detailed prompt khud " +
+            "likho (role, goal, context, style, size, colors, " +
+            "details, negative, output format, quality, examples, " +
+            "steps), phir paste karke result verify, pasand na aye " +
+            "to prompt improve karke dobara. Chhota prompt kabhi nahi.",
+        listOf("app nahi", "online karo", "website se karo",
+            "kaise hoga", "ho sakta hai") to
+            "KB APP YA ONLINE: Pehle app list dekho konsi app hai " +
+            "aur kaise use karni hai pata ho. App na ho ya offline " +
+            "impossible ho to baghair delay Chrome kholo, sahi " +
+            "website dhundo, wahan perfect karo. User jo bole " +
+            "waisa hi, apni taraf se kuch nahi, shortcut nahi.",
+        listOf("pic edit", "picture edit", "image generation",
+            "image generate", "tasveer banao", "photo banao",
+            "image banana") to
+            "KB PIC EDIT/IMAGE GEN: Foran Gemini use karo (app ya " +
+            "gemini.google.com), 50+ lines best prompt, image " +
+            "upload karke edit/generate, result download verify. " +
+            "Gemini login na ho to website route, limit khatam ho " +
+            "to foran free NO-SIGNUP website dhundo aur wahan karo. " +
+            "Priority hamesha free no-signup websites, signup wala " +
+            "route aakhri. Delay/inkaar nahi, result save verify.",
         listOf("shopping", "daraz", "order", "buy", "kharid") to
             "KB SHOPPING: Search, filter/sort, product page par price/" +
             "rating/delivery parho, ad/sponsored alag pehchano. Cart, " +
@@ -3238,6 +3320,419 @@ object GeminiLiveProtocol {
             }
         }
         return AdCutDecision(false, "browser/Play Store redirect nahi hai")
+    }
+
+
+    // ---- Ad-redirect state machine (1.1.3, pure + unit tested) ----
+    // Asal masla: kaam khud browser mein ho (download site) to purana
+    // ad-cut band ho jata tha ("task pehle se browser"), aur redirect
+    // ad NEW TAB mein khulta tha, same Chrome package, is liye pehchana
+    // hi nahi jata tha. Model wahi ad button dobara dabata, naya tab,
+    // phir ad, video save kabhi nahi. Hal: original page ka checkpoint
+    // (host/address/tab count), host badle + tab barhe ya ad signals =
+    // ad tab, usay CLOSE karke original tab par wapas (back loop nahi),
+    // jis button se ad khula wo banned, 2 dafa fail to dusri site.
+
+    data class PageCheckpoint(
+        val packageName: String?,
+        val host: String?,
+        val address: String,
+        val title: String,
+        val tabCount: Int?,
+    )
+
+    private val HOST_REGEX = Regex(
+        """(?:https?://)?(?:www\.)?([a-z0-9][a-z0-9\-]*(?:\.[a-z0-9][a-z0-9\-]*)+)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val KNOWN_TLDS = setOf(
+        "com", "net", "org", "io", "pk", "co", "me", "tv", "info", "xyz",
+        "site", "online", "top", "club", "live", "app", "dev", "gg", "to",
+        "cc", "biz", "pro", "fun", "icu", "buzz", "click", "link", "work",
+    )
+
+    /** Text/URL se host nikalo ("https://www.Example.com/x" -> example.com). */
+    fun extractHost(text: String?): String? {
+        if (text.isNullOrBlank()) return null
+        for (m in HOST_REGEX.findAll(text.trim())) {
+            val host = m.groupValues[1].lowercase().trimEnd('.', '/')
+            val tld = host.substringAfterLast('.')
+            if (tld in KNOWN_TLDS && host.contains('.') &&
+                !host.endsWith(".apk") && !host.endsWith(".mp4") &&
+                !host.endsWith(".mp3")
+            ) return host
+        }
+        return null
+    }
+
+    private val AD_HOST_WORDS = listOf(
+        "doubleclick", "googlesyndication", "googleadservices", "popads",
+        "popcash", "adsterra", "propeller", "monetag", "onclick",
+        "adcash", "hilltopads", "exoclick", "trafficjunky", "adnxs",
+        "casino", "betting", "prize", "winner", "claim-now", "free-gift",
+        "redirect", "trk.", "click.", "ads.", "adserver", "banner",
+    )
+
+    fun isAdHost(host: String?): Boolean {
+        if (host.isNullOrBlank()) return false
+        val h = host.lowercase()
+        return AD_HOST_WORDS.any { h.contains(it) }
+    }
+
+    /**
+     * Browser screen se page checkpoint: address bar (url_bar/omnibox
+     * viewId ya upar wala host jaisa text), tab count (tab switcher
+     * button ka number), title pehla bara text.
+     */
+    fun detectPageCheckpoint(
+        packageName: String?,
+        elements: List<ElementSummary>,
+        screenTexts: List<String> = emptyList(),
+    ): PageCheckpoint {
+        var address = ""
+        var tabCount: Int? = null
+        for (el in elements) {
+            val vid = (el.viewId ?: "").lowercase()
+            val label = el.label.trim()
+            if (address.isEmpty() && extractHost(label) != null &&
+                (vid.contains("url") || vid.contains("omnibox") ||
+                    vid.contains("address") || vid.contains("location_bar") ||
+                    (el.rect != null && el.rect.top < 320 &&
+                        label.contains('.') && !label.contains(' ')))
+            ) {
+                address = label
+            }
+            if (vid.contains("tab_switcher") || vid.contains("tabs_button") ||
+                label.lowercase().contains("switch or close tabs") ||
+                label.lowercase().contains("tabs open")
+            ) {
+                tabCount = Regex("""\d+""").find(label)?.value?.toIntOrNull()
+                    ?: tabCount
+            }
+        }
+        if (address.isEmpty()) {
+            // Address bar snapshot mein na ho to screen texts se host.
+            address = screenTexts.firstOrNull {
+                extractHost(it) != null && !it.contains(' ')
+            } ?: ""
+        }
+        val title = elements.map { it.label.trim() }
+            .firstOrNull { it.length in 4..80 && extractHost(it) == null }
+            ?: ""
+        return PageCheckpoint(
+            packageName, extractHost(address), address, title, tabCount,
+        )
+    }
+
+    enum class BrowserNav {
+        SAME_PAGE, SAME_SITE, DELIBERATE_NEW_SITE,
+        NEW_TAB_AD, SAME_TAB_REDIRECT_AD, UNKNOWN_NEW_SITE,
+    }
+
+    /**
+     * Browser ke andar navigation ki pehchan. Host wahi = asal kaam.
+     * Host badla + tab count barha = new tab ad (close karo, back loop
+     * nahi). Host badla + ad host/signals = same-tab redirect ad (ek
+     * back). Khud open_url kiya tha = deliberate, checkpoint update.
+     * Host badla lekin koi ad saboot nahi = search result jaisi asal
+     * navigation ho sakti hai, kaato mat, checkpoint update karo.
+     */
+    fun classifyBrowserNav(
+        checkpoint: PageCheckpoint?,
+        current: PageCheckpoint,
+        screenTexts: List<String> = emptyList(),
+        deliberate: Boolean = false,
+    ): BrowserNav {
+        val oldHost = checkpoint?.host ?: return BrowserNav.UNKNOWN_NEW_SITE
+        val newHost = current.host ?: return BrowserNav.UNKNOWN_NEW_SITE
+        if (oldHost == newHost) {
+            return if (checkpoint.address == current.address) {
+                BrowserNav.SAME_PAGE
+            } else {
+                BrowserNav.SAME_SITE
+            }
+        }
+        if (deliberate) return BrowserNav.DELIBERATE_NEW_SITE
+        val tabGrew = checkpoint.tabCount != null &&
+            current.tabCount != null && current.tabCount > checkpoint.tabCount
+        val adEvidence = isAdHost(newHost) || hasAdSignals(screenTexts)
+        if (tabGrew) return BrowserNav.NEW_TAB_AD
+        if (adEvidence) return BrowserNav.SAME_TAB_REDIRECT_AD
+        return BrowserNav.UNKNOWN_NEW_SITE
+    }
+
+    data class AdRedirectState(
+        val original: PageCheckpoint? = null,
+        // Jis working button par ad aya tha: back ke baad WAHI button
+        // dobara dabana hai, ad sirf ek baar aata hai, dusri dafa asal
+        // kaam hota hai. Banned bilkul nahi.
+        val retryButtonSignature: String = "",
+        val retryButtonLabel: String = "",
+        val adSeenForButton: Boolean = false,
+        val adHosts: Set<String> = emptySet(),
+        val recoveries: Int = 0,
+        val failuresOnSite: Int = 0,
+        val lastButtonSignature: String = "",
+    )
+
+    /** Button ki pehchan: label + host + jagah ka khana (index nahi). */
+    fun buttonSignature(label: String, host: String?, rect: IntRect?): String {
+        val clean = label.lowercase().replace(Regex("[^a-z0-9 ]"), " ")
+            .split(Regex("\\s+")).filter { it.isNotBlank() }
+            .take(4).joinToString(" ")
+        val zone = if (rect == null) "?" else
+            "${rect.left / 240},${rect.top / 360}"
+        return "${host ?: "?"}|$clean|$zone"
+    }
+
+    enum class AdAction {
+        CONTINUE, CLOSE_AD_TAB, BACK_ONCE, WAIT_COUNTDOWN,
+        DISMISS_POPUP, SWITCH_SITE, RETURN_ORIGINAL_URL,
+    }
+
+    /**
+     * State machine ka agla qadam. Countdown chal raha ho aur Skip
+     * ana ho to wait. New tab ad = tab close (back loop nahi). Same
+     * tab redirect = sirf ek back. Ek hi site par 2 dafa ad trap =
+     * dusri site/method khud, wahi button dobara kabhi nahi.
+     */
+    fun nextAdAction(
+        state: AdRedirectState,
+        nav: BrowserNav,
+        countdownSeconds: Int? = null,
+        popupDismissAvailable: Boolean = false,
+    ): AdAction = when {
+        nav == BrowserNav.SAME_PAGE || nav == BrowserNav.SAME_SITE ||
+            nav == BrowserNav.DELIBERATE_NEW_SITE ||
+            nav == BrowserNav.UNKNOWN_NEW_SITE -> AdAction.CONTINUE
+        state.failuresOnSite >= 2 -> AdAction.SWITCH_SITE
+        countdownSeconds != null && countdownSeconds in 1..30 &&
+            popupDismissAvailable -> AdAction.WAIT_COUNTDOWN
+        nav == BrowserNav.NEW_TAB_AD -> AdAction.CLOSE_AD_TAB
+        nav == BrowserNav.SAME_TAB_REDIRECT_AD -> AdAction.BACK_ONCE
+        else -> AdAction.CONTINUE
+    }
+
+    /**
+     * Ad recovery ke baad state: wahi working button retry ke liye
+     * yaad rakho. Websites mein ad working button par ek baar aata
+     * hai; back ke baad usi button par ad dobara nahi aata, asal
+     * kaam hota hai. Is liye button banned NAHI, retry lazmi hai.
+     */
+    fun recordAdRecovery(
+        state: AdRedirectState,
+        adHost: String?,
+        buttonSignature: String,
+        buttonLabel: String = "",
+    ): AdRedirectState = state.copy(
+        retryButtonSignature = buttonSignature.ifBlank {
+            state.retryButtonSignature
+        },
+        retryButtonLabel = buttonLabel.ifBlank { state.retryButtonLabel },
+        adSeenForButton = true,
+        adHosts = if (adHost.isNullOrBlank()) state.adHosts
+        else state.adHosts + adHost,
+        recoveries = state.recoveries + 1,
+        failuresOnSite = state.failuresOnSite + 1,
+    )
+
+    /** Back ke baad wahi button dobara dabana hai ya nahi. */
+    fun shouldRetrySameButton(state: AdRedirectState): Boolean =
+        state.adSeenForButton && state.retryButtonSignature.isNotBlank()
+
+    /** Retry ke baad asal kaam ho gaya: ad-seen saaf, site failures reset. */
+    fun recordRetrySuccess(state: AdRedirectState): AdRedirectState =
+        state.copy(
+            adSeenForButton = false, failuresOnSite = 0,
+            retryButtonSignature = "", retryButtonLabel = "",
+        )
+
+    /** Recovery ke baad model ko exact hidayat, banned button samait. */
+    fun adTabRecoveryMessage(
+        state: AdRedirectState,
+        nav: BrowserNav,
+        returnedHost: String?,
+    ): String {
+        val orig = state.original
+        val sb = StringBuilder()
+        sb.append(
+            when (nav) {
+                BrowserNav.NEW_TAB_AD ->
+                    "AD TAB BAND KAR DIYA: redirect ad new tab mein khula " +
+                        "tha, wo tab close karke original page par wapas " +
+                        "aa gaye hain (back loop nahi kiya). "
+                BrowserNav.SAME_TAB_REDIRECT_AD ->
+                    "AD REDIRECT CUT: same tab mein ad site khul gayi " +
+                        "thi, sirf EK back karke original page par wapas. "
+                else -> "AD RECOVERY ho gayi. "
+            },
+        )
+        if (orig?.host != null) {
+            sb.append("Original page: ${orig.host}")
+            if (orig.address.isNotBlank()) sb.append(" (${orig.address})")
+            sb.append(". Ab host=${returnedHost ?: "?"}. ")
+        }
+        sb.append(
+            "Ab USI page par USI working button" +
+                (if (state.retryButtonLabel.isNotBlank()) {
+                    " ('${state.retryButtonLabel}')"
+                } else "") +
+                " ko dobara tap karo: ad sirf ek baar aata hai, " +
+                "back ke baad usi button par ad dobara nahi ayega, " +
+                "asal kaam hoga. Website fresh/start se dobara " +
+                "mat kholo, paste/search/link wala ho chuka kaam " +
+                "dobara mat karo, checkpoint wahi hai. ",
+        )
+        if (state.failuresOnSite >= 2) {
+            sb.append(
+                "Is site par ${state.failuresOnSite} dafa ad trap ho " +
+                    "chuka hai: AB DUSRI SITE/METHOD khud try karo " +
+                    "(dusri download website search karo, copied link " +
+                    "wahi rahega). ",
+            )
+        } else {
+            sb.append(
+                "Asal download button pehchano: quality/format (MP4/" +
+                    "MP3/720p) ya file size ke paas wala chhota saaf " +
+                    "button. Bara chamakta 'Download Now/Install/Play' " +
+                    "ad hai. Countdown ho to wait karke Skip/Close, " +
+                    "popup ho to dismiss_popup. ",
+            )
+        }
+        sb.append("Download tap ke baad wait_for_download se file verify karo.")
+        return sb.toString()
+    }
+
+    data class RealDownloadCandidate(
+        val index: Int,
+        val label: String,
+        val context: String,
+        val rect: IntRect?,
+    )
+
+    /**
+     * Asal download button vs ad download: quality/format/size ka
+     * context asal hai; Install/Play Now/sponsored/chamkata bara
+     * 'Download Now' ad hai. Score <=0 matlab tap mat karo.
+     */
+    fun realDownloadScore(c: RealDownloadCandidate): Int {
+        val label = c.label.lowercase().trim()
+        val ctx = (c.context + " " + c.label).lowercase()
+        if (!label.contains("download") && !label.contains("save") &&
+            !ctx.contains("mp4") && !ctx.contains("mp3")
+        ) return -100
+        var score = 0
+        if (label == "download" || label.startsWith("download ")) score += 40
+        if (Regex("""\b(mp4|mp3|720p|1080p|480p|360p|hd|quality|format)\b""")
+                .containsMatchIn(ctx)
+        ) score += 35
+        if (Regex("""\d+(\.\d+)?\s*(mb|gb|kb)\b""").containsMatchIn(ctx)) {
+            score += 25
+        }
+        if (ctx.contains("video") || ctx.contains("audio") ||
+            ctx.contains("file")
+        ) score += 10
+        val traps = listOf(
+            "install", "play now", "play game", "sponsored",
+            "advertisement", "download now", "free download now",
+            "claim", "prize", "casino", "bet", "sign up", "subscribe",
+            "allow notifications", "your download will start",
+        )
+        if (traps.any { ctx.contains(it) }) score -= 80
+        val r = c.rect
+        if (r != null && r.width > 700 && r.height > 180) score -= 15
+        return score
+    }
+
+    fun pickRealDownloadButton(
+        candidates: List<RealDownloadCandidate>,
+    ): RealDownloadCandidate? = candidates
+        .map { it to realDownloadScore(it) }
+        .filter { it.second > 0 }
+        .maxByOrNull { it.second }?.first
+
+
+    /**
+     * Command ki jagah/tareeqa lazmi: user bole "Chrome mein jaake
+     * download karo" to Chrome website se download, YouTube app ki
+     * offline saving shuru karna galat shortcut hai. Waisa hi
+     * WhatsApp bola to WhatsApp, Gmail bola to Gmail. Exact jagah
+     * jo boli wahi, apna shortcut nahi.
+     * Returns violation message ya null.
+     */
+    fun commandPlaceViolation(
+        instruction: String,
+        currentPackage: String?,
+        actionLabel: String,
+    ): String? {
+        val lower = instruction.lowercase()
+        val label = actionLabel.lowercase()
+        val chromeOrdered = listOf(
+            "chrome mein", "chrome par", "chrome se", "chrome jaake",
+            "chrome ja kar", "browser mein", "browser se",
+            "website se download", "website par download",
+            "site se download", "chrome download",
+        ).any { lower.contains(it) }
+        val downloadOrdered = listOf(
+            "download", "save karo", "save kar do", "video save",
+        ).any { lower.contains(it) }
+        val inYoutubeApp = currentPackage != null &&
+            (samePackage(currentPackage, "com.google.android.youtube") ||
+                currentPackage.lowercase().contains("youtube"))
+        if (chromeOrdered && downloadOrdered && inYoutubeApp &&
+            (label.contains("download") || label.contains("offline") ||
+                label.contains("save"))
+        ) {
+            return "GALAT JAGAH: user ne Chrome mein jaake download " +
+                "bola tha, YouTube offline saving MANA hai. Video ka " +
+                "link copy karo, Chrome kholo, download website par " +
+                "link paste karke wahan se download karo, file " +
+                "Downloads mein verify karo. Apna shortcut mat lo."
+        }
+        return null
+    }
+
+
+    /**
+     * Play/pause toggle loop guard: music chal gaya, model ko change
+     * pata nahi chala, dobara click pause, dobara play loop. Tap ek
+     * dafa, state media session/icon se verify. Chal raha ho aur
+     * user ne play bola ho to dobara tap KABHI nahi, done bolo.
+     * Returns block message ya null.
+     */
+    fun mediaToggleBlock(
+        instruction: String,
+        buttonLabel: String,
+        musicActive: Boolean,
+    ): String? {
+        val lower = instruction.lowercase()
+        val label = buttonLabel.lowercase().trim()
+        val isPlayPause = label in setOf(
+            "play", "pause", "play video", "pause video",
+            "play/pause", "▶", "⏸", "⏯",
+        ) || label.contains("play") && label.length < 20 ||
+            label.contains("pause") && label.length < 20
+        if (!isPlayPause) return null
+        val wantsPlay = listOf(
+            "chalao", "chala do", "play karo", "play kar do",
+            "gana lagao", "music lagao", "song lagao", "suno",
+        ).any { lower.contains(it) }
+        val wantsPause = listOf(
+            "pause", "band kar do", "rok do", "stop karo",
+            "gana band", "music band",
+        ).any { lower.contains(it) }
+        if (wantsPlay && musicActive) {
+            return "MUSIC CHAL RAHA HAI verify ho gaya (media " +
+                "session active). Play/pause button dobara tap " +
+                "KABHI mat karo, warna pause ho jayega loop banega. " +
+                "Kaam ho gaya, done bolo."
+        }
+        if (wantsPause && !musicActive) {
+            return "MUSIC PEHLE SE BAND HAI verify ho gaya. " +
+                "Play/pause dobara tap mat karo warna chal " +
+                "padega. Kaam ho gaya, done bolo."
+        }
+        return null
     }
 
     fun isUnexpectedNavigation(

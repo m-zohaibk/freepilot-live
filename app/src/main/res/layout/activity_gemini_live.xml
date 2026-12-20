@@ -530,6 +530,56 @@
                     android:text="Silent mode (bolna band, sirf text)"
                     android:textColor="#E8ECFF" />
 
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="Language (bot isi mein sunega/dikhayega)"
+                    android:textColor="#E8ECFF" />
+
+                <RadioGroup
+                    android:id="@+id/gemini_live_language_group"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <RadioButton
+                        android:id="@+id/gemini_live_lang_auto"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:checked="true"
+                        android:text="Auto (jo bolo wahi language)"
+                        android:textColor="#FFFFFF" />
+
+                    <RadioButton
+                        android:id="@+id/gemini_live_lang_roman_urdu"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Roman Urdu"
+                        android:textColor="#FFFFFF" />
+
+                    <RadioButton
+                        android:id="@+id/gemini_live_lang_urdu"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Urdu (اردو)"
+                        android:textColor="#FFFFFF" />
+
+                    <RadioButton
+                        android:id="@+id/gemini_live_lang_hindi"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Hindi (हिन्दी)"
+                        android:textColor="#FFFFFF" />
+
+                    <RadioButton
+                        android:id="@+id/gemini_live_lang_english"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="English"
+                        android:textColor="#FFFFFF" />
+                </RadioGroup>
+
                 <Switch
                     android:id="@+id/gemini_live_show_cursor"
                     android:layout_width="match_parent"

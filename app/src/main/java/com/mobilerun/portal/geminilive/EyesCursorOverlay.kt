@@ -37,7 +37,8 @@ class EyesCursorOverlay(private val context: Context) {
     private fun dp(v: Float): Float = v * density
 
     /** View size; arrow tip sits at (TIP_DP, TIP_DP) inside the view. */
-    private val viewSizePx = dp(64f).toInt()
+    // Pill arrow ke NEECHE hai, peeche chhup nahi sakta: height zyada.
+    private val viewSizePx = dp(100f).toInt()
     // Processing text pill ke liye chaudi window; tip offset wahi.
     private val viewWidthPx = dp(248f).toInt()
     private val tipOffsetPx = dp(TIP_DP)
@@ -421,15 +422,14 @@ class EyesCursorOverlay(private val context: Context) {
                 val pillW = textW + dp(22f)
                 val pillH = dp(28f)
                 val screenWpx = context.resources.displayMetrics.widthPixels
-                val flip = tipX + dp(56f) + pillW > screenWpx
-                val left = if (flip) {
-                    // Window tip se shuru hoti hai; left flip ke liye
-                    // pill ko window ke andar hi rakho, arrow ke upar.
-                    dp(2f)
-                } else {
-                    dp(56f)
-                }
-                val top = dp(14f)
+                // Pill arrow ke neeche, cursor se offset, screen ke
+                // andar clamp. Pehle flip par pill arrow ke peeche
+                // chhup jata tha (z-order + offset dono galat thay).
+                val windowLeft = tipX - tipOffsetPx
+                val maxLeft = (screenWpx - windowLeft - pillW - dp(4f))
+                    .coerceAtLeast(dp(2f))
+                val left = dp(30f).coerceIn(dp(2f), maxLeft)
+                val top = dp(62f)
                 val rect = android.graphics.RectF(
                     left, top, left + pillW, top + pillH,
                 )

@@ -191,6 +191,36 @@ class GeminiLiveActivity : AppCompatActivity() {
             getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE).edit()
                 .putBoolean(GeminiLiveService.KEY_SILENT_MODE, checked).apply()
         }
+        // Language setting: bot input/display usi language mein.
+        val languageGroup =
+            findViewById<RadioGroup>(R.id.gemini_live_language_group)
+        languageGroup.check(
+            when (
+                GeminiLiveProtocol.normalizeLanguage(
+                    prefs.getString(GeminiLiveService.KEY_LANGUAGE, "auto"),
+                )
+            ) {
+                "roman_urdu" -> R.id.gemini_live_lang_roman_urdu
+                "urdu" -> R.id.gemini_live_lang_urdu
+                "hindi" -> R.id.gemini_live_lang_hindi
+                "english" -> R.id.gemini_live_lang_english
+                else -> R.id.gemini_live_lang_auto
+            },
+        )
+        languageGroup.setOnCheckedChangeListener { _, checkedId ->
+            val lang = when (checkedId) {
+                R.id.gemini_live_lang_roman_urdu -> "roman_urdu"
+                R.id.gemini_live_lang_urdu -> "urdu"
+                R.id.gemini_live_lang_hindi -> "hindi"
+                R.id.gemini_live_lang_english -> "english"
+                else -> "auto"
+            }
+            getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(GeminiLiveService.KEY_LANGUAGE, lang)
+                .apply()
+            GeminiLiveLog.log("Language setting: $lang")
+        }
         // API key show/hide + saved state.
         val keyState = findViewById<TextView>(R.id.gemini_live_key_state)
         fun refreshKeyState() {

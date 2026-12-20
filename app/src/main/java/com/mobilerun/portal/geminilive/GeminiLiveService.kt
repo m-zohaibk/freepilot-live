@@ -124,6 +124,7 @@ class GeminiLiveService : Service() {
         const val KEY_CURSOR_SCALE = "gemini_live_cursor_scale"
         const val KEY_LEARNED_MEMORY = "gemini_live_learned_memory"
         const val KEY_SILENT_MODE = "gemini_live_silent_mode"
+        const val KEY_LANGUAGE = "gemini_live_language"
         private const val NOTIF_ID = 4711
         private const val CHANNEL_ID = "gemini_live"
         private const val WS_BASE =
@@ -181,6 +182,13 @@ class GeminiLiveService : Service() {
     // Ad-loop checkpoint resume: ho chukay steps + loop pehchan.
     @Volatile private var checkpoints: List<String> = emptyList()
     @Volatile private var adRecoveriesThisTask = 0
+    // Ad-redirect state machine (1.1.3): original page checkpoint,
+    // banned ad button, new-tab ad close karke wapas.
+    @Volatile private var adState = GeminiLiveProtocol.AdRedirectState()
+    @Volatile private var lastTappedButtonSignature = ""
+    @Volatile private var lastTappedButtonLabel = ""
+    @Volatile private var adRecoveryRunning = false
+    @Volatile private var lastBrowserNavCheckMs = 0L
     private val recentToolSignatures = CopyOnWriteArrayList<String>()
     private val toolSuccessCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val signatureSuccessCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -220,6 +228,7 @@ class GeminiLiveService : Service() {
     // Silent mode DEFAULT ON (Zohaib: bolna default band). Awaz sirf
     // user bole/toggle kare tab on.
     @Volatile private var silentMode = true
+    @Volatile private var languageSetting = "auto"
     @Volatile private var silentAudioFallbackTried = false
     @Volatile private var lastSilentCommandSpeech = ""
     @Volatile private var taskStartedMs = 0L
@@ -326,6 +335,10 @@ class GeminiLiveService : Service() {
 
         setupStage = 0
         silentMode = prefs.getBoolean(KEY_SILENT_MODE, true)
+        languageSetting = GeminiLiveProtocol.normalizeLanguage(
+            prefs.getString(KEY_LANGUAGE, "auto"),
+        )
+        GeminiLiveLog.log("Language setting: $languageSetting")
         silentAudioFallbackTried = false
         GeminiLiveLog.log(
             "Selected model: $model, silent mode=" +
@@ -832,9 +845,16 @@ class GeminiLiveService : Service() {
                         ),
                     ),
                 )
+                webSocket?.send(
+                    GeminiLiveProtocol.clientContentContext(
+                        GeminiLiveProtocol.languageInstruction(
+                            languageSetting,
+                        ),
+                    ),
+                )
                 GeminiLiveLog.log(
-                    "Hearing hints bheje (commands/naam/language auto, " +
-                        "koi fixed language lock nahi)",
+                    "Hearing hints + language lock bheja: " +
+                        languageSetting,
                 )
                 if (appCache.isNotEmpty()) {
                     webSocket?.send(
@@ -1340,6 +1360,7 @@ class GeminiLiveService : Service() {
                             checkpoints = emptyList()
                             successfulActionsThisTask = 0
                             adRecoveriesThisTask = 0
+                            adState = GeminiLiveProtocol.AdRedirectState()
                             recentToolSignatures.clear()
                             toolSuccessCounts.clear()
                             signatureSuccessCounts.clear()
@@ -1387,6 +1408,8 @@ class GeminiLiveService : Service() {
                                 successfulActionsThisTask = 0
                                 checkpoints = emptyList()
                                 adRecoveriesThisTask = 0
+                                adState =
+                                    GeminiLiveProtocol.AdRedirectState()
                                 recentToolSignatures.clear()
                                 toolSuccessCounts.clear()
                                 signatureSuccessCounts.clear()
@@ -1871,6 +1894,37 @@ class GeminiLiveService : Service() {
                                 ),
                             )
                             lastScreenChangeMs = nowMs
+                        }
+                    }
+                }
+                // BROWSER AD TAB INSTANT: tool na chal raha ho to
+                // host/tab badalte hi ad tab close/back + wahi button
+                // retry, model ke dobara website kholne ka wait nahi.
+                if (taskActive && !toolRunning && !adRecoveryRunning &&
+                    GeminiLiveProtocol.isBrowserPackage(currentPackage()) &&
+                    adState.original?.host != null &&
+                    System.currentTimeMillis() - lastBrowserNavCheckMs > 700
+                ) {
+                    lastBrowserNavCheckMs = System.currentTimeMillis()
+                    val currentCp = currentPageCheckpoint()
+                    val nav = GeminiLiveProtocol.classifyBrowserNav(
+                        adState.original, currentCp, allElementTexts(),
+                        deliberate = System.currentTimeMillis() <
+                            deliberateBrowserUntilMs,
+                    )
+                    if (nav == GeminiLiveProtocol.BrowserNav.NEW_TAB_AD ||
+                        nav == GeminiLiveProtocol.BrowserNav
+                            .SAME_TAB_REDIRECT_AD
+                    ) {
+                        val msg = recoverBrowserAd(nav, currentCp)
+                        if (msg != null) {
+                            webSocket?.send(
+                                GeminiLiveProtocol.clientContentContext(
+                                    "[$msg]",
+                                ),
+                            )
+                            lastScreenChangeMs =
+                                System.currentTimeMillis()
                         }
                     }
                 }
@@ -2620,6 +2674,7 @@ class GeminiLiveService : Service() {
                 "wifi_panel" -> openWifiPanel()
                 "bluetooth_panel" -> openBluetoothPanel()
                 "dismiss_popup" -> dismissPopup()
+                "close_ad_tab" -> closeAdTabTool()
                 "wait_for_load" -> waitForLoad(
                     args.optInt("timeout_sec", 15),
                 )
@@ -3255,6 +3310,50 @@ class GeminiLiveService : Service() {
                         "phir scroll karo"
                 }) +
                 ". Un mein se best index expect='$expect' ke sath tap karo."
+        }
+        // Working button yaad rakho: is par ad aye to back ke baad
+        // WAHI button dobara dabega (ad ek baar aata hai).
+        val tapSignature = GeminiLiveProtocol.buttonSignature(
+            element.label, adState.original?.host, element.intRect(),
+        )
+        // Play/pause toggle loop guard: state verify karke roko.
+        run {
+            val am = getSystemService(Context.AUDIO_SERVICE)
+                as? AudioManager
+            GeminiLiveProtocol.mediaToggleBlock(
+                taskInstruction, element.label,
+                am?.isMusicActive == true,
+            )?.let { block ->
+                GeminiLiveLog.log(
+                    "Media toggle guard: musicActive=" +
+                        "${am?.isMusicActive} label='${element.label}'",
+                )
+                return block
+            }
+        }
+        // Command ki jagah guard: Chrome download bola ho to
+        // YouTube offline tap roko, Chrome route par bhejo.
+        GeminiLiveProtocol.commandPlaceViolation(
+            taskInstruction, currentPackage(), element.label,
+        )?.let { violation ->
+            GeminiLiveLog.log("Command place guard: $violation")
+            return violation
+        }
+        lastTappedButtonSignature = tapSignature
+        lastTappedButtonLabel = element.label
+        // Working button dabane se pehle original page checkpoint:
+        // ad aye to back karke USI page USI button par wapas ana hai,
+        // website fresh dobara nahi kholni.
+        if (GeminiLiveProtocol.isBrowserPackage(currentPackage())) {
+            val cp = currentPageCheckpoint()
+            if (cp.host != null && !GeminiLiveProtocol.isAdHost(cp.host)) {
+                adState = adState.copy(original = cp)
+                GeminiLiveLog.log(
+                    "Page checkpoint: host=${cp.host} " +
+                        "address=${cp.address} tabs=${cp.tabCount} " +
+                        "button='${element.label}'",
+                )
+            }
         }
         if (GeminiLiveProtocol.needsConfirmation(element.label)) {
             if (!confirmWithUser("Ye action confirm karo: \"${element.label}\" tap karun?")) {
@@ -4498,6 +4597,13 @@ class GeminiLiveService : Service() {
             if (expectedPackage != "com.android.chrome") {
                 expectedPackage = null
             }
+            adState = adState.copy(
+                original = GeminiLiveProtocol.PageCheckpoint(
+                    expectedPackage, GeminiLiveProtocol.extractHost(url),
+                    url, "", null,
+                ),
+                failuresOnSite = 0, adSeenForButton = false,
+            )
             GeminiLiveLog.log("Tool open_url: $url (deliberate browser)")
             "browser mein khul gaya: $url"
         } catch (e: Exception) {
@@ -4774,6 +4880,39 @@ class GeminiLiveService : Service() {
      */
     private fun maybeRecoverUnexpectedNav(toolName: String): String? {
         if (!taskActive) return null
+        // Browser ke andar redirect ad (new tab / same tab): package
+        // wahi Chrome hai, purana package-cut isay pakarta hi nahi tha.
+        if (toolName !in setOf("close_ad_tab", "dismiss_popup") &&
+            GeminiLiveProtocol.isBrowserPackage(currentPackage()) &&
+            adState.original?.host != null
+        ) {
+            val current = currentPageCheckpoint()
+            val nav = GeminiLiveProtocol.classifyBrowserNav(
+                adState.original, current, allElementTexts(),
+                deliberate = System.currentTimeMillis() <
+                    deliberateBrowserUntilMs,
+            )
+            if (nav == GeminiLiveProtocol.BrowserNav.NEW_TAB_AD ||
+                nav == GeminiLiveProtocol.BrowserNav.SAME_TAB_REDIRECT_AD
+            ) {
+                return recoverBrowserAd(nav, current)
+            }
+            if (current.host != null &&
+                !GeminiLiveProtocol.isAdHost(current.host) &&
+                nav != GeminiLiveProtocol.BrowserNav.UNKNOWN_NEW_SITE
+            ) {
+                adState = adState.copy(original = current)
+            } else if (nav ==
+                GeminiLiveProtocol.BrowserNav.UNKNOWN_NEW_SITE &&
+                current.host != null &&
+                !GeminiLiveProtocol.hasAdSignals(allElementTexts())
+            ) {
+                // Search result jaisi asal navigation: checkpoint naya.
+                adState = adState.copy(
+                    original = current, failuresOnSite = 0,
+                )
+            }
+        }
         if (toolName in setOf(
                 "open_app", "open_url", "open_settings", "share_text",
                 "share_latest_image", "dial_number", "press_home",
@@ -5106,6 +5245,362 @@ class GeminiLiveService : Service() {
             " Upload progress wait_for_load se verify karo, phir " +
                 "submit se pehle file naam check karo."
         }
+    }
+
+
+    /** Browser screen ka maujooda page checkpoint. */
+    private fun currentPageCheckpoint():
+        GeminiLiveProtocol.PageCheckpoint {
+        val snapshot = runCatching { captureSnapshot() }
+            .getOrDefault(emptyList())
+        return GeminiLiveProtocol.detectPageCheckpoint(
+            currentPackage(), summaries(snapshot), allElementTexts(),
+        )
+    }
+
+    /**
+     * close_ad_tab tool: redirect ad new tab mein ho to tab close,
+     * same tab ho to ek back, phir USI page USI working button par
+     * dobara tap. Website fresh dobara kabhi nahi kholni.
+     */
+    private fun closeAdTabTool(): String {
+        val current = currentPageCheckpoint()
+        val original = adState.original
+        if (original?.host == null) {
+            // Checkpoint nahi: ek back, phir wahi button retry hidayat.
+            GestureController.performGlobalAction(
+                AccessibilityService.GLOBAL_ACTION_BACK,
+            )
+            Thread.sleep(700)
+            val after = currentPageCheckpoint()
+            GeminiLiveLog.log(
+                "CloseAdTab: checkpoint nahi tha, ek back, " +
+                    "ab host=${after.host}",
+            )
+            return "AD BACK HO GAYA: ek back kar diya, ab " +
+                "host=${after.host ?: "?"}. Website fresh dobara mat " +
+                "kholo. USI page par USI working button" +
+                (if (lastTappedButtonLabel.isNotBlank()) {
+                    " ('$lastTappedButtonLabel')"
+                } else "") +
+                " ko dobara tap karo, ad ek baar aata hai dusri " +
+                "dafa asal kaam hoga. Screen parh kar wahin se continue."
+        }
+        val nav = GeminiLiveProtocol.classifyBrowserNav(
+            original, current, allElementTexts(),
+        )
+        if (nav == GeminiLiveProtocol.BrowserNav.SAME_PAGE ||
+            nav == GeminiLiveProtocol.BrowserNav.SAME_SITE
+        ) {
+            return "AD TAB NAHI HAI: abhi original page " +
+                "${current.host} par hi ho. USI working button" +
+                (if (lastTappedButtonLabel.isNotBlank()) {
+                    " ('$lastTappedButtonLabel')"
+                } else "") +
+                " dobara tap karo, website fresh mat kholo."
+        }
+        return recoverBrowserAd(
+            if (nav == GeminiLiveProtocol.BrowserNav.UNKNOWN_NEW_SITE) {
+                GeminiLiveProtocol.BrowserNav.SAME_TAB_REDIRECT_AD
+            } else {
+                nav
+            },
+            current,
+        ) ?: "AD RECOVERY: screen parh kar original tab chuno, " +
+            "website fresh mat kholo."
+    }
+
+    /**
+     * Ad-redirect state machine chalao: countdown wait, new tab close
+     * ya ek back, original page verify, phir wahi working button
+     * khud dobara tap (ad ek baar). Dusri dafa bhi ad aye to ek aur
+     * back, phir dusri site ki hidayat. Fresh open kabhi nahi.
+     */
+    private fun recoverBrowserAd(
+        nav: GeminiLiveProtocol.BrowserNav,
+        current: GeminiLiveProtocol.PageCheckpoint,
+    ): String? {
+        if (adRecoveryRunning) return null
+        adRecoveryRunning = true
+        try {
+            val original = adState.original ?: return null
+            val countdown = GeminiLiveProtocol.parseAdCountdownSeconds(
+                allElementTexts(),
+            )
+            val popupAvailable = GeminiLiveProtocol.pickPopupCandidate(
+                captureSnapshot().map {
+                    GeminiLiveProtocol.PopupCandidate(
+                        it.index, it.label,
+                        it.node.nodeInfo.viewIdResourceName,
+                        it.intRect(), it.node.nodeInfo.isClickable,
+                        it.node.nodeInfo.isEditable,
+                    )
+                },
+                screenW, screenH,
+            ) != null
+            val action = GeminiLiveProtocol.nextAdAction(
+                adState, nav, countdown, popupAvailable,
+            )
+            adState = GeminiLiveProtocol.recordAdRecovery(
+                adState, current.host, lastTappedButtonSignature,
+                lastTappedButtonLabel,
+            )
+            adRecoveriesThisTask++
+            GeminiLiveLog.log(
+                "Ad state machine: nav=$nav action=$action " +
+                    "original=${original.host} ad=${current.host} " +
+                    "tabs ${original.tabCount}->${current.tabCount} " +
+                    "button='$lastTappedButtonLabel' " +
+                    "failures=${adState.failuresOnSite}",
+            )
+            if (action == GeminiLiveProtocol.AdAction.WAIT_COUNTDOWN &&
+                countdown != null
+            ) {
+                GeminiLiveLog.log(
+                    "Ad countdown ${countdown}s wait, phir Skip",
+                )
+                var left = countdown.coerceAtMost(30)
+                while (left > 0 && running.get() && !userStopped) {
+                    lastActivityMs = System.currentTimeMillis()
+                    Thread.sleep(1000)
+                    left--
+                }
+                dismissPopup()
+            }
+            var returned = currentPageCheckpoint()
+            if (returned.host != original.host) {
+                val closed = if (
+                    nav == GeminiLiveProtocol.BrowserNav.NEW_TAB_AD
+                ) {
+                    tryCloseAdTab(original, current)
+                } else {
+                    false
+                }
+                returned = currentPageCheckpoint()
+                if (!closed && returned.host != original.host) {
+                    // Ek back: asal tareeqa. New tab mein bhi back
+                    // original tab/page par le jata hai.
+                    GestureController.performGlobalAction(
+                        AccessibilityService.GLOBAL_ACTION_BACK,
+                    )
+                    Thread.sleep(800)
+                    returned = currentPageCheckpoint()
+                    GeminiLiveLog.log(
+                        "Ad recovery ek back: ab host=${returned.host} " +
+                            "(original ${original.host})",
+                    )
+                }
+                if (returned.host != original.host &&
+                    returned.host != null &&
+                    (GeminiLiveProtocol.isAdHost(returned.host) ||
+                        returned.host == current.host)
+                ) {
+                    // Redirect chain: sirf ek aur back, fresh open nahi.
+                    GestureController.performGlobalAction(
+                        AccessibilityService.GLOBAL_ACTION_BACK,
+                    )
+                    Thread.sleep(800)
+                    returned = currentPageCheckpoint()
+                    GeminiLiveLog.log(
+                        "Ad recovery dusra back (chain): " +
+                            "ab host=${returned.host}",
+                    )
+                }
+            }
+            val backOnOriginal = returned.host == original.host
+            var retryNote = ""
+            if (backOnOriginal &&
+                GeminiLiveProtocol.shouldRetrySameButton(adState)
+            ) {
+                retryNote = retrySameWorkingButton(original)
+            }
+            val msg = GeminiLiveProtocol.adTabRecoveryMessage(
+                adState, nav, returned.host,
+            ) + if (backOnOriginal) {
+                " Original page par wapas verify ho gaya."
+            } else {
+                " Original host abhi verify nahi hua " +
+                    "(ab ${returned.host ?: "?"}): tabs button se " +
+                    "original tab (${original.host}) chuno, website " +
+                    "fresh/start se dobara MAT kholo, paste/search " +
+                    "dobara mat karo."
+            } + retryNote + "\n" +
+                GeminiLiveProtocol.checkpointRecap(checkpoints)
+            GeminiLiveLog.log(
+                "Ad recovery mukammal: returned=${returned.host} " +
+                    "original=${original.host} retry='$retryNote'",
+            )
+            return msg
+        } finally {
+            adRecoveryRunning = false
+            lastAdRecoveryMs = System.currentTimeMillis()
+        }
+    }
+
+    /**
+     * Back ke baad USI page USI working button par dobara tap.
+     * Ad sirf ek baar aata hai, dusri dafa asal kaam hota hai.
+     */
+    private fun retrySameWorkingButton(
+        original: GeminiLiveProtocol.PageCheckpoint,
+    ): String {
+        val label = adState.retryButtonLabel
+        if (label.isBlank()) return ""
+        Thread.sleep(400)
+        val snapshot = captureSnapshot()
+        val target = snapshot.firstOrNull {
+            GeminiLiveProtocol.buttonSignature(
+                it.label, original.host, it.intRect(),
+            ) == adState.retryButtonSignature
+        } ?: snapshot.firstOrNull {
+            it.label.equals(label, ignoreCase = true)
+        } ?: findByLabel(label, minScore = 80)
+        if (target == null) {
+            return " Wahi button ('$label') abhi screen par nahi " +
+                "dikha: scroll karke USI button ko dobara tap karo, " +
+                "website fresh mat kholo."
+        }
+        GeminiLiveLog.log(
+            "Ad ke baad wahi button retry: index ${target.index} " +
+                "'${target.label}' (ad ek baar aata hai)",
+        )
+        val result = performTap(
+            target, false, "Ad-retry wahi button ${target.index}",
+        )
+        Thread.sleep(600)
+        val after = currentPageCheckpoint()
+        val navAfter = GeminiLiveProtocol.classifyBrowserNav(
+            original, after, allElementTexts(),
+        )
+        return if (navAfter == GeminiLiveProtocol.BrowserNav.NEW_TAB_AD ||
+            navAfter ==
+            GeminiLiveProtocol.BrowserNav.SAME_TAB_REDIRECT_AD
+        ) {
+            adState = GeminiLiveProtocol.recordAdRecovery(
+                adState, after.host, lastTappedButtonSignature,
+                lastTappedButtonLabel,
+            )
+            " Wahi button dobara dabane par phir ad aya " +
+                "(host=${after.host}): close_ad_tab phir call karo, " +
+                "ek back karke phir wahi button, ya 2 dafa ho gaya " +
+                "ho to dusri site khud try karo. Fresh website " +
+                "start se mat kholo."
+        } else {
+            adState = GeminiLiveProtocol.recordRetrySuccess(adState)
+            if (after.host != null &&
+                !GeminiLiveProtocol.isAdHost(after.host)
+            ) {
+                adState = adState.copy(original = after)
+            }
+            " WAHI BUTTON DOBARA DABA DIYA ('${target.label}'): $result " +
+                "Ab host=${after.host ?: original.host}, ad dobara " +
+                "nahi aya, asal kaam aage barhao. Download ho to " +
+                "wait_for_download se file verify karo."
+        }
+    }
+
+    /**
+     * New tab ad ko tab grid se band karo: tabs button, original tab
+     * card chuno, phir ad tab ka close X. Na mile to false, caller
+     * ek back karega. Original tab kabhi close nahi karna.
+     */
+    private fun tryCloseAdTab(
+        original: GeminiLiveProtocol.PageCheckpoint,
+        adPage: GeminiLiveProtocol.PageCheckpoint,
+    ): Boolean {
+        val snapshot = captureSnapshot()
+        val tabsButton = snapshot.firstOrNull { el ->
+            val vid = (el.node.nodeInfo.viewIdResourceName ?: "")
+                .lowercase()
+            vid.contains("tab_switcher") || vid.contains("tabs_button") ||
+                el.label.lowercase().contains("switch or close tabs")
+        } ?: return false
+        GeminiLiveLog.log(
+            "Ad tab close: tabs button index ${tabsButton.index} " +
+                "'${tabsButton.label}'",
+        )
+        performTap(tabsButton, false, "Tabs button")
+        Thread.sleep(700)
+        var grid = captureSnapshot()
+        fun cardFor(host: String?, title: String): SnapshotElement? {
+            if (host == null && title.isBlank()) return null
+            return grid.firstOrNull { el ->
+                val l = el.label.lowercase()
+                (host != null && l.contains(host)) ||
+                    (title.isNotBlank() &&
+                        l.contains(title.lowercase().take(24)))
+            }
+        }
+        val originalCard = cardFor(original.host, original.title)
+        if (originalCard != null) {
+            performTap(originalCard, false, "Original tab card")
+            Thread.sleep(700)
+            val now = currentPageCheckpoint()
+            if (now.host == original.host) {
+                GeminiLiveLog.log(
+                    "Ad tab close: original tab par wapas " +
+                        "(${original.host}), ad tab peeche reh gaya",
+                )
+                // Ad tab bhi saaf karo taake dobara wahi na khule.
+                val snap2 = captureSnapshot()
+                val tabs2 = snap2.firstOrNull { el ->
+                    val vid = (el.node.nodeInfo.viewIdResourceName ?: "")
+                        .lowercase()
+                    vid.contains("tab_switcher") ||
+                        el.label.lowercase()
+                            .contains("switch or close tabs")
+                }
+                if (tabs2 != null) {
+                    performTap(tabs2, false, "Tabs button dobara")
+                    Thread.sleep(700)
+                    grid = captureSnapshot()
+                    val adCard = cardFor(adPage.host, adPage.title)
+                    val closeButtons = grid.filter { el ->
+                        val vid = (el.node.nodeInfo.viewIdResourceName
+                            ?: "").lowercase()
+                        vid.contains("close") ||
+                            el.label.lowercase().contains("close tab")
+                    }
+                    val closeForAd = if (adCard != null) {
+                        closeButtons.minByOrNull { el ->
+                            val dx = el.intRect().left -
+                                adCard.intRect().right
+                            val dy = el.intRect().top -
+                                adCard.intRect().top
+                            dx * dx + dy * dy
+                        }
+                    } else {
+                        null
+                    }
+                    if (closeForAd != null) {
+                        performTap(closeForAd, false, "Ad tab close X")
+                        Thread.sleep(500)
+                        grid = captureSnapshot()
+                        cardFor(original.host, original.title)?.let {
+                            performTap(it, false, "Original tab phir")
+                            Thread.sleep(600)
+                        }
+                    } else {
+                        // Close X na mile to original card tap karke
+                        // grid se bahar, ad tab peeche hi rahega.
+                        cardFor(original.host, original.title)?.let {
+                            performTap(it, false, "Original tab phir")
+                            Thread.sleep(600)
+                        }
+                    }
+                }
+                return currentPageCheckpoint().host == original.host
+            }
+        }
+        // Grid mein original na mile: back karke grid band, caller back.
+        GestureController.performGlobalAction(
+            AccessibilityService.GLOBAL_ACTION_BACK,
+        )
+        Thread.sleep(500)
+        GeminiLiveLog.log(
+            "Ad tab close: original card nahi mila, back fallback",
+        )
+        return false
     }
 
     /**

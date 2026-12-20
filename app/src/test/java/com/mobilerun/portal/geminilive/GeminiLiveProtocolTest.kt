@@ -3481,4 +3481,244 @@ class GeminiLiveProtocolTest {
         assertTrue(GeminiLiveProtocol.selectKnowledge(
             "youtube video download karo").contains("DOWNLOAD PLAYBOOK"))
     }
+
+    // ---- Ad-redirect state machine scenarios (1.1.3) ----
+    private fun cp(host: String, tabs: Int?) =
+        GeminiLiveProtocol.PageCheckpoint(
+            "com.android.chrome", host, host, "Download page", tabs,
+        )
+
+    @Test
+    fun adNewTabClosePhirWahiButtonRetry() {
+        val original = cp("savevideo.example.com", 3)
+        val adTab = cp("popads.example.net", 4)
+        val nav = GeminiLiveProtocol.classifyBrowserNav(
+            original, adTab, listOf("Advertisement"),
+        )
+        assertEquals(GeminiLiveProtocol.BrowserNav.NEW_TAB_AD, nav)
+        var state = GeminiLiveProtocol.AdRedirectState(original = original)
+        assertEquals(
+            GeminiLiveProtocol.AdAction.CLOSE_AD_TAB,
+            GeminiLiveProtocol.nextAdAction(state, nav),
+        )
+        val sig = GeminiLiveProtocol.buttonSignature(
+            "Download", original.host,
+            GeminiLiveProtocol.IntRect(100, 900, 500, 1020),
+        )
+        state = GeminiLiveProtocol.recordAdRecovery(
+            state, adTab.host, sig, "Download",
+        )
+        // Button banned nahi: back ke baad wahi dobara dabana hai.
+        assertTrue(GeminiLiveProtocol.shouldRetrySameButton(state))
+        val msg = GeminiLiveProtocol.adTabRecoveryMessage(
+            state, nav, original.host,
+        )
+        assertTrue(msg.contains("USI working button"))
+        assertTrue(msg.contains("ad sirf ek baar aata hai"))
+        assertTrue(msg.contains("fresh/start se dobara"))
+        // Retry kamyab: failures reset.
+        state = GeminiLiveProtocol.recordRetrySuccess(state)
+        assertFalse(GeminiLiveProtocol.shouldRetrySameButton(state))
+        assertEquals(0, state.failuresOnSite)
+    }
+
+    @Test
+    fun adSameTabRedirectEkBack() {
+        val original = cp("downloader.example.com", 2)
+        val ad = cp("casino-prize.example.xyz", 2)
+        val nav = GeminiLiveProtocol.classifyBrowserNav(
+            original, ad, listOf("Claim your prize"),
+        )
+        assertEquals(
+            GeminiLiveProtocol.BrowserNav.SAME_TAB_REDIRECT_AD, nav,
+        )
+        assertEquals(
+            GeminiLiveProtocol.AdAction.BACK_ONCE,
+            GeminiLiveProtocol.nextAdAction(
+                GeminiLiveProtocol.AdRedirectState(original = original),
+                nav,
+            ),
+        )
+    }
+
+    @Test
+    fun adCountdownWaitSkip() {
+        val original = cp("savevideo.example.com", 1)
+        val ad = cp("ads.example.net", 2)
+        val nav = GeminiLiveProtocol.classifyBrowserNav(original, ad)
+        assertEquals(
+            GeminiLiveProtocol.AdAction.WAIT_COUNTDOWN,
+            GeminiLiveProtocol.nextAdAction(
+                GeminiLiveProtocol.AdRedirectState(original = original),
+                nav, countdownSeconds = 5, popupDismissAvailable = true,
+            ),
+        )
+    }
+
+    @Test
+    fun adDoDafaFailDusriSite() {
+        val original = cp("trap.example.com", 1)
+        var state = GeminiLiveProtocol.AdRedirectState(original = original)
+        repeat(2) {
+            state = GeminiLiveProtocol.recordAdRecovery(
+                state, "popads.example.net", "sig", "Download",
+            )
+        }
+        assertEquals(2, state.failuresOnSite)
+        assertEquals(
+            GeminiLiveProtocol.AdAction.SWITCH_SITE,
+            GeminiLiveProtocol.nextAdAction(
+                state, GeminiLiveProtocol.BrowserNav.NEW_TAB_AD,
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.adTabRecoveryMessage(
+                state, GeminiLiveProtocol.BrowserNav.NEW_TAB_AD,
+                original.host,
+            ).contains("DUSRI SITE"),
+        )
+    }
+
+    @Test
+    fun asalNavigationAdNahi() {
+        val original = cp("google.com", 1)
+        // Same host progress.
+        assertEquals(
+            GeminiLiveProtocol.BrowserNav.SAME_SITE,
+            GeminiLiveProtocol.classifyBrowserNav(
+                original,
+                GeminiLiveProtocol.PageCheckpoint(
+                    "com.android.chrome", "google.com",
+                    "google.com/search?q=video", "Search", 1,
+                ),
+            ),
+        )
+        // Search result site: host badla, ad saboot nahi, kaato mat.
+        assertEquals(
+            GeminiLiveProtocol.BrowserNav.UNKNOWN_NEW_SITE,
+            GeminiLiveProtocol.classifyBrowserNav(
+                original, cp("savevideo.example.com", 1),
+                listOf("Paste link here", "Download MP4 720p"),
+            ),
+        )
+        // Khud open_url: deliberate.
+        assertEquals(
+            GeminiLiveProtocol.BrowserNav.DELIBERATE_NEW_SITE,
+            GeminiLiveProtocol.classifyBrowserNav(
+                original, cp("savevideo.example.com", 2),
+                deliberate = true,
+            ),
+        )
+    }
+
+    @Test
+    fun asalDownloadButtonAdSeAlag() {
+        val real = GeminiLiveProtocol.RealDownloadCandidate(
+            12, "Download",
+            "MP4 720p quality 24 MB video", null,
+        )
+        val ad = GeminiLiveProtocol.RealDownloadCandidate(
+            3, "Download Now",
+            "Sponsored Install play now", null,
+        )
+        assertTrue(GeminiLiveProtocol.realDownloadScore(real) > 0)
+        assertTrue(GeminiLiveProtocol.realDownloadScore(ad) <= 0)
+        assertEquals(
+            12,
+            GeminiLiveProtocol.pickRealDownloadButton(
+                listOf(ad, real),
+            )?.index,
+        )
+    }
+
+    @Test
+    fun pageCheckpointAddressAurTabs() {
+        val elements = listOf(
+            GeminiLiveProtocol.ElementSummary(
+                1, "savevideo.example.com", "EditText", true, false,
+                "com.android.chrome:id/url_bar",
+                GeminiLiveProtocol.IntRect(100, 80, 800, 180),
+            ),
+            GeminiLiveProtocol.ElementSummary(
+                2, "4", "Button", false, false,
+                "com.android.chrome:id/tab_switcher_button",
+                GeminiLiveProtocol.IntRect(850, 80, 950, 180),
+                clickable = true,
+            ),
+        )
+        val detected = GeminiLiveProtocol.detectPageCheckpoint(
+            "com.android.chrome", elements,
+        )
+        assertEquals("savevideo.example.com", detected.host)
+        assertEquals(4, detected.tabCount)
+        assertEquals(
+            "example.com",
+            GeminiLiveProtocol.extractHost(
+                "https://www.example.com/watch?v=1",
+            ),
+        )
+        assertTrue(GeminiLiveProtocol.isAdHost("popads.example.net"))
+        assertFalse(GeminiLiveProtocol.isAdHost("savevideo.example.com"))
+    }
+
+    @Test
+    fun closeAdTabToolDeclaration() {
+        val decls = GeminiLiveProtocol.functionDeclarations()
+        val names = (0 until decls.length()).map {
+            decls.getJSONObject(it).getString("name")
+        }
+        assertTrue(names.contains("close_ad_tab"))
+    }
+
+    @Test
+    fun chromeDownloadYoutubeOfflineMana() {
+        assertTrue(
+            GeminiLiveProtocol.commandPlaceViolation(
+                "Chrome mein jaake ye video download karo",
+                "com.google.android.youtube", "Download",
+            ) != null,
+        )
+        // Chrome ke andar download button theek hai.
+        assertTrue(
+            GeminiLiveProtocol.commandPlaceViolation(
+                "Chrome mein jaake ye video download karo",
+                "com.android.chrome", "Download",
+            ) == null,
+        )
+        // User ne khud YouTube offline bola ho to roko mat.
+        assertTrue(
+            GeminiLiveProtocol.commandPlaceViolation(
+                "YouTube par video offline save karo",
+                "com.google.android.youtube", "Download",
+            ) == null,
+        )
+    }
+
+    @Test
+    fun languageSettingAlagAlag() {
+        assertTrue(GeminiLiveProtocol.languageInstruction("roman_urdu")
+            .contains("Roman Urdu"))
+        assertTrue(GeminiLiveProtocol.languageInstruction("hindi")
+            .contains("Devanagari"))
+        assertTrue(GeminiLiveProtocol.languageInstruction("urdu")
+            .contains("Urdu script"))
+        assertEquals("auto", GeminiLiveProtocol.normalizeLanguage("xyz"))
+        assertTrue(GeminiLiveProtocol.selectKnowledge(
+            "photo ka background remove karo").contains("remove.bg"))
+        assertTrue(GeminiLiveProtocol.selectKnowledge(
+            "chatgpt se image banao prompt likho")
+            .contains("50 lines"))
+    }
+
+    @Test
+    fun playPauseLoopGuard() {
+        assertTrue(GeminiLiveProtocol.mediaToggleBlock(
+            "gana chalao", "Pause", musicActive = true) != null)
+        assertTrue(GeminiLiveProtocol.mediaToggleBlock(
+            "gana chalao", "Play", musicActive = false) == null)
+        assertTrue(GeminiLiveProtocol.mediaToggleBlock(
+            "gana band kar do", "Play", musicActive = false) != null)
+        assertTrue(GeminiLiveProtocol.mediaToggleBlock(
+            "gana band kar do", "Pause", musicActive = true) == null)
+    }
 }
