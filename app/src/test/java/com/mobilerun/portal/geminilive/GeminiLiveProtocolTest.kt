@@ -5238,4 +5238,56 @@ class GeminiLiveProtocolTest {
             GeminiLiveProtocol.processingTextFor("gemini edit", "attach_exact_image"))
         assertTrue(GeminiLiveProtocol.isUrlOrSearchBarTap("Search or type URL", null))
     }
+
+    @Test
+    fun geminiAttachCameraLoopAndEmptyPromptBlocked() {
+        // Attach menu: exact Photos, Camera kabhi nahi.
+        val menu = listOf("Camera", "Photos", "Files")
+        assertEquals(1, GeminiLiveProtocol.pickAttachSourceIndex(menu))
+        assertTrue(GeminiLiveProtocol.isAttachMenuOnScreen(menu))
+        assertTrue(GeminiLiveProtocol.isCameraAttachOption("Camera"))
+        assertTrue(GeminiLiveProtocol.isCameraAttachOption("Take photo"))
+        assertTrue(!GeminiLiveProtocol.isCameraAttachOption("Photos"))
+        assertEquals(-1, GeminiLiveProtocol.pickAttachSourceIndex(
+            listOf("Camera", "Files", "Drive")))
+        assertEquals(0, GeminiLiveProtocol.pickAttachSourceIndex(
+            listOf("Gallery", "Camera")))
+        // Photo ho chuki, edit task: camera reopen loop roka.
+        val task = "selfie lo phir Gemini mein clothes change karo"
+        assertTrue(GeminiLiveProtocol.cameraReopenBlock(
+            task, "com.motorola.camera2 Camera", 1, 1,
+        )?.contains("CAMERA LOOP ROKA") == true)
+        assertTrue(GeminiLiveProtocol.cameraReopenBlock(
+            task, "com.motorola.camera2 Camera", 0, 1) == null)
+        assertTrue(GeminiLiveProtocol.cameraReopenBlock(
+            "dobara photo lo gemini edit", "camera", 1, 1) == null)
+        assertTrue(GeminiLiveProtocol.cameraReopenBlock(
+            task, "com.google.android.apps.bard Gemini", 1, 1) == null)
+        // Khaali prompt: hint text content nahi, attachment ke sath
+        // bhi prompt lazmi.
+        assertTrue(GeminiLiveProtocol.isComposerHintText("Ask Gemini"))
+        assertTrue(GeminiLiveProtocol.isComposerHintText(""))
+        assertTrue(!GeminiLiveProtocol.isComposerHintText(
+            "Edit the attached photo: change clothes"))
+        assertTrue(GeminiLiveProtocol.sendPreVerifyBlock(
+            task, listOf("Ask Gemini"),
+            listOf("Remove attachment", "Send"), "Send",
+            hasCapturedPhoto = true,
+        )?.contains("prompt khaali") == true)
+        assertTrue(GeminiLiveProtocol.sendPreVerifyBlock(
+            task, listOf("Ask Gemini"), listOf("Send"), "Send",
+            hasCapturedPhoto = false,
+        ) != null)
+        assertTrue(GeminiLiveProtocol.sendPreVerifyBlock(
+            task,
+            listOf("Edit the attached photo: change only clothes"),
+            listOf("Remove attachment", "Send"), "Send",
+            hasCapturedPhoto = true,
+        ) == null)
+        // Send har tap raste par pehchana jaye.
+        assertTrue(GeminiLiveProtocol.isSendTapTarget("Send", null))
+        assertTrue(GeminiLiveProtocol.isSendTapTarget(
+            "", "com.google.android.apps.bard:id/send_button"))
+        assertTrue(!GeminiLiveProtocol.isSendTapTarget("Photos", null))
+    }
 }

@@ -276,6 +276,7 @@ class GeminiLiveService : Service() {
     @Volatile private var lastEnterAtMs = 0L
     @Volatile private var photoTaskKey = ""
     @Volatile private var photoCountThisTask = 0
+    @Volatile private var finishingGeminiAttach = false
     // App the current task belongs to; a browser redirect away from it
     // (ad click) auto-recovers with press_back. Null = unknown, no recovery.
     @Volatile private var expectedPackage: String? = null
@@ -4031,6 +4032,82 @@ class GeminiLiveService : Service() {
                         )
                         return takePhoto()
                     }
+                }
+            }
+            // Attach-menu Camera + send bypass HAR tap raste par:
+            // model tap_by_label('Camera') se Gemini menu mein
+            // Camera daba kar loop banata tha, aur tap_by_label
+            // ('Send') se khaali prompt bhej deta tha. Dono code
+            // khud deterministic raste par le jata hai.
+            if (name in setOf("tap_by_label", "tap_element", "tap") &&
+                !finishingGeminiAttach
+            ) {
+                val snap = snapOnce
+                val target = when (name) {
+                    "tap_by_label" -> GeminiLiveProtocol.resolveLabel(
+                        args.optString("label", ""), summaries(snap),
+                    )?.let { t -> snap.firstOrNull { it.index == t.index } }
+                    "tap_element" -> snap.firstOrNull {
+                        it.index == args.optInt("index", -1)
+                    }
+                    else -> {
+                        val tx = GeminiLiveProtocol.relativeToPixel(
+                            args.optInt("x"), screenW,
+                        )
+                        val ty = GeminiLiveProtocol.relativeToPixel(
+                            args.optInt("y"), screenH,
+                        )
+                        snap.firstOrNull {
+                            val r = it.intRect()
+                            tx in r.left..r.right && ty in r.top..r.bottom
+                        }
+                    }
+                }
+                val instr = taskInstruction.ifBlank { lastUserInstruction }
+                val labels = snap.map { it.label }
+                val pkgNow = currentPackage()?.lowercase().orEmpty()
+                val attachContext =
+                    GeminiLiveProtocol.isAttachMenuOnScreen(labels) ||
+                        pkgNow.contains("bard") ||
+                        pkgNow.contains("chatgpt") ||
+                        pkgNow.contains("googlequicksearchbox")
+                if (target != null && attachContext &&
+                    GeminiLiveProtocol.isCameraAttachOption(target.label) &&
+                    (GeminiLiveProtocol.isPhotoAttachTask(instr) ||
+                        GeminiLiveProtocol.isAiEditOrPromptTask(instr) ||
+                        photoCountThisTask > 0)
+                ) {
+                    GeminiLiveLog.log(
+                        "Attach Camera guard: $name '${target.label}' " +
+                            "roka, exact Photos deterministic",
+                    )
+                    finishingGeminiAttach = true
+                    try {
+                        val prompt = GeminiLiveProtocol
+                            .geminiEditPromptFor(instr, "")
+                        return if (selectPhotosAndUpload("photo")) {
+                            finishGeminiAttach(prompt, "photo")
+                        } else {
+                            "CAMERA OPTION ROKA: photo pehle se hai, " +
+                                "attachment mein sirf Photos/Gallery. " +
+                                "attach_exact_image('gemini') call karo."
+                        }
+                    } finally {
+                        finishingGeminiAttach = false
+                    }
+                }
+                if (target != null &&
+                    !target.node.nodeInfo.isEditable &&
+                    GeminiLiveProtocol.isSendTapTarget(
+                        target.label,
+                        target.node.nodeInfo.viewIdResourceName,
+                    )
+                ) {
+                    GeminiLiveLog.log(
+                        "Send gate: $name '${target.label}' tap_send " +
+                            "pre-verify se guzrega",
+                    )
+                    return tapSend()
                 }
             }
             // Platform guard har raste par (1.2.6): YT download
@@ -9494,6 +9571,64 @@ class GeminiLiveService : Service() {
      * Pehle zero-permission branch model ko instructions de kar
      * chhod deta tha, wahi atakne ki wajah thi.
      */
+    /**
+     * Attach menu se exact Photos/Gallery select + picker se exact
+     * photo. Camera option kabhi tap nahi hota. Menu pehle se khula
+     * ho to seedha Photos, warna "+" phir menu ka wait phir Photos.
+     */
+    private fun selectPhotosAndUpload(fileName: String): Boolean {
+        fun labelsNow(): Pair<List<SnapshotElement>, List<String>> {
+            val snap = runCatching { captureSnapshotFresh() }
+                .getOrDefault(emptyList())
+            return snap to snap.map { it.label }
+        }
+        var (snap, labels) = labelsNow()
+        if (!GeminiLiveProtocol.isAttachMenuOnScreen(labels) &&
+            GeminiLiveProtocol.pickAttachSourceIndex(labels) < 0
+        ) {
+            tapLabelExact("+") || tapLabelExact("Add image") ||
+                tapLabelExact("Upload image") ||
+                tapLabelExact("Attach")
+            val deadline = System.currentTimeMillis() + 4000
+            while (System.currentTimeMillis() < deadline) {
+                sleepCancellable(400)
+                val r = labelsNow(); snap = r.first; labels = r.second
+                if (GeminiLiveProtocol.isAttachMenuOnScreen(labels) ||
+                    GeminiLiveProtocol.pickAttachSourceIndex(labels) >= 0
+                ) break
+            }
+        }
+        val idx = GeminiLiveProtocol.pickAttachSourceIndex(labels)
+        if (idx < 0) {
+            GeminiLiveLog.log(
+                "Attach menu: Photos/Gallery nahi mila, Camera " +
+                    "nahi dabayenge. labels=" +
+                    labels.filter { it.isNotBlank() }.take(12),
+            )
+            return false
+        }
+        GeminiLiveLog.log(
+            "Attach menu: exact '${labels[idx]}' select, Camera band",
+        )
+        tapElement(snap[idx].index, false, labels[idx])
+        sleepCancellable(1200)
+        val up = uploadFile(fileName.ifBlank { "photo" })
+        GeminiLiveLog.log("Attach picker upload: $up")
+        sleepCancellable(800)
+        // Picker mein Add/Done confirm ho to wahi, Camera kabhi nahi.
+        val (snap2, labels2) = labelsNow()
+        val confirmIdx = labels2.indexOfFirst {
+            it.trim().lowercase() in setOf("add", "done", "select", "open")
+        }
+        if (confirmIdx >= 0 &&
+            GeminiLiveProtocol.pickAttachSourceIndex(labels2) < 0
+        ) {
+            tapElement(snap2[confirmIdx].index, false, labels2[confirmIdx])
+            sleepCancellable(800)
+        }
+        return true
+    }
+
     private fun finishGeminiAttach(promptText: String, fileName: String): String {
         fun previewNow(): Boolean {
             val snap = runCatching { captureSnapshotFresh() }
@@ -9516,12 +9651,12 @@ class GeminiLiveService : Service() {
             attached = previewNow()
         }
         if (!attached) {
-            tapLabelExact("+") || tapLabelExact("Gallery") ||
-                tapLabelExact("Upload image") ||
-                tapLabelExact("Add image") || tapLabelExact("Photos")
-            sleepCancellable(1000)
-            uploadFile(fileName.ifBlank { "photo" })
-            sleepCancellable(1000)
+            // "+" menu khulta hai jisme Camera / Photos / Files hote
+            // hain. Pehle code menu khol kar seedha uploadFile chalata
+            // tha, Photos select hi nahi hota tha, model Camera daba
+            // deta tha aur Gemini-camera loop ban jata tha. Ab exact
+            // Photos/Gallery code khud tap karta hai, Camera kabhi nahi.
+            attached = selectPhotosAndUpload(fileName)
             val d2 = System.currentTimeMillis() + 5000
             while (!attached && System.currentTimeMillis() < d2) {
                 sleepCancellable(500)
@@ -9533,25 +9668,41 @@ class GeminiLiveService : Service() {
                 "prompt/send nahi kiya. Fresh screen dekho, dobara " +
                 "photo mat lo, attach_exact_image('gemini') ek dafa phir."
         }
-        var typed = typeText(promptText, false, true)
+        val prompt = promptText.ifBlank {
+            GeminiLiveProtocol.geminiEditPromptFor(
+                taskInstruction.ifBlank { lastUserInstruction }, "",
+            )
+        }
+        var typed = typeText(prompt, false, true)
         sleepCancellable(600)
         val promptVisible = allElementTexts().any {
-            it.contains(promptText.take(24), ignoreCase = true)
+            it.contains(prompt.take(24), ignoreCase = true)
         }
         if (!promptVisible) {
             // Clipboard paste fallback, phir verify.
             runCatching {
                 val cm = getSystemService(ClipboardManager::class.java)
-                cm?.setPrimaryClip(ClipData.newPlainText("prompt", promptText))
+                cm?.setPrimaryClip(ClipData.newPlainText("prompt", prompt))
             }
-            pasteIntoField(promptText)
+            pasteIntoField(prompt)
             sleepCancellable(600)
             typed += " +paste-fallback"
+        }
+        val promptReady = allElementTexts().any {
+            it.contains(prompt.take(24), ignoreCase = true)
+        }
+        if (!promptReady) {
+            GeminiLiveLog.log(
+                "Gemini finish: prompt verify nahi hua, send ROKA",
+            )
+            return "ATTACH HO GAYA lekin PROMPT VERIFY NAHI HUA: " +
+                "khaali prompt send nahi kiya. Prompt likh kar " +
+                "verify karo, phir tap_send. Photo dobara mat lo."
         }
         val sent = tapSend()
         sleepCancellable(900)
         val stillThere = allElementTexts().any {
-            it.contains(promptText.take(24), ignoreCase = true)
+            it.contains(prompt.take(24), ignoreCase = true)
         }
         val sent2 = if (stillThere) tapSend() else ""
         GeminiLiveLog.log(
@@ -10887,6 +11038,23 @@ class GeminiLiveService : Service() {
                 }
         }
         val pkg = app.packageName
+        GeminiLiveProtocol.cameraReopenBlock(
+            instr, pkg + " " + app.label, photoCountThisTask,
+            GeminiLiveProtocol.requestedPhotoCount(instr),
+        )?.let { block ->
+            GeminiLiveLog.log("Camera reopen guard: $block")
+            if (!finishingGeminiAttach) {
+                finishingGeminiAttach = true
+                try {
+                    return shareLatestImage(
+                        "gemini", "", "", exactPhotoOnly = true,
+                    )
+                } finally {
+                    finishingGeminiAttach = false
+                }
+            }
+            return block
+        }
         if (GeminiLiveProtocol.shouldBlockOwnApp(
                 pkg, packageName, taskInstruction,
             )

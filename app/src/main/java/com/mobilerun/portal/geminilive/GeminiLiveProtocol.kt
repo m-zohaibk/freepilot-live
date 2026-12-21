@@ -5273,6 +5273,94 @@ object GeminiLiveProtocol {
         return null
     }
 
+
+    /** Composer hint text asal prompt NAHI hai: "Ask Gemini" ko
+     *  content samajh kar khaali prompt send ho jata tha. */
+    fun isComposerHintText(text: String): Boolean {
+        val t = text.trim().lowercase().trimEnd('.', '…')
+        if (t.isEmpty()) return true
+        return t in setOf(
+            "ask gemini", "ask anything", "message", "type a message",
+            "type here", "enter a prompt", "enter prompt", "prompt",
+            "message chatgpt", "ask chatgpt", "search", "type to search",
+            "likho", "message likho", "add a caption", "caption",
+            "what do you want to create", "describe your image",
+        ) || t.startsWith("ask gemini ") || t.startsWith("message ")
+            && t.length < 24
+    }
+
+    /** Attach menu mein Camera option: photo pehle se li hui ho to
+     *  ye dobara camera kholta hai, wahi Gemini-camera loop tha. */
+    fun isCameraAttachOption(label: String): Boolean {
+        val t = label.trim().lowercase()
+        return t in setOf(
+            "camera", "take photo", "take a photo", "take picture",
+            "take a picture", "record video", "camera se photo",
+            "tasveer lo",
+        )
+    }
+
+    /** Attach source sirf exact Photos/Gallery. Camera kabhi nahi,
+     *  Files/Drive bhi nahi jab photo attach karni ho. */
+    fun pickAttachSourceIndex(labels: List<String>): Int {
+        val exact = listOf(
+            "photos", "gallery", "photo gallery", "google photos",
+            "photo picker", "images", "media",
+        )
+        for (want in exact) {
+            val i = labels.indexOfFirst {
+                it.trim().lowercase() == want
+            }
+            if (i >= 0) return i
+        }
+        return -1
+    }
+
+    fun isAttachMenuOnScreen(labels: List<String>): Boolean {
+        val low = labels.map { it.trim().lowercase() }
+        val hasCamera = low.any { isCameraAttachOption(it) }
+        val hasPhotos = pickAttachSourceIndex(labels) >= 0
+        return hasCamera && hasPhotos
+    }
+
+    /** Photo li ja chuki aur kaam edit/attach hai to camera dobara
+     *  kholna loop hai. User khud dobara/nayi photo bole to allowed. */
+    fun cameraReopenBlock(
+        instruction: String,
+        appNameOrPkg: String,
+        photosTaken: Int,
+        photosWanted: Int,
+    ): String? {
+        val app = appNameOrPkg.lowercase()
+        if (!app.contains("camera") && !app.contains("kemra")) return null
+        if (photosTaken < photosWanted || photosTaken <= 0) return null
+        val t = instruction.lowercase()
+        val wantsAgain = listOf(
+            "dobara photo", "phir photo", "nayi photo", "new photo",
+            "another photo", "ek aur photo", "retake",
+        ).any { t.contains(it) }
+        if (wantsAgain) return null
+        val editTask = isPhotoAttachTask(instruction) ||
+            isAiEditOrPromptTask(instruction) ||
+            t.contains("gemini") || t.contains("attach")
+        if (!editTask) return null
+        return "CAMERA LOOP ROKA: is task ki photo ho chuki hai " +
+            "($photosTaken/$photosWanted), camera dobara nahi khulega. " +
+            "Wahi photo attach_exact_image('gemini') se attach karo, " +
+            "attachment menu mein sirf Photos/Gallery, Camera kabhi nahi."
+    }
+
+    fun isSendTapTarget(label: String, viewId: String?): Boolean {
+        val l = label.trim().lowercase()
+        val v = (viewId ?: "").lowercase()
+        return l in setOf(
+            "send", "bhejo", "send message", "submit", "post",
+            "[icon:send]", "icon:send",
+        ) || l.contains("[icon:send]") ||
+            v.contains("send_button") || v.contains("sendbutton") ||
+            v.endsWith(":id/send") || v.contains("composer_send")
+    }
+
     fun sendPreVerifyBlock(
         instruction: String,
         fieldTexts: List<String>,
@@ -5281,7 +5369,7 @@ object GeminiLiveProtocol {
         hasCapturedPhoto: Boolean,
     ): String? {
         val content = fieldTexts.map { it.trim() }
-            .filter { it.isNotEmpty() }
+            .filter { it.isNotEmpty() && !isComposerHintText(it) }
         val attached = hasAttachmentIndicator(screenLabels)
         if (isPhotoAttachTask(instruction) && hasCapturedPhoto &&
             !attached
@@ -5290,6 +5378,16 @@ object GeminiLiveProtocol {
                 "nahi hui (screen par attachment nahi dikha). " +
                 "Pehle attach_exact_image ya '+'/Gallery (Photo Picker) se " +
                 "photo attach karo, attachment dikhe tab send."
+        }
+        if (content.isEmpty() && attached &&
+            (isAiEditOrPromptTask(instruction) ||
+                isPhotoAttachTask(instruction))
+        ) {
+            return "SEND PRE-VERIFY ROKA: photo attach hai lekin " +
+                "prompt khaali hai. Attachment ke sath ~10 lines ka " +
+                "detailed prompt lazmi " +
+                "hai, khaali send kabhi nahi. Pehle prompt likho, " +
+                "verify karo, phir send."
         }
         if (content.isEmpty() && isAiEditOrPromptTask(instruction)) {
             return "SEND PRE-VERIFY ROKA: prompt box khali hai! Gemini/AI " +
