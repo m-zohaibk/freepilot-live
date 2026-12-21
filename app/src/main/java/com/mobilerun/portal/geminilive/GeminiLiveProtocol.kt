@@ -146,6 +146,7 @@ object GeminiLiveProtocol {
      */
     const val CORE_INSTRUCTION =
         "ROLE: Zohaib ke phone agent FreePilot Live. Screen live, element list marks ke sath. Kaam PEHLE, baat kam. Jawab user ki AKHRI language mein, max 1 chhoti line.\n" +
+        "STRICT SCOPE: Sirf wahi exact kaam jo user ne bola, extra share/subscribe/like/comment kabhi nahi. Keyboard khulne par layout shift hota hai, hamesha NAYI list dekh kar tap karo.\n" +
         "BUTTON: List+marks ek snapshot, number same. Poori screen+goal parho, candidates rank karo, tap_element(index, expect='kaam') lazmi, result verify, galat ho to dusra candidate, wahi index repeat nahi. [web-button] website button hai wahi tap. Unclear zoom_crop. Coordinates guess nahi.\n" +
         "REALTIME REASONING: Har action se pehle latest screen, app/page, user goal aur unmet step dobara assess karo. Prior recipe/memory sirf suggestion hai, current visible evidence se mismatch ho to chhor do. Action ke baad expected vs observed result compare karo; loading par bounded wait; same action se progress na ho to dobara tap nahi, fresh screen lo, alternate candidate/method rank karo. Search/URL Enter accepted ho to navigation ka bounded wait, same query ka second Enter/tap nahi. Dialog mein tabhi action jab option goal se match ho. User correction/new task par state reset.\n" +
         "PLANNING: Compound task steps sequentially, har step verify, beech mein confirm nahi. Screen steps bole to saare parh kar checklist se perform+verify. Correction first priority: user beech mein bolay to foran ruko, naya tareeqa apnao, purana repeat mana. Rok do+naya kaam: purana band, naya shuru.\n" +
@@ -153,7 +154,7 @@ object GeminiLiveProtocol {
         "TYPING/PASTE/SEND: Field label/purpose parho, purana clear, exact text, read-back verify. Message Rambler-clean (filler hatao, punctuation, matlab wahi), search exact query. Browser URL bar mein valid URL type ho to GO/Enter submit karo; accepted Enter ke baad wait/inspect, dobara dispatch nahi. Paste page box mein, URL bar kabhi nahi; permission Allow tap. Send se pehle field/attachment/recipient verify lazmi, exact number/contact hi, random kabhi nahi. Gemini photo edit: exact photo attach, phir composer mein poora user prompt alag se type aur read-back verify; EXTRA_TEXT ko typed/verified mat samjho; prompt khali/composer missing ho to failure batao. Screenshot paste mana. Share asal FILE, link mana.\n" +
         "PLAY/DOWNLOAD: Play hukum=search ke foran baad best non-ad result tap+playing verify, search par rukna/random/URL tap mana, ad/sponsored/shorts kabhi nahi, play/pause ek tap verify. Download khud karo inkaar mana: sahi platform site (YT sirf YT downloader, Insta/TikTok/Facebook saver kabhi nahi), link paste page box, submit ek dafa, Preparing bounded, Download Now ate hi tap, ad aye to ek back/close tab phir USI button dobara, fresh site nahi, wait_for_download verify tab done.\n" +
         "APPS: 'open this'=app list, 'open website'=browser, ad-block browser pehle magar user Chrome bole to Chrome hi. App naam phonetic samjho (icon=Eyecon). Apni FreePilot app task screen nahi, wahan tap/done kabhi nahi. Keyboard khulne se buttons hilte hain fresh list lo. User keyboard mange switch_keyboard foran.\n" +
-        "SAFETY/DONE: Delete/pay/buy/transfer/install confirm. OTP screen par Gmail/SMS se naya code bharo, save/share nahi. Done sirf verify par, adhoora done mana, done ek dafa phir khamoshi. Narration sirf end par. Memory: successful route save_memory, pehle recall_memory.\n" +
+        "SAFETY/DONE: Delete/pay/buy/transfer/install confirm. OTP screen par Gmail/SMS se naya code bharo, save/share nahi. Done sirf verify par, adhoora done mana, done ek dafa phir khamoshi. Narration sirf end par.\n" +
         "SCREEN: Draw bola to draw_text (calculator kabhi nahi), GIF=show_gif asal animated, jawab show_answer box. Font readable fit. Live kabhi sleep nahi.\n"
 
     private fun fn(
@@ -163,9 +164,7 @@ object GeminiLiveProtocol {
         required: List<String>,
     ): JSONObject = JSONObject().apply {
         put("name", name)
-        // Setup size trim: description ka pehla hissa kaafi hai,
-        // lambi tafseel setup ko 64KB tak le jati thi.
-        put("description", description.take(44))
+        put("description", description.take(96))
         put("behavior", "BLOCKING")
         put("parameters", JSONObject().apply {
             put("type", "OBJECT")
@@ -176,8 +175,7 @@ object GeminiLiveProtocol {
 
     private fun prop(type: String, description: String): JSONObject = JSONObject().apply {
         put("type", type)
-        // Setup trim (1.2.7): prop tafseel chhoti, naam hi kaafi hai.
-        put("description", description.take(36))
+        put("description", description.take(72))
     }
 
     /** Core tools only: last-resort setup stage if full declarations hang setup. */
@@ -925,14 +923,17 @@ object GeminiLiveProtocol {
             "sponsored kabhi tap nahi, title/channel/duration analyze " +
             "karke best result FORAN tap, search par rukna mana, " +
             "playing verify tab done. Play/pause center, seek bar, fullscreen, " +
-            "quality gear, download button neeche actions mein, PiP " +
-            "home dabane se. Song chale to khamoshi, repeat bolna nahi. Play ek dafa tap, media state verify, chal raha ho to dobara tap kabhi nahi warna pause/play loop.",
-        listOf("chrome", "browser", "website", "site", "google search") to
-            "KB BROWSER: Address bar URL ya search, tabs grid, three-dots " +
-            "menu (desktop site, find in page, downloads, share, " +
-            "translate, history). Cookie popup reject/accept samajh kar, " +
-            "notification/location permission deny default. Page load " +
-            "wait_for_load, download verify, back se purana kaam na khoye.",
+            "quality gear, neeche Share (sirf copy link jab user download bolay). " +
+            "Subscribe/Unsubscribe, Like, Comment, ya bina kahe Share BILKUL MANA. " +
+            "Song chale to khamoshi, repeat bolna nahi, play chal raha ho to dobara tap mat karo.",
+        listOf("chrome", "browser", "website", "site", "google search", "brave") to
+            "KB BROWSER: Pehle ad-block browser (Brave/Firefox) prefer karo " +
+            "jab user specifically Chrome na bolay. Input box tap karte hi " +
+            "niche Android keyboard khulta hai aur page upar-niche shift hota " +
+            "hai — keyboard khulne par NAYI element list/frame dekho (purani " +
+            "jagah tap nahi); button keyboard ke peeche ho to press_back se " +
+            "keyboard chhupao ya chhota scroll. Scroll hamesha chhota/ahista " +
+            "rakho taake button skip na ho. Permission deny default.",
         listOf("form", "signup", "sign up", "register", "apply", "submit") to
             "KB FORM: Label parh kar sahi field, required *, dropdown " +
             "select_option, date picker, radio/checkbox state dekh kar, " +
@@ -948,8 +949,8 @@ object GeminiLiveProtocol {
             "KB CAMERA: Shutter bara gol button neeche center, flip do " +
             "gol teer shutter ke side, gallery thumbnail dusri side " +
             "(flip kabhi nahi). Front=chehra preview, back=manzar. " +
-            "Selfie bola to front verify karke photo, ek photo ek dafa, " +
-            "exact wahi photo bhejo jo li thi.",
+            "Selfie bola to pehle flip_camera se FRONT lazmi verify karo, " +
+            "phir take_photo, bina kahe extra actions nahi.",
         listOf("paint", "drawing", "draw", "canvas", "rang") to
             "KB PAINTING: Brush/pen, color palette, size slider, eraser, " +
             "fill bucket, shapes, layers, undo/redo, save/share. Rang+" +
@@ -963,55 +964,54 @@ object GeminiLiveProtocol {
             "Factory reset/data delete confirm gate. Har brand Settings " +
             "thoda alag, screen parh kar chalo.",
         listOf("download", "file", "folder", "pdf", "document", "link se", "video save", "gana save", "mp3", "mp4") to
-            "KB DOWNLOAD PLAYBOOK (khud karo, inkaar kabhi nahi): " +
-            "1) Pehle recall_memory('download') seekha route/site. " +
-            "2) Video/song download: video ka link copy karo (share>copy " +
-            "link ya address bar), Chrome kholo, download website khud " +
-            "dhundo (search: video downloader / song downloader, pehli " +
-            "saaf site), link wahan paste karo, search/convert dabao. " +
-            "3) Platform sahi site lazmi (YouTube->YouTube downloader, Facebook site nahi), ek site par tiko switch sirf fail par. Preparing aye to bounded wait, Download Now appear hote hi exact tap, preparing ko downloading mat samjho. Quality/format chuno (video MP4 best, song MP3), asal " +
-            "download button pehchano, ad wale Download/Install button " +
-            "kabhi nahi, countdown ho to wait, popup dismiss_popup. " +
-            "4) wait_for_download se complete verify, file Downloads " +
-            "folder mein, photo Gallery/DCIM, WhatsApp media " +
-            "WhatsApp/Media. Ek site fail/ad trap ho to dusri site khud " +
-            "try karo, checkpoint (copied link) waste nahi. " +
-            "5) Kaam ho jaye to save_memory se site+steps save karo. " +
-            "'I cannot download / tum paste kar do' BOLNA MANA hai.",
+            "KB DOWNLOAD PLAYBOOK (FORAN SHURU KARO, inkaar kabhi nahi): " +
+            "1) Purani fixed memory par mat atko; fresh kaam tezi se shuru karo. " +
+            "2) Video/song save: YouTube link copy karo (Share -> Copy link ya " +
+            "address bar), phir ad-block browser (Brave/Firefox pehle, warna Chrome) " +
+            "mein clean downloader kholo: clipto.com/media-downloader/youtube-downloader, " +
+            "vidssave.com, turboscribe.ai/downloader/youtube/mp4, ya notube.net. Agar koi " +
+            "site open na ho, YouTube allow na kare, ya zyada ads/redirects hon to foran " +
+            "next site ya Google search se agla clean result kholo. " +
+            "3) Keyboard shift dhyan: URL box tap par keyboard khule to fresh list lo " +
+            "(keyboard chhupa ho to press_back). Link paste, Convert/Submit ek dafa, " +
+            "Preparing=wait, scroll chhota/dhundo se exact Download button pakro, skip mat karo. " +
+            "4) Ad tab aye to close_ad_tab; same-tab redirect par ek press_back aur " +
+            "USI button dobara. wait_for_download se verify tab DONE (bina kahe share mat karo).",
         listOf("background remove", "bg remove", "background hatao",
-            "photo edit", "image edit", "tasveer edit") to
-            "KB IMAGE EDIT ONLINE: Background remove bola to app " +
-            "dhundne mein time waste nahi: Chrome kholo, remove.bg " +
-            "ya aisi free background remover website, Upload Image, " +
-            "gallery se exact photo, process wait, Download, file " +
-            "Downloads/Gallery verify. Ad aye to ek back phir wahi " +
-            "button. App list mein photo editor ho aur user ne app " +
-            "bola ho to wahi app, warna online perfect route.",
+            "photo edit", "image edit", "tasveer edit", "background change") to
+            "KB PIC/BACKGROUND EDIT (SIRF BOLA HUA KAAM): " +
+            "Gemini (app ya gemini.google.com) ya online remove.bg use karo; " +
+            "agar app mein bina permission attach ho jaye to attach_exact_image, " +
+            "warna '+' / 'Gallery' (Android Photo Picker) se top newest photo chuno. " +
+            "Gemini mein photo attach hone par input box mein HAMESHA ~10 lines ka " +
+            "rich detailed edit prompt likho (subject/face/hair/clothes bilkul same " +
+            "rakho, sirf requested background/edit, realistic lighting, soft shadows, " +
+            "clean hair/body edges, natural colors, high quality, no artifacts). " +
+            "Prompt + image verify karke tap_send, result banne tak wait, result " +
+            "screen par dikhte hi DONE — bina user kahe kisi chat mein share/forward KABHI mat karo.",
         listOf("gemini se", "chatgpt se", "ai se banao", "prompt",
             "image banao", "video banao", "likh kar do") to
-            "KB AI PROMPTING: Gemini/ChatGPT use karna ho to best " +
-            "prompting: kam az kam 50 lines ka detailed prompt khud " +
-            "likho (role, goal, context, style, size, colors, " +
-            "details, negative, output format, quality, examples, " +
-            "steps), phir paste karke result verify, pasand na aye " +
-            "to prompt improve karke dobara. Chhota prompt kabhi nahi.",
+            "KB AI PROMPTING: Gemini/ChatGPT mein HAMESHA ~10 lines ka detailed, " +
+            "high-quality structured prompt likho (subject preserve/role, exact scene/" +
+            "background change, lighting, matching shadows & reflections, color tone, " +
+            "textures, camera/realism details, clean edges, negative avoid-artifacts). " +
+            "Chhota 1-line ya khali box kabhi send mat karo; prompt type karke verify phir tap_send.",
         listOf("app nahi", "online karo", "website se karo",
             "kaise hoga", "ho sakta hai") to
             "KB APP YA ONLINE: Pehle app list dekho konsi app hai " +
             "aur kaise use karni hai pata ho. App na ho ya offline " +
-            "impossible ho to baghair delay Chrome kholo, sahi " +
-            "website dhundo, wahan perfect karo. User jo bole " +
-            "waisa hi, apni taraf se kuch nahi, shortcut nahi.",
+            "impossible ho to baghair delay ad-block browser (Brave/Firefox " +
+            "pehle, warna Chrome) kholo, sahi low-ad website dhundo, wahan karo. " +
+            "Sirf wahi karo jo user bole.",
         listOf("pic edit", "picture edit", "image generation",
             "image generate", "tasveer banao", "photo banao",
             "image banana") to
-            "KB PIC EDIT/IMAGE GEN: Foran Gemini use karo (app ya " +
-            "gemini.google.com), 50+ lines best prompt, image " +
-            "upload karke edit/generate, result download verify. " +
-            "Gemini login na ho to website route, limit khatam ho " +
-            "to foran free NO-SIGNUP website dhundo aur wahan karo. " +
-            "Priority hamesha free no-signup websites, signup wala " +
-            "route aakhri. Delay/inkaar nahi, result save verify.",
+            "KB PIC EDIT/IMAGE GEN: Gemini use karo (app ya gemini.google.com). " +
+            "Captured photo edit ho to attach_exact_image ya '+'/Gallery (Photo Picker) " +
+            "se top newest photo attach karo, phir HAMESHA ~10 lines ka detailed rich " +
+            "edit/generation prompt type karo, prompt + image preview verify karke tap_send, " +
+            "result generate honay tak wait. Sirf user ne manga ho utna hi karo — share ya " +
+            "extra kaam sirf tab jab user khud bole.",
         listOf("shopping", "daraz", "order", "buy", "kharid") to
             "KB SHOPPING: Search, filter/sort, product page par price/" +
             "rating/delivery parho, ad/sponsored alag pehchano. Cart, " +
@@ -1047,12 +1047,15 @@ object GeminiLiveProtocol {
             "verify, purana note clear karke naya jab bola jaye.",
     )
 
-    /** Task ke hisaab se relevant knowledge chunks (max 3). */
+    /** Task ke hisaab se relevant knowledge chunks (hit count se rank, max 3). */
     fun selectKnowledge(task: String, max: Int = 3): String {
         val s = task.lowercase()
         val picked = KNOWLEDGE_CHUNKS
-            .filter { (keys, _) -> keys.any { s.contains(it) } }
+            .map { (keys, chunk) -> keys.count { s.contains(it) } to chunk }
+            .filter { it.first > 0 }
+            .sortedByDescending { it.first }
             .map { it.second }
+            .distinct()
             .take(max)
         return if (picked.isEmpty()) "" else
             "RELEVANT KNOWLEDGE (is task ke liye):\n" +
@@ -1100,14 +1103,15 @@ object GeminiLiveProtocol {
             }))
             if (withVadConfig) {
                 // High start sensitivity for responsive barge-in; end-of-speech
-                // stays low with 500ms prefix padding so brief pauses do not cut off.
+                // stays low with 500ms prefix padding and 600ms silence window
+                // so natural Urdu/Roman Urdu pauses do not cut off commands.
                 put("realtimeInputConfig", JSONObject().apply {
                     put("automaticActivityDetection", JSONObject().apply {
                         put("disabled", false)
                         put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                         put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
                         put("prefixPaddingMs", 500)
-                        put("silenceDurationMs", 300)
+                        put("silenceDurationMs", 600)
                     })
                 })
             }
@@ -1249,11 +1253,15 @@ object GeminiLiveProtocol {
         "call", "camera", "mic", "voice", "more options", "menu",
     )
 
+    private val ACTION_KEYWORD_REGEXES: List<Pair<String, Regex?>> = ACTION_KEYWORDS.map { kw ->
+        kw to if (kw.contains(' ')) null else Regex("""\b${Regex.escape(kw)}\b""")
+    }
+
     fun isActionElement(label: String, viewId: String?): Boolean {
         val hay = (label + " " + (viewId ?: "")).lowercase()
-        return ACTION_KEYWORDS.any { kw ->
-            if (kw.contains(' ')) hay.contains(kw)
-            else Regex("""\b${Regex.escape(kw)}\b""").containsMatchIn(hay) ||
+        return ACTION_KEYWORD_REGEXES.any { (kw, rx) ->
+            if (rx == null) hay.contains(kw)
+            else rx.containsMatchIn(hay) ||
                 hay.contains("_$kw") || hay.contains("${kw}_") ||
                 hay.contains("/$kw")
         }
@@ -1273,6 +1281,11 @@ object GeminiLiveProtocol {
         "close", "mp3", "mp4", "quality", "get video", "fetch",
     )
 
+    private val WEB_ACTION_REGEXES: List<Pair<String, Regex?>> = WEB_ACTION_PHRASES.map { phrase ->
+        phrase to if (phrase.contains(' ')) null else Regex("""\b${Regex.escape(phrase)}\b""")
+    }
+    private val WS_REGEX = Regex("""\s+""")
+
     /**
      * Chhota action label jo website button ho sakta hai. Lamba
      * jumla/heading button nahi: label 40 char / 5 lafz se zyada ho
@@ -1281,12 +1294,12 @@ object GeminiLiveProtocol {
     fun isWebActionLabel(label: String, className: String = ""): Boolean {
         val t = label.trim().lowercase()
         if (t.isEmpty() || t.length > 40) return false
-        if (t.split(Regex("\\s+")).size > 5) return false
+        if (t.split(WS_REGEX).size > 5) return false
         val cls = className.substringAfterLast('.').lowercase()
         if (cls.contains("button") || cls == "link") return true
-        return WEB_ACTION_PHRASES.any { phrase ->
-            if (phrase.contains(' ')) t == phrase || t.startsWith("$phrase ")
-            else Regex("\\b${Regex.escape(phrase)}\\b").containsMatchIn(t)
+        return WEB_ACTION_REGEXES.any { (phrase, rx) ->
+            if (rx == null) t == phrase || t.startsWith("$phrase ")
+            else rx.containsMatchIn(t)
         }
     }
 
@@ -1302,21 +1315,20 @@ object GeminiLiveProtocol {
     /**
      * Rank for the capped element list: action buttons first, then editable
      * fields, then small clickable icons/buttons, then everything else.
-     * Huge scrollable containers rank last (tapping their center is the
-     * "tap lands beside the button" bug).
+     * Huge scrollable containers rank last.
      */
     fun elementRankScore(e: ElementSummary): Int {
         var score = 0
-        // Camera ke FLIP/SHUTTER button cap se bahar na giren.
         if (cameraTag(e) != null) score += 900
-        // Captcha/loading/form controls cap se bahar na giren.
         if (webElementTag(e) != null) score += 850
         if (isSliderSummary(e)) score += 700
-        if (isActionElement(e.label, e.viewId)) score += 1000
-        // Website div button cap se bahar na gire (1.2.5).
+        if (isActionElement(e.label, e.viewId) && (e.clickable || e.editable || e.webAction || e.label.length <= 40)) {
+            score += if (e.clickable || e.webAction) 1000 else 250
+        }
         if (e.webAction) score += 950
         if (e.editable) score += 600
         if (e.clickable) score += 300
+        if (!e.enabled) score -= 250
         val r = e.rect
         if (r != null) {
             val area = r.width.toLong() * r.height
@@ -1327,8 +1339,6 @@ object GeminiLiveProtocol {
                 else -> 0
             }
         }
-        // Top-nav/chips (YouTube categories, MX tabs) cap se bahar
-        // gir jate thay, model ko row dikhti hi nahi thi.
         if (e.clickable && r != null && r.top in 0..520 &&
             r.height in 36..220 && r.width in 50..700
         ) score += 550
@@ -1345,17 +1355,12 @@ object GeminiLiveProtocol {
 
 
     // ---- Button pehchan strategy (1.1.0) ----
-    // Wajah model galat button dabata tha: frame par SAARAY elements ke
-    // marks (60-100, overlap), list sirf top-40 ranked, dono mismatch;
-    // duplicate parent/child ek hi jagah do number; icon button ka
-    // matlab label mein nahi; label 28 char par kat jata tha.
-    // Hal: marks=list=top-40 deduped, [icon:...] matlab tag, poora
-    // label, tap se pehle expect-verify, unclear par zoom crop.
 
     private val ICON_MEANINGS = listOf(
         "search" to listOf("search", "magnif", "khoj"),
         "send" to listOf("send", "bhejo", "paper plane", "paperplane"),
         "back" to listOf("back", "navigate up", "arrow_back", "wapas"),
+        "next" to listOf("next", "aage", "continue", "arrow forward", "arrow_forward"),
         "menu" to listOf("more options", "overflow", "menu", "three dots", "more_vert"),
         "close" to listOf("close", "dismiss", "band karo", "cancel"),
         "download" to listOf("download", "save file"),
@@ -1369,24 +1374,29 @@ object GeminiLiveProtocol {
         "edit" to listOf("edit", "pencil", "likho"),
         "settings" to listOf("settings", "gear", "seting"),
         "home" to listOf("home", "ghar"),
-        "add" to listOf("add", "plus", "new", "create", "compose"),
+        "add" to listOf("add", "plus", "create", "compose"),
         "like" to listOf("like", "heart", "pasand"),
         "comment" to listOf("comment", "reply", "jawab"),
         "call" to listOf("call", "phone", "dial"),
-        "next" to listOf("next", "aage", "continue", "arrow_forward"),
         "done" to listOf("done", "ok", "confirm", "check", "tick"),
         "filter" to listOf("filter", "sort"),
         "refresh" to listOf("refresh", "reload"),
     )
 
+    private val ICON_MEANING_REGEXES: List<Pair<String, List<Pair<String, Regex?>>>> =
+        ICON_MEANINGS.map { (name, words) ->
+            name to words.map { w ->
+                w to if (w.contains(' ')) null else Regex("""\b${Regex.escape(w)}\b""")
+            }
+        }
+
     /** Icon button ka matlab label/viewId se, warna null. */
     fun iconMeaning(label: String, viewId: String?): String? {
         val hay = (label + " " + (viewId ?: "")).lowercase()
             .replace('_', ' ').replace('/', ' ')
-        return ICON_MEANINGS.firstOrNull { (_, words) ->
-            words.any { w ->
-                if (w.contains(' ')) hay.contains(w)
-                else Regex("""\b${Regex.escape(w)}\b""").containsMatchIn(hay)
+        return ICON_MEANING_REGEXES.firstOrNull { (_, words) ->
+            words.any { (w, rx) ->
+                if (rx == null) hay.contains(w) else rx.containsMatchIn(hay)
             }
         }?.first
     }
@@ -1397,7 +1407,7 @@ object GeminiLiveProtocol {
     /**
      * Duplicate hatao: ek hi jagah (rect ~same) ek hi label parent+child
      * do number ban jate thay, model confuse. Chhota/clickable rakho.
-     * Bara container jis ke andar wahi label ka chhota button ho, hatao.
+     * Blank-label elements with different viewIds are kept distinct.
      */
     fun dedupeElements(elements: List<ElementSummary>): List<ElementSummary> {
         val sorted = elements.sortedWith(
@@ -1408,10 +1418,15 @@ object GeminiLiveProtocol {
         val kept = mutableListOf<ElementSummary>()
         for (e in sorted) {
             val r = e.rect
+            val eLabel = e.label.trim()
             val dup = kept.any { k ->
                 val kr = k.rect
-                r != null && kr != null &&
-                    e.label.trim().equals(k.label.trim(), ignoreCase = true) &&
+                val sameIdentity = if (eLabel.isNotEmpty()) {
+                    eLabel.equals(k.label.trim(), ignoreCase = true)
+                } else {
+                    k.label.trim().isEmpty() && e.viewId == k.viewId
+                }
+                r != null && kr != null && sameIdentity &&
                     kotlin.math.abs(r.centerX - kr.centerX) < 24 &&
                     kotlin.math.abs(r.centerY - kr.centerY) < 24
             }
@@ -1648,13 +1663,15 @@ object GeminiLiveProtocol {
                 }
             }
             if (e.webAction && !e.clickable) sb.append(" [web-button]")
+            if (!e.enabled) sb.append(" [disabled]")
+            if (e.selected) sb.append(" [selected]")
             iconTag(e)?.let { sb.append(' ').append(it) }
             if (e.scrollable) sb.append(" [scroll]")
             cameraTag(e)?.let { sb.append(' ').append(it) }
             webElementTag(e)?.let { sb.append(' ').append(it) }
         }
-        if (elements.size > maxItems) {
-            sb.append("\n...and ").append(elements.size - maxItems).append(" more")
+        if (ranked.size > maxItems) {
+            sb.append("\n...and ").append(ranked.size - maxItems).append(" more")
         }
         // Top-nav/chip row wazeh batao: model vertical scroll na kare.
         if (screenW > 0 && screenH > 0) {
@@ -1794,10 +1811,12 @@ object GeminiLiveProtocol {
      */
     fun isPlayCommand(task: String): Boolean {
         val t = " " + task.lowercase()
-            .replace(Regex("[^a-z0-9 ]"), " ") + " "
+            .replace(Regex("[^\\p{L}\\p{N} ]"), " ") + " "
         val blocked = listOf(
             " download ", " offline ", " save ", " pause ",
-            " band kar", " rok do", " stop ",
+            " band kar", " rok do", " stop ", " delete ",
+            " vpn ", " alarm ", " timer ", " wallpaper ", " ringtone ",
+            " hotspot ", " wifi ", " bluetooth ", " flashlight ", " torch ",
         ).any { t.contains(it) }
         if (blocked) return false
         return listOf(
@@ -1807,31 +1826,39 @@ object GeminiLiveProtocol {
         ).any { t.contains(it) }
     }
 
-    /** Play hukum se asal title/query: typed text sab se pakka hai. */
+    private val PLAY_STRIP_REGEXES: List<Regex> = listOf(
+        "play karo", "chala do", "chala dein", "laga do", "suna do",
+        "on youtube", "youtube par", "youtube pe", "youtube mein",
+        "kar do", "play", "chalao", "lagao", "sunao", "youtube",
+        "song", "gana", "music", "video", "karo", "please", "open",
+        "and", "the", "on", "in", "for", "me", "mera", "meri", "kholo", "khol",
+    ).map { Regex("(?i)(?<!\\p{L})" + Regex.escape(it) + "(?!\\p{L})") }
+
+    /** Play hukum se asal title/query: typed text sab se pakka hai (Unicode/Urdu safe). */
     fun playQuery(task: String, typedText: String = ""): String {
         val typed = typedText.trim()
         if (typed.length >= 2) return typed
         var q = " " + task.trim() + " "
-        val strip = listOf(
-            "play", "chalao", "chala do", "chala dein", "lagao",
-            "laga do", "sunao", "suna do", "on youtube",
-            "youtube par", "youtube pe", "youtube mein",
-            "youtube", "song", "gana", "music", "video",
-            "karo", "kar do", "please", "open", "and", "the",
-            "on", "in", "for", "me", "mera", "meri", "kholo",
-            "khol", "chalao", "play karo",
-        )
-        for (w in strip) {
-            q = q.replace(Regex("(?i)\\b" + Regex.escape(w) + "\\b"), " ")
+        for (rx in PLAY_STRIP_REGEXES) {
+            q = q.replace(rx, " ")
         }
-        return q.replace(Regex("[^A-Za-z0-9 ]"), " ")
-            .replace(Regex("\\s+"), " ").trim()
+        return q.replace(Regex("[^\\p{L}\\p{N} ]"), " ")
+            .replace(WS_REGEX, " ").trim()
     }
+
+    private val PLAY_AD_BLOCK_WORDS = listOf(
+        "sponsored", "advertisement", "install",
+        "play now", "shorts", "skip ad", "ad ·",
+        "visit advertiser", "mix -", "my mix", "youtube mix",
+        "playlist", "radio", "50+ videos",
+    )
+    private val PLAY_GOOD_WORDS_RX = Regex("""\b(official|audio|full|lyrics)\b""")
+    private val PLAY_DEMOTE_WORDS_RX = Regex("""\b(remix|cover|slowed|reverb|status)\b""")
+    private val DURATION_RX = Regex("""(?:^|\s)(?:(\d+):)?(\d{1,2}):(\d{2})(?:\s|$)""")
 
     /**
      * Search results ranked: query alfaaz title mein, ad/sponsored/
-     * shorts/install kabhi nahi. Safari jaisa ek lafz bhi pakka
-     * match hai; official/audio/full lambi video ko tarjeeh.
+     * mix/playlist/shorts/install kabhi nahi. Official/audio/full lambi video ko tarjeeh.
      */
     fun pickPlayResults(
         elements: List<ElementSummary>, query: String,
@@ -1843,39 +1870,29 @@ object GeminiLiveProtocol {
             "youtube", "play", "song", "music", "video", "karo",
         )
         val words = cleanQuery.lowercase()
-            .replace(Regex("[^a-z0-9 ]"), " ").split(" ")
-            .filter { it.length >= 3 && it !in stop }
+            .replace(Regex("[^\\p{L}\\p{N} ]"), " ").split(" ")
+            .filter { it.length >= 2 && it !in stop }
         if (words.isEmpty()) return emptyList()
         val phrase = words.joinToString(" ")
         return elements.filter { e ->
             val hay = (e.label + " " + (e.viewId ?: "")).lowercase()
-            e.label.length >= 4 && !e.editable &&
+            e.enabled && e.label.length >= 4 && !e.editable &&
                 (e.clickable || (e.rect?.let {
                     it.right - it.left >= 300 &&
                         it.bottom - it.top >= 80
                 } ?: false)) &&
-                listOf(
-                    "sponsored", "advertisement", "install",
-                    "play now", "shorts", "skip ad", "ad ·",
-                    "visit advertiser",
-                ).none { hay.contains(it) }
+                PLAY_AD_BLOCK_WORDS.none { hay.contains(it) }
         }.map { e ->
             val hay = e.label.lowercase()
-                .replace(Regex("[^a-z0-9 ]"), " ")
-            // Token match: 'and'/'tap' substring se galat
-            // candidate (Mix - ... and more) kabhi nahi.
+                .replace(Regex("[^\\p{L}\\p{N} ]"), " ")
             val tokens = hay.split(" ").filter { it.isNotBlank() }.toSet()
             val matched = words.count { it in tokens }
             var score = matched * 20
             if (phrase.length >= 3 && hay.contains(phrase)) score += 40
             if (matched == words.size) score += 25
-            if (listOf("official", "audio", "full", "lyrics")
-                    .any { hay.contains(it) }) score += 6
-            if (listOf("remix", "cover", "slowed", "reverb", "status")
-                    .any { hay.contains(it) }) score -= 8
-            // Duration label mein ho to bohat chhoti clip peeche.
-            val dur = Regex("(?:(\\d+):)?(\\d{1,2}):(\\d{2})")
-                .find(e.label)
+            if (PLAY_GOOD_WORDS_RX.containsMatchIn(hay)) score += 6
+            if (PLAY_DEMOTE_WORDS_RX.containsMatchIn(hay)) score -= 8
+            val dur = DURATION_RX.find(e.label)
             if (dur != null) {
                 val secs = (dur.groupValues[1].toIntOrNull() ?: 0) * 3600 +
                     dur.groupValues[2].toInt() * 60 +
@@ -1898,10 +1915,13 @@ object GeminiLiveProtocol {
         elements: List<ElementSummary>, query: String,
     ): ElementSummary? = pickPlayResults(elements, query, 1).firstOrNull()
 
-    /** Task play/search wala hai? */
+    /** Task play/search wala hai? (download/delete excluded) */
     fun isPlayTask(task: String): Boolean {
         if (isPlayCommand(task)) return true
         val t = task.lowercase()
+        if (listOf("download", "delete", "save", "share", "copy link", "speed", "pause", "stop")
+                .any { t.contains(it) }
+        ) return false
         return listOf("surah", "song", "gana", "music", "video")
             .any { t.contains(it) }
     }
@@ -2001,6 +2021,22 @@ object GeminiLiveProtocol {
      * TARGET batata hai: 'Switch to front camera' = abhi BACK hai,
      * 'Switch to back/rear camera' = abhi FRONT hai.
      */
+    fun wantsFrontCamera(instruction: String): Boolean {
+        val low = instruction.lowercase()
+        if (listOf(
+                "back camera", "rear camera", "pichla camera",
+                "peeche wala camera", "main camera",
+            ).any { low.contains(it) }
+        ) {
+            return false
+        }
+        return listOf(
+            "selfie", "selfi", "front camera", "front cam",
+            "agla camera", "samne wala camera", "apni photo",
+            "meri photo", "khud ki photo", "face photo",
+        ).any { low.contains(it) }
+    }
+
     fun cameraState(elements: List<ElementSummary>): CameraState {
         for (e in elements) {
             val hay = elementHay(e)
@@ -2024,6 +2060,37 @@ object GeminiLiveProtocol {
         for (e in elements) {
             val hay = elementHay(e)
             val label = e.label.trim().lowercase()
+            val vid = (e.viewId ?: "").lowercase()
+            val isFlipControl = listOf(
+                "flip", "switch", "toggle", "facing", "rotate",
+                "front_back", "camera_switch", "camera_picker",
+                "switch_camera", "toggle_camera", "selfie_button",
+            ).any { vid.contains(it) || hay.contains(it) }
+            val explicitActive = hay.contains("active") ||
+                hay.contains("selected") || hay.contains("currently") ||
+                hay.contains("selfie_mode")
+            if (isFlipControl && !explicitActive) {
+                if (label in setOf(
+                        "front camera", "selfie camera", "front lens",
+                        "front", "selfie",
+                    )
+                ) {
+                    return CameraState(
+                        CameraFacing.BACK,
+                        "flip control '${e.label.trim()}' front par switch karega, abhi back hai",
+                    )
+                }
+                if (label in setOf(
+                        "back camera", "rear camera", "back lens",
+                        "rear lens", "back", "rear",
+                    )
+                ) {
+                    return CameraState(
+                        CameraFacing.FRONT,
+                        "flip control '${e.label.trim()}' back par switch karega, abhi front hai",
+                    )
+                }
+            }
             when {
                 label in setOf(
                     "front camera", "selfie camera", "front lens",
@@ -2276,7 +2343,65 @@ object GeminiLiveProtocol {
         val rangePercent: Int? = null,
         /** Website div button: clickable nahi, coordinate tap hoga. */
         val webAction: Boolean = false,
+        val enabled: Boolean = true,
+        val selected: Boolean = false,
     )
+
+    val GENERIC_EXPECT_TOKENS = setOf(
+        "open", "tap", "click", "press", "button", "option", "select",
+        "item", "link", "page", "view", "go", "ok", "yes", "the", "a",
+        "to", "on", "in", "my", "this", "that", "here", "tab", "card",
+    )
+
+    private val NAV_ESCAPE_EXACT = setOf(
+        "home", "back", "navigate up", "close tab", "close all",
+        "new tab", "home page", "open home page",
+    )
+
+    fun isNavEscapeCandidate(e: ElementSummary): Boolean {
+        val label = e.label.trim().lowercase()
+        val vid = (e.viewId ?: "").lowercase().substringAfterLast('/')
+        if (label in NAV_ESCAPE_EXACT) return true
+        return vid in setOf("home_button", "home", "back", "toolbar_home", "close_button")
+    }
+
+    fun expectWantsNavEscape(expect: String): Boolean {
+        val e = expect.trim().lowercase()
+        return listOf("home", "back", "close tab", "new tab", "navigate up")
+            .any { Regex("""\b${Regex.escape(it)}\b""").containsMatchIn(e) }
+    }
+
+    /** Guard stale/Decision-API recovery candidates so disabled or nav-escape controls aren't picked accidentally. */
+    fun staleCandidateAllowed(expect: String, candidate: ElementSummary): Boolean {
+        if (!candidate.enabled) return false
+        if (isNavEscapeCandidate(candidate) && !expectWantsNavEscape(expect)) return false
+        val low = candidate.label.trim().lowercase()
+        if (low in setOf("ok", "yes", "confirm", "allow", "accept", "agree")) return false
+        if (needsConfirmation(candidate.label)) return false
+        return true
+    }
+
+    private val NON_DIALOG_LABELS = setOf(
+        "home", "back", "next", "previous", "prev", "submit", "check answer",
+        "search", "menu", "more options", "settings", "tabs", "new tab",
+    )
+
+    fun isCenterDialogCandidate(e: ElementSummary, screenW: Int, screenH: Int): Boolean {
+        val r = e.rect ?: return false
+        if (!e.enabled || !e.clickable || e.scrollable || e.editable) return false
+        val label = e.label.trim()
+        if (label.length !in 1..40) return false
+        val lower = label.lowercase()
+        if (lower in NON_DIALOG_LABELS) return false
+        if (isNavEscapeCandidate(e)) return false
+        // Skip bare URLs/domains (e.g. "blog.google") masquerading as dialogs.
+        if (!label.contains(' ') && extractHost(label) != null) return false
+        return r.width in 40..(screenW * 85 / 100) &&
+            r.height in 30..(screenH * 25 / 100) &&
+            r.width.toLong() * r.height <= screenW.toLong() * screenH * 35 / 100 &&
+            r.centerX in (screenW * 20 / 100)..(screenW * 80 / 100) &&
+            r.centerY in (screenH * 25 / 100)..(screenH * 75 / 100)
+    }
 
     // ---- Screen-change diff (1.0.0, pure + unit tested) ----
     // Root cause of "naya button aya lekin wait karta raha": tool ke baad
@@ -2314,22 +2439,8 @@ object GeminiLiveProtocol {
         val gone = previous.filter { elementKey(it) !in currKeys }
             .map { it.label.trim() }.filter { it.isNotEmpty() }.distinct()
         val center = if (screenW > 0 && screenH > 0) {
-            // CENTER DIALOG sirf asal dialog: naya CLICKABLE chhota
-            // button center mein. Aam text, log line, scroll container
-            // ya poori chaudai wala element kabhi center option nahi
-            // (apni log screen scroll honay par yahi jhooti khabar
-            // bar bar jati thi aur model wahi jawab repeat karta tha).
-            newOnes.filter { e ->
-                val r = e.rect ?: return@filter false
-                e.clickable && !e.scrollable && !e.editable &&
-                    e.label.trim().length in 1..40 &&
-                    r.width in 40..(screenW * 85 / 100) &&
-                    r.height in 30..(screenH * 25 / 100) &&
-                    r.width.toLong() * r.height <=
-                        screenW.toLong() * screenH * 35 / 100 &&
-                    r.centerX in (screenW * 20 / 100)..(screenW * 80 / 100) &&
-                    r.centerY in (screenH * 25 / 100)..(screenH * 75 / 100)
-            }.maxByOrNull { elementRankScore(it) }
+            newOnes.filter { e -> isCenterDialogCandidate(e, screenW, screenH) }
+                .maxByOrNull { elementRankScore(it) }
         } else {
             null
         }
@@ -2342,9 +2453,9 @@ object GeminiLiveProtocol {
         screenH: Int = 0,
     ): String? {
         val interesting = diff.newElements.filter {
-            it.label.isNotBlank() && it.label.trim().length <= 60 &&
+            it.enabled && it.label.isNotBlank() && it.label.trim().length <= 60 &&
                 !it.scrollable &&
-                ((it.clickable && !it.editable) || it.editable)
+                ((it.clickable && !it.editable) || it.editable || it.webAction)
         }
         if (interesting.isEmpty() && diff.goneLabels.isEmpty()) return null
         val sb = StringBuilder()
@@ -2358,8 +2469,7 @@ object GeminiLiveProtocol {
                         .append(',').append(r.centerY * 1000 / screenH)
                 }
             }
-            sb.append(". Yehi agla step hai, isay foran tap karo, ")
-                .append("wait mat karo.\n")
+            sb.append(". Yehi agla step hai, isay verify karke tap karo.\n")
         }
         if (interesting.isNotEmpty()) {
             sb.append("SCREEN PAR NAYA OPTION AYA: ")
@@ -2657,10 +2767,10 @@ object GeminiLiveProtocol {
         val variation = inputType and 0x00000ff0
         return when {
             variation == 0x20 || hay.contains("recipient") ||
-                Regex("""\bto\b""").containsMatchIn(hay) &&
-                (hay.contains("mail") || hay.contains("recipient") ||
-                    hay.trim() == "to" || hay.contains(" to ") ||
-                    hay.startsWith("to ")) ||
+                hay.trim() == "to" || hay.trim() == "to:" ||
+                (Regex("""\bto\b""").containsMatchIn(hay) &&
+                    (hay.contains("mail") || hay.contains("recipient") ||
+                        hay.contains("address") || viewId?.lowercase()?.contains("to") == true)) ||
                 hay.contains("email address") || hay.contains("e mail") ->
                 FieldPurpose.TO
             hay.contains("subject") || hay.contains("mozua") ||
@@ -2699,13 +2809,14 @@ object GeminiLiveProtocol {
                         "field mein mat likho, Body/Compose field mein likho."
                 else -> null
             }
-            FieldPurpose.BODY, FieldPurpose.MESSAGE ->
+            FieldPurpose.BODY ->
                 if (isOnlyEmail(t)) {
-                    "GALAT FIELD: ye sirf email address hai, Body/message " +
+                    "GALAT FIELD: ye sirf email address hai, Body " +
                         "mein mat likho, To field mein likho."
                 } else {
                     null
                 }
+            FieldPurpose.MESSAGE -> null
             FieldPurpose.SUBJECT -> when {
                 isOnlyEmail(t) ->
                     "GALAT FIELD: email address Subject mein nahi, " +
@@ -2778,7 +2889,7 @@ object GeminiLiveProtocol {
             "copy kiya hua", "copy ki hui",
         ).any { lower.contains(it) }
         return when {
-            saidClipboard && textArg.isBlank() -> PasteSource.CLIPBOARD
+            saidClipboard -> PasteSource.CLIPBOARD
             textArg.isNotBlank() -> PasteSource.SPOKEN_WORDS
             else -> PasteSource.CLIPBOARD
         }
@@ -2889,6 +3000,13 @@ object GeminiLiveProtocol {
 
     // ---- Language latest utterance + hearing hints (pure, tested) ----
 
+    private val ROMAN_URDU_LANG_RX = Regex(
+        """\b(karo|kholo|bhejo|hai|nahi|mujhe|mera|meri|wala|wali|abhi|phir|aur|kya|bol|likho|chalao|barha|ghata|band|suno|dekho|karna|karke)\b""",
+    )
+    private val ENGLISH_LANG_RX = Regex(
+        """\b(open|send|please|now|play|search|message|turn|volume|brightness|the|and|what|how|click|tap|check|download)\b""",
+    )
+
     /**
      * Akhri baat ki language ka rough note watchdog/recap ke liye.
      * Script Urdu/Arabic, Roman Urdu alfaaz, warna English/mix.
@@ -2901,20 +3019,9 @@ object GeminiLiveProtocol {
             return "Language: user ne Urdu/Arabic script mein bola, " +
                 "jawab usi language mein do"
         }
-        val lower = " ${t.lowercase()} "
-        val romanUrduWords = listOf(
-            " karo", " kholo", " bhejo", " hai", " nahi", " mujhe",
-            " mera", " meri", " wala", " wali", " abhi", " phir",
-            " aur", " kya", " bol", " likho", " chalao", " barha",
-            " ghata", " band", " suno", " dekho",
-        )
-        val romanHits = romanUrduWords.count { lower.contains(it) }
-        val englishWords = listOf(
-            " open", " send", " please", " now", " play", " search",
-            " message", " turn", " volume", " brightness", " the ",
-            " and", " what", " how",
-        )
-        val englishHits = englishWords.count { lower.contains(it) }
+        val lower = t.lowercase()
+        val romanHits = ROMAN_URDU_LANG_RX.findAll(lower).count()
+        val englishHits = ENGLISH_LANG_RX.findAll(lower).count()
         return when {
             romanHits >= 2 && romanHits >= englishHits ->
                 "Language: user ne Roman Urdu mein bola, jawab Roman " +
@@ -2941,21 +3048,18 @@ object GeminiLiveProtocol {
             phoneticVariants(label).map { v -> "$v=$label" }
         }.distinct().take(40).joinToString(", ")
         return "[hearing hints - sirf maloomat hai, jawab mat do] " +
-            "User Zohaib Roman Urdu, Urdu aur English mix bolta hai. " +
+            "User Roman Urdu, Urdu aur English mix bolta hai. " +
             "Aam commands: kholo, band karo, bhejo, likho, search karo, " +
             "chalao, volume barhao/ghatao, brightness barhao, photo lo, " +
             "camera flip karo, selfie, download karo, share karo, " +
             "paste karo, jo copy hai wo paste karo, split screen, " +
             "background mein chalao, galat hai is tarah karo. " +
-            "Naam: Zohaib, UniTool (Zohaib ki apni app; unity/unity tool " +
-            "sunai de to matlab UniTool hai), FreePilot Live, " +
-            "ChaseVibe, ScholarMate, student group, WhatsApp, " +
-            "Instagram, Threads, YouTube, YouTube Music, ChatGPT, " +
-            "GCam, Moto Camera. " +
+            "Aam alfaaz/apps: student group, WhatsApp, Instagram, " +
+            "Threads, YouTube, YouTube Music, Chrome, Gemini, ChatGPT, " +
+            "Camera, GCam, Gallery, Photos. " +
             "Installed apps: $apps. Sunai dene wale naam: $variants. " +
-            "Icon aur Eyecon ki awaz ek jaisi hai, list mein Eyecon " +
-            "ho to icon ka matlab wahi app ho sakta hai. Har app naam " +
-            "list se sunai/spelling/short form har angle se match karo. " +
+            "Har app naam list se sunai/spelling/short form har angle se " +
+            "match karo (maslan icon=Eyecon agar Eyecon installed ho). " +
             "Naam/number/email saaf na sunay to " +
             "guess submit mat karo, chhota confirm sawal poochho. " +
             "Jawab hamesha user ki akhri baat wali language mein."
@@ -3641,16 +3745,18 @@ object GeminiLiveProtocol {
         val label = c.label.trim().lowercase()
         val viewId = (c.viewId ?: "").lowercase()
         val hay = "$label $viewId"
-        val isDismissText = label in setOf(
+        val exactDismiss = label in setOf(
             "skip", "skip ad", "skip ads", "close", "dismiss", "no thanks",
             "no, thanks", "not now", "maybe later", "later", "don't allow",
             "dont allow", "do not allow", "no", "x", "✕", "✖", "×",
             "close ad", "skip video",
-        ) || Regex("""\b(skip|close|dismiss)\b""").containsMatchIn(label) ||
+        )
+        val isDismissText = exactDismiss ||
+            Regex("""\b(skip|close|dismiss)\b""").containsMatchIn(label) ||
             label.contains("no thanks") || label.contains("not now") ||
             label.contains("don't allow") || label.contains("do not allow")
-        // Trap words disqualify unless the element is clearly a dismiss.
-        if (POPUP_TRAP_WORDS.any { hay.contains(it) } && !isDismissText) {
+        // Trap words disqualify unless the element is an exact short dismiss label.
+        if (POPUP_TRAP_WORDS.any { hay.contains(it) } && !exactDismiss) {
             return null
         }
         if (label == "allow" || (label == "ok" && hay.contains("notification"))) {
@@ -3702,10 +3808,10 @@ object GeminiLiveProtocol {
             Regex("""skip\s*(?:ad\s*)?in\s*(\d{1,3})""", RegexOption.IGNORE_CASE),
             Regex("""(?:ad|video)\s*(?:will\s*)?ends?\s*in\s*(\d{1,3})""",
                 RegexOption.IGNORE_CASE),
-            Regex("""(\d{1,3})\s*(?:s|sec|seconds)\b""", RegexOption.IGNORE_CASE),
+            Regex("""(\d{1,3})\s*(?:s|sec|seconds)\b(?!\s*ago\b)""", RegexOption.IGNORE_CASE),
         )
-        for (text in texts) {
-            for (pattern in patterns) {
+        for (pattern in patterns) {
+            for (text in texts) {
                 val v = pattern.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 if (v != null && v in 1..120) return v
             }
@@ -3720,9 +3826,12 @@ object GeminiLiveProtocol {
 
     val BROWSER_PACKAGES = setOf(
         "com.android.chrome", "com.chrome.beta", "org.mozilla.firefox",
-        "org.mozilla.firefox_beta", "com.opera.browser", "com.opera.mini.native",
+        "org.mozilla.fenix", "org.mozilla.focus", "org.mozilla.firefox_beta",
+        "com.opera.browser", "com.opera.mini.native",
         "com.microsoft.emmx", "com.sec.android.app.sbrowser",
-        "com.brave.browser", "com.duckduckgo.mobile.android",
+        "com.brave.browser", "com.brave.browser_beta",
+        "com.brave.browser_nightly", "com.duckduckgo.mobile.android",
+        "com.adblockplus.browser",
         "com.android.browser", "org.torproject.torbrowser",
         "com.aloha.browser", "com.kiwibrowser.browser",
         "com.vivaldi.browser", "org.torproject.torbrowser_alpha",
@@ -3854,6 +3963,11 @@ object GeminiLiveProtocol {
         "com", "net", "org", "io", "pk", "co", "me", "tv", "info", "xyz",
         "site", "online", "top", "club", "live", "app", "dev", "gg", "to",
         "cc", "biz", "pro", "fun", "icu", "buzz", "click", "link", "work",
+        "ru", "de", "uk", "in", "ai", "vc", "sh", "st", "la", "cx", "so",
+        "fr", "br", "es", "id", "nl", "pl", "se", "ch", "is", "ly", "fm",
+        "tube", "download", "video", "mp3", "mp4", "page", "mobi", "vip",
+        "lol", "wtf", "store", "tech", "cloud", "space", "website", "zone",
+        "tools",
     )
 
     /** Text/URL se host nikalo ("https://www.Example.com/x" -> example.com). */
@@ -3896,9 +4010,17 @@ object GeminiLiveProtocol {
     ): PageCheckpoint {
         var address = ""
         var tabCount: Int? = null
+        val browserChromeLabels = setOf(
+            "home", "back", "forward", "refresh", "reload", "bookmarks",
+            "more options", "menu", "new tab", "share", "voice search",
+            "search or type", "search or type url", "customize", "incognito",
+            "site information", "connection is secure", "clear", "close",
+            "switch or close tabs", "tabs", "open tabs", "tabs open",
+        )
         for (el in elements) {
             val vid = (el.viewId ?: "").lowercase()
             val label = el.label.trim()
+            val lowLabel = label.lowercase()
             if (address.isEmpty() && extractHost(label) != null &&
                 (vid.contains("url") || vid.contains("omnibox") ||
                     vid.contains("address") || vid.contains("location_bar") ||
@@ -3907,12 +4029,15 @@ object GeminiLiveProtocol {
             ) {
                 address = label
             }
-            if (vid.contains("tab_switcher") || vid.contains("tabs_button") ||
-                label.lowercase().contains("switch or close tabs") ||
-                label.lowercase().contains("tabs open")
-            ) {
+            val isTabControl = vid.contains("tab_switcher") ||
+                vid.contains("tabs_button") || vid.contains("tab_toggle") ||
+                lowLabel.contains("switch or close tabs") ||
+                lowLabel.contains("tabs open") ||
+                lowLabel.contains("open tab") ||
+                Regex("""\b\d+\s+(?:open\s+)?tabs?\b""").containsMatchIn(lowLabel)
+            if (isTabControl) {
                 tabCount = Regex("""\d+""").find(label)?.value?.toIntOrNull()
-                    ?: tabCount
+                    ?: if (label.contains(":D")) 100 else tabCount
             }
         }
         if (address.isEmpty()) {
@@ -3921,8 +4046,25 @@ object GeminiLiveProtocol {
                 extractHost(it) != null && !it.contains(' ')
             } ?: ""
         }
-        val title = elements.map { it.label.trim() }
-            .firstOrNull { it.length in 4..80 && extractHost(it) == null }
+        val titleCandidates = elements.mapNotNull { el ->
+            val t = el.label.trim()
+            val tl = t.lowercase()
+            val vid = (el.viewId ?: "").lowercase()
+            val isChromeUi = tl in browserChromeLabels ||
+                vid.contains("tab_switcher") || vid.contains("tabs_button") ||
+                vid.contains("menu_button") || vid.contains("home_button") ||
+                Regex("""^\d+\s+(?:open\s+)?tabs?\b""").containsMatchIn(tl) ||
+                tl.contains("switch or close tabs") ||
+                tl.startsWith("search or type")
+            if (t.length in 4..80 && extractHost(t) == null && !isChromeUi) {
+                el to t
+            } else {
+                null
+            }
+        }
+        val title = titleCandidates
+            .firstOrNull { (el, _) -> (el.rect?.top ?: 999) >= 200 }?.second
+            ?: titleCandidates.firstOrNull()?.second
             ?: ""
         return PageCheckpoint(
             packageName, extractHost(address), address, title, tabCount,
@@ -4177,38 +4319,49 @@ object GeminiLiveProtocol {
         return PREPARING_WORDS.any { joined.contains(it) }
     }
 
-    /** Ready download button rank: exact label pehle, ad trap kabhi nahi. */
+    private val DOWNLOAD_TRAP_WORDS = listOf(
+        "install", "play now", "play game", "sponsored",
+        "advertisement", "claim", "prize", "casino", "bet",
+        "sign up", "allow notifications", "subscribe",
+        "download app", "download apk", "download installer",
+        "download extension", "download browser", "chrome extension",
+    )
+
+    private val QUALITY_CONTEXT_RX =
+        Regex("""\b(mp4|mp3|720p|1080p|480p|360p|hd|quality|format)\b""")
+    private val FILE_SIZE_RX =
+        Regex("""\d+(?:\.\d+)?\s*(mb|gb|kb)\b""")
+
+    /** Ready download button rank: exact label pehle, ad/app/apk trap kabhi nahi. */
     fun pickReadyDownloadButton(
         elements: List<ElementSummary>,
         screenTexts: List<String> = emptyList(),
         afterPreparing: Boolean = false,
     ): ElementSummary? {
-        val joined = (screenTexts + elements.map { it.label })
-            .joinToString(" ").lowercase()
-        val qualityContext = Regex(
-            "\\b(mp4|mp3|720p|1080p|480p|360p|quality|format)\\b",
-        ).containsMatchIn(joined) ||
-            Regex("\\d+(\\.\\d+)?\\s*(mb|gb|kb)\\b").containsMatchIn(joined)
+        val pageHasAdSignals = hasAdSignals(screenTexts)
         fun score(e: ElementSummary): Int {
+            if (!e.enabled) return -100
             val label = e.label.lowercase().trim()
                 .replace(Regex("[^a-z0-9 ]"), " ")
                 .replace(Regex("\\s+"), " ").trim()
-            val traps = listOf(
-                "install", "play now", "play game", "sponsored",
-                "advertisement", "claim", "prize", "casino", "sign up",
-                "allow notifications", "subscribe",
-            )
-            if (traps.any { label.contains(it) }) return -100
+            if (DOWNLOAD_TRAP_WORDS.any { label.contains(it) }) return -100
             var sc = when (label) {
-                "download now" -> if (afterPreparing) 90 else 55
+                "download now" -> if (afterPreparing && !pageHasAdSignals) 90 else 35
                 "download" -> 80
                 "download file", "download video", "download mp4",
                 "download mp3", "save file", "save video" -> 85
-                else -> if (label.startsWith("download ")) 70 else -100
+                else -> if (label.startsWith("download ") &&
+                    !label.contains("now")
+                ) 65 else -100
             }
             if (sc < 0) return sc
             if (e.clickable) sc += 10
-            if (qualityContext) sc += 15
+            // Score quality/size cues on the button itself (not page-global text)
+            // so a single "MP4" heading cannot boost fake "Download Now" banners.
+            if (QUALITY_CONTEXT_RX.containsMatchIn(label) ||
+                FILE_SIZE_RX.containsMatchIn(label)
+            ) sc += 15
+            if (pageHasAdSignals && label.contains("now")) sc -= 40
             val r = e.rect
             if (r != null && r.width > 760 && r.height > 220) sc -= 20
             return sc
@@ -4234,13 +4387,17 @@ object GeminiLiveProtocol {
                         it.contains("claim your")
                 })
         ) return DownloadPageState.AD_PAGE
+        val preparing = isPreparingText(screenTexts + elements.map { it.label })
+        // If still preparing and not confirmed post-preparing, stay PREPARING
+        // so ad banners cannot prematurely flip state to READY.
+        if (preparing && !afterPreparing) {
+            return DownloadPageState.PREPARING
+        }
         if (pickReadyDownloadButton(
                 elements, screenTexts, afterPreparing,
             ) != null
         ) return DownloadPageState.READY
-        if (isPreparingText(screenTexts + elements.map { it.label })) {
-            return DownloadPageState.PREPARING
-        }
+        if (preparing) return DownloadPageState.PREPARING
         return DownloadPageState.UNKNOWN
     }
 
@@ -4257,10 +4414,12 @@ object GeminiLiveProtocol {
         }
         return when {
             listOf(
-                "youtube", "youtu.be", "youtu", "ytmp3", "yt1s",
-                "y2mate", "yt-downloader", "ytdownloader",
-                "youtube downloader", "youtube saver",
-            ).any { t.contains(it) } || token("yt") -> "youtube"
+                "youtube", "youtu.be", "ytmp3", "yt1s", "savefrom",
+                "ssyoutube", "cnvmp3", "loader.to", "dirpy", "y2meta",
+                "y2mate", "flvto", "notube", "cobalt", "cobalt.tools",
+                "ezmp3", "y2down", "ymp4", "clipto", "vidssave", "turboscribe",
+                "yt-downloader", "ytdownloader", "youtube downloader", "youtube saver",
+            ).any { t.contains(it) } || token("yt", "youtu") -> "youtube"
             listOf(
                 "facebook", "fbdown", "fb.watch", "getfvid",
                 "fdown", "facebook downloader", "fb saver",
@@ -4276,7 +4435,7 @@ object GeminiLiveProtocol {
                 "savetik", "tiktoksaver", "tikmate",
                 "musicaldown", "tiktok saver",
             ).any { t.contains(it) } -> "tiktok"
-            listOf("twitter", "x.com video").any { t.contains(it) } ->
+            listOf("twitter", "x.com video", "ssstwitter", "twitsave").any { t.contains(it) } ->
                 "twitter"
             else -> null
         }
@@ -4337,12 +4496,12 @@ object GeminiLiveProtocol {
         val v = (viewId ?: "").lowercase()
         if (v.contains("omnibox") || v.contains("url_bar") ||
             v.contains("search_box") || v.contains("search_edit") ||
-            v.contains("search_src_text")
+            v.contains("search_src_text") || v.contains("location_bar")
         ) return true
         if (!editable) return false
-        val l = label.lowercase()
+        val l = label.lowercase().trim()
         return listOf("search", "url", "address", "youtube.com")
-            .any { l.contains(it) } || l.isBlank()
+            .any { l.contains(it) }
     }
 
     /**
@@ -4373,8 +4532,11 @@ object GeminiLiveProtocol {
         }
         val label = tappedLabel.lowercase()
         if (isPlayPauseToggle(tappedLabel, tappedViewId)) return null
+        if (listOf("back", "skip ad", "dismiss", "close").any { label.contains(it) }) {
+            return null
+        }
         val queryWords = playQuery(instruction).lowercase()
-            .replace(Regex("[^a-z0-9 ]"), " ").split(" ")
+            .replace(Regex("[^\\p{L}\\p{N} ]"), " ").split(" ")
             .filter { it.length >= 3 }
         if (queryWords.isNotEmpty() &&
             queryWords.all { label.contains(it) }
@@ -4389,7 +4551,7 @@ object GeminiLiveProtocol {
      * Galat platform site + baar baar website switch roko. YouTube
      * download Facebook downloader par kabhi nahi. Ek download site
      * par tiko; switch sirf 2 fail/ad-trap ke baad ya user khud site
-     * bole. Search/source page se pehli site par jana jaiz hai.
+     * bole. Search/source page ya same-domain CDN subdomain jaiz hai.
      */
     fun downloadSiteViolation(
         instruction: String,
@@ -4402,8 +4564,6 @@ object GeminiLiveProtocol {
                 .any { lower.contains(it) }
         ) return null
         val newHost = extractHost(url) ?: return null
-        // "YT ki video" / youtube.com par khade hokar "isay
-        // download karo": platform task ya source host se pakro.
         val wanted = downloadPlatformOf(instruction)
             ?: sourcePlatformOfHost(currentHost)
         val sitePlatform = downloadPlatformOf(url)
@@ -4416,17 +4576,24 @@ object GeminiLiveProtocol {
                 "link paste karo, ek site par tik kar pura karo."
         }
         val cur = currentHost?.lowercase()?.removePrefix("www.")
-        if (cur.isNullOrBlank() || cur == newHost) return null
+        val target = newHost.lowercase().removePrefix("www.")
+        if (cur.isNullOrBlank() || cur == target) return null
+        // Same base domain CDN/redirect (e.g. dl.site.com <-> site.com) allowed.
+        val curParts = cur.split('.')
+        val targetParts = target.split('.')
+        if (curParts.size >= 2 && targetParts.size >= 2 &&
+            curParts.takeLast(2) == targetParts.takeLast(2)
+        ) return null
         val exemptCurrent = listOf(
             "google.", "bing.com", "duckduckgo.com", "youtube.com",
             "youtu.be", "facebook.com", "fb.watch", "instagram.com",
             "tiktok.com", "twitter.com", "x.com",
         ).any { cur.contains(it) }
         val exemptNew = listOf("google.", "bing.com", "duckduckgo.com")
-            .any { newHost.contains(it) }
+            .any { target.contains(it) }
         if (exemptCurrent || exemptNew) return null
         if (failuresOnSite >= 2) return null
-        if (lower.contains(newHost)) return null
+        if (lower.contains(target)) return null
         return "WEBSITE SWITCH ROKA: abhi $cur par kaam chal raha " +
             "hai, baar baar site badalna mana hai. Usi site par " +
             "Preparing ke baad Download Now tap karke pura karo. " +
@@ -4488,7 +4655,6 @@ object GeminiLiveProtocol {
         musicActive: Boolean,
     ): String? {
         val lower = instruction.lowercase()
-        val label = buttonLabel.lowercase().trim()
         if (!isPlayPauseToggle(buttonLabel)) return null
         val wantsPause = listOf(
             "pause", "band kar", "rok do", "stop",
@@ -4516,17 +4682,24 @@ object GeminiLiveProtocol {
      * Har player (MX/YouTube/VLC) media repeat guard: gana/video chal
      * raha verify ho aur user ne play bola tha to type/tap repeat
      * roko, kaam ho gaya done. Pause bola ho to ye guard nahi.
+     * taskMediaStarted default true rakh kar purane tests/callers preserve.
      */
     fun mediaRepeatBlock(
-        instruction: String, tool: String, musicActive: Boolean,
-        successfulActions: Int, targetLabel: String = "",
+        instruction: String,
+        tool: String,
+        musicActive: Boolean,
+        successfulActions: Int,
+        targetLabel: String = "",
+        taskMediaStarted: Boolean = true,
     ): String? {
-        if (!musicActive || successfulActions < 1) return null
+        if (!musicActive || !taskMediaStarted || successfulActions < 1) return null
         val lower = instruction.lowercase()
-        val wantsPause = listOf(
+        val wantsPauseOrControl = listOf(
             "pause", "band kar", "rok do", "stop",
+            "download", "speed", "2x", "1.5x", "slow", "fast",
+            "copy link", "share", "send",
         ).any { lower.contains(it) }
-        if (wantsPause) return null
+        if (wantsPauseOrControl) return null
         val mediaTask = listOf(
             "chalao", "chala", "play", "gana", "music", "song",
             "video", "mx", "youtube", "player", "suno",
@@ -4580,7 +4753,8 @@ object GeminiLiveProtocol {
         timeoutMs: Long,
     ): DownloadDecision = when {
         obs.failedCount > 0 && obs.activeCount == 0 &&
-            !obs.newFileVerified -> DownloadDecision.FAILED
+            !obs.newFileVerified && (sawActiveOrPending || elapsedMs >= 3000L) ->
+            DownloadDecision.FAILED
         obs.activeCount > 0 || obs.pendingFileSeen ->
             if (elapsedMs >= timeoutMs) DownloadDecision.TIMED_OUT
             else DownloadDecision.KEEP_WAITING
@@ -4653,8 +4827,11 @@ object GeminiLiveProtocol {
     /** Photo attach/edit task hai (hairstyle, Gemini edit waghera)? */
     fun isPhotoAttachTask(instruction: String): Boolean {
         val t = instruction.lowercase()
-        if (listOf("screenshot lo", "screenshot bhejo", "screenshot le")
-                .any { t.contains(it) }
+        if (listOf(
+                "screenshot lo", "screenshot bhejo", "screenshot le",
+                "screenshot send", "share screenshot", "send screenshot",
+                "take a screenshot", "take screenshot", "screenshot share",
+            ).any { t.contains(it) }
         ) return false
         val photoWords = listOf(
             "photo", "tasveer", "image", "pic", "selfie",
@@ -4678,12 +4855,23 @@ object GeminiLiveProtocol {
         tappedLabel: String = "",
         hasCapturedPhoto: Boolean,
         capturedAgeMs: Long,
+        capturedPhotoName: String = "",
+        exactAttachAlreadyTried: Boolean = false,
+        clipboardIsCapturedPhoto: Boolean = false,
     ): String? {
         if (!hasCapturedPhoto || capturedAgeMs !in 0..1_800_000) {
             return null
         }
         if (!isPhotoAttachTask(instruction)) return null
+        if (toolName == "paste" && clipboardIsCapturedPhoto) return null
         val label = tappedLabel.lowercase()
+        val exactStem = capturedPhotoName.substringBeforeLast('.').trim()
+        if (toolName in setOf("tap_element", "tap")) {
+            if (exactStem.length >= 4 && label.contains(exactStem, ignoreCase = true)) {
+                return null
+            }
+            if (exactAttachAlreadyTried) return null
+        }
         val pickerTap = toolName in setOf("tap_element", "tap") &&
             listOf(
                 "attach", "photo", "gallery", "image", "camera",
@@ -4724,6 +4912,7 @@ object GeminiLiveProtocol {
         clipboardIsImage: Boolean,
         clipboardHasText: Boolean,
         hasCapturedPhoto: Boolean,
+        clipboardIsCapturedPhoto: Boolean = false,
     ): String? {
         if (!targetEditable) {
             return "PASTE PRE-VERIFY ROKA: target field editable " +
@@ -4732,13 +4921,15 @@ object GeminiLiveProtocol {
                 "sahi input/attach option chuno, ainvi paste mana hai."
         }
         if (pasteText.isBlank() && !clipboardHasText &&
-            !clipboardIsImage
+            !clipboardIsImage && !clipboardIsCapturedPhoto
         ) {
             return "PASTE PRE-VERIFY ROKA: paste karne ko kuch hai " +
                 "hi nahi (clipboard khali). Pehle asal text/photo " +
                 "tayyar karo, ainvi paste mana hai."
         }
-        if (clipboardIsImage && isPhotoAttachTask(instruction)) {
+        if (clipboardIsImage && !clipboardIsCapturedPhoto &&
+            isPhotoAttachTask(instruction)
+        ) {
             val opts = attachOptionsOnScreen(screenLabels)
             return "PASTE PRE-VERIFY ROKA: photo paste nahi hogi, " +
                 "attach karni hai. Screen options analyze: $opts. " +
@@ -4772,9 +4963,15 @@ object GeminiLiveProtocol {
         labels.any { l ->
             val x = l.lowercase()
             listOf(
-                "remove attachment", "attached", "attachment",
-                "remove image", "remove photo", ".jpg", ".jpeg",
-                ".png", "image preview", "photo preview",
+                "remove attachment", "clear attachment", "delete attachment",
+                "attached", "attachment", "remove image", "remove photo",
+                "remove file", "remove media", "uploaded image",
+                "selected image", "image attached", "photo attached",
+                ".jpg", ".jpeg", ".png", ".webp", ".heic",
+                "image preview", "photo preview", "media preview",
+                "attachment_preview", "image_preview", "media_preview",
+                "media_thumbnail", "chip_thumbnail", "remove_chip",
+                "img_", "pxl_",
             ).any { x.contains(it) }
         }
 
@@ -4783,6 +4980,51 @@ object GeminiLiveProtocol {
      * ya attachment verify, recipient/send button sahi, warna
      * send roka. Returns block ya null.
      */
+    fun isAiEditOrPromptTask(instruction: String): Boolean {
+        val t = instruction.lowercase()
+        val hasAiTarget = listOf(
+            "gemini", "chatgpt", "ai ", "prompt", "background change",
+            "background remove", "background hatao", "edit kar",
+        ).any { t.contains(it) }
+        val hasEditVerb = listOf(
+            "edit", "change", "badlo", "remove", "hatao", "banao",
+            "generate", "prompt", "hairstyle", "bg ", "background",
+        ).any { t.contains(it) }
+        return hasAiTarget && hasEditVerb
+    }
+
+    /** Block accidental Subscribe/Unsubscribe/Follow/Join taps unless explicitly requested. */
+    fun isUnrequestedSocialActionBlock(
+        instruction: String,
+        label: String,
+        viewId: String? = null,
+    ): String? {
+        val low = label.trim().lowercase()
+        val vid = (viewId ?: "").lowercase()
+        val isSubscribe = low == "subscribe" || low == "subscribed" ||
+            low.startsWith("subscribe ") || low.startsWith("unsubscribe") ||
+            vid.contains("subscribe_button")
+        if (isSubscribe) {
+            val asked = listOf("subscribe", "unsubscribe", "sub ")
+                .any { instruction.lowercase().contains(it) }
+            if (!asked) {
+                return "SIRF BOLA HUA KAAM: user ne Subscribe/Unsubscribe nahi kaha. " +
+                    "'$label' mat dabao, sirf apna asli kaam karo."
+            }
+        }
+        val isFollow = low == "follow" || low == "following" || low == "unfollow" ||
+            low == "follow back"
+        if (isFollow) {
+            val asked = listOf("follow", "unfollow")
+                .any { instruction.lowercase().contains(it) }
+            if (!asked) {
+                return "SIRF BOLA HUA KAAM: user ne Follow/Unfollow nahi kaha. " +
+                    "'$label' mat dabao."
+            }
+        }
+        return null
+    }
+
     fun sendPreVerifyBlock(
         instruction: String,
         fieldTexts: List<String>,
@@ -4798,9 +5040,14 @@ object GeminiLiveProtocol {
         ) {
             return "SEND PRE-VERIFY ROKA: asal photo attach verify " +
                 "nahi hui (screen par attachment nahi dikha). " +
-                "Pehle attach_exact_image se exact photo attach " +
-                "karo, attachment dikhe tab send. Sirf prompt/" +
-                "screenshot bhej dena galat hai."
+                "Pehle attach_exact_image ya '+'/Gallery (Photo Picker) se " +
+                "photo attach karo, attachment dikhe tab send."
+        }
+        if (content.isEmpty() && isAiEditOrPromptTask(instruction)) {
+            return "SEND PRE-VERIFY ROKA: prompt box khali hai! Gemini/AI " +
+                "edit mein photo attach ke sath ~10 lines ka detailed prompt " +
+                "likhna lazmi hai. Pehle type_text/paste se detailed prompt " +
+                "likho, verify karo, phir tap_send karo."
         }
         if (content.isEmpty() && !attached) {
             return "SEND PRE-VERIFY ROKA: field khali hai aur " +
@@ -4849,26 +5096,27 @@ object GeminiLiveProtocol {
         return v.toDoubleOrNull()
     }
 
-    /** Speed menu label match: 2x, 2.0×, 2.00x, "Speed 2x", normal=1. */
+    /** Speed menu label match: 2x, 2.0, 2.0×, 2.00x, "2x (Fast)", "Speed 2x", normal=1. */
     fun speedLabelMatches(label: String, value: String): Boolean {
         val target = speedValueNumber(value) ?: return false
         val l = label.trim().lowercase().replace("×", "x")
         if (target == 1.0 && (l == "normal" || l.endsWith(" normal") ||
-                l.endsWith("•normal") || l.endsWith("·normal"))
+                l.endsWith("•normal") || l.endsWith("·normal") ||
+                l.startsWith("normal (") || l.startsWith("normal("))
         ) return true
-        // Label ke aakhir wala speed number hi asal hai; "12.0x"
-        // kabhi 2 nahi, "1.5x" kabhi 2 nahi.
-        val m = Regex("""(\d+(?:\.\d+)?)\s*x\s*$""").find(l)
-            ?: return l == target.toString().removeSuffix(".0")
+        val stripped = l.replace(Regex("""\([^)]*\)"""), " ").trim()
+        val m = Regex("""(\d+(?:\.\d+)?)\s*x\s*$""").find(stripped)
+            ?: Regex("""^(\d+(?:\.\d+)?)$""").matchEntire(stripped)
+            ?: return false
         val found = m.groupValues[1].toDoubleOrNull() ?: return false
         return kotlin.math.abs(found - target) < 0.001
     }
 
-    /** Exact speed chip label: sirf "2.0x" / "0.25x" / "Normal". */
+    /** Exact speed chip label: "2.0x" / "1.25 x" / "0.25x" / "Normal". */
     fun isExactSpeedChipLabel(label: String): Boolean {
         val l = label.trim().lowercase().replace("×", "x")
         return l == "normal" ||
-            Regex("""^\d+(?:\.\d+)?x$""").matches(l)
+            Regex("""^\d+(?:\.\d+)?\s*x$""").matches(l)
     }
 
     /**
@@ -4911,12 +5159,13 @@ object GeminiLiveProtocol {
         ).firstOrNull()
     }
 
-    /** Sheet title "2.00x" se current speed verify. */
+    /** Sheet title "2.00x" / "2.0x" / "1.5x" / "2x" / "Normal" se current speed verify. */
     fun currentSpeedMatches(labels: List<String>, value: String): Boolean {
         val target = speedValueNumber(value) ?: return false
         return labels.any { raw ->
             val l = raw.trim().lowercase().replace("×", "x")
-            val m = Regex("""^(\d+\.\d{2})x$""").matchEntire(l)
+            if (target == 1.0 && l == "normal") return@any true
+            val m = Regex("""^(\d+\.\d{2})\s*x$""").matchEntire(l)
                 ?: return@any false
             val found = m.groupValues[1].toDoubleOrNull()
                 ?: return@any false
@@ -5066,7 +5315,7 @@ object GeminiLiveProtocol {
     fun openRouteFor(name: String, instruction: String): OpenRoute {
         val n = name.trim().lowercase()
         val t = instruction.lowercase()
-        val domain = Regex("""^[a-z0-9-]+\.[a-z]{2,}([/?#].*)?$""")
+        val domain = Regex("""^(?:[a-z0-9-]+\.)+[a-z]{2,}([/?#].*)?$""")
             .matches(n.removePrefix("www.")) ||
             n.startsWith("http://") || n.startsWith("https://") ||
             n.startsWith("www.")
@@ -5114,14 +5363,17 @@ object GeminiLiveProtocol {
     /** Download/share task mein link share karna code se roko. */
     fun linkShareBlockReason(task: String, text: String): String? {
         val hasLink = text.contains("http://") ||
-            text.contains("https://") || text.contains("www.")
+            text.contains("https://") || text.contains("www.") ||
+            Regex("""\byoutu\.be/\S+""", RegexOption.IGNORE_CASE).containsMatchIn(text)
         if (!hasLink) return null
         val t = task.lowercase()
-        if (t.contains("link share") || t.contains("link bhejo") ||
-            t.contains("link send")
-        ) {
-            return null
-        }
+        val askedForLink = listOf(
+            "link share", "link bhejo", "link send", "send link",
+            "share link", "url bhejo", "url send", "share url",
+            "link copy", "link paste", "youtube link", "video link",
+            "video ka link", "ka link", "this link", "the link",
+        ).any { t.contains(it) }
+        if (askedForLink) return null
         val fileTask = listOf(
             "download", "image", "photo", "tasveer", "pic", "file",
             "video", "save", "share", "bhejo", "send",
@@ -5136,28 +5388,51 @@ object GeminiLiveProtocol {
         }
     }
 
-    /** Ad-block browser priority: Brave pehle, Chrome exact bola ho to Chrome. */
+    /** Ad-block browser priority: Brave pehle, named/pinned browser respect karo. */
     val ADBLOCK_BROWSERS = listOf(
-        "com.brave.browser", "org.mozilla.firefox",
+        "com.brave.browser", "com.brave.browser_beta",
+        "com.brave.browser_nightly", "org.mozilla.firefox",
+        "org.mozilla.fenix", "org.mozilla.focus",
         "com.opera.browser", "com.kiwibrowser.browser",
-        "com.vivaldi.browser",
+        "com.vivaldi.browser", "com.adblockplus.browser",
+        "com.duckduckgo.mobile.android",
     )
 
-    fun preferredBrowserPackage(
-        installed: List<String>, instruction: String,
-    ): String? {
+    private val NAMED_BROWSER_RULES = listOf(
+        Regex("""\bchrome\b""") to "com.android.chrome",
+        Regex("""\bbrave\b""") to "com.brave.browser",
+        Regex("""\bfirefox\b""") to "org.mozilla.firefox",
+        Regex("""\bopera\b""") to "com.opera.browser",
+        Regex("""\bkiwi\b""") to "com.kiwibrowser.browser",
+        Regex("""\bvivaldi\b""") to "com.vivaldi.browser",
+    )
+
+    fun namedBrowserPackage(instruction: String): String? {
         val t = instruction.lowercase()
-        if (t.contains("chrome") &&
-            "com.android.chrome" in installed
-        ) {
-            return "com.android.chrome"
+        return NAMED_BROWSER_RULES.firstOrNull { (rx, _) ->
+            rx.containsMatchIn(t)
+        }?.second
+    }
+
+    fun preferredBrowserPackage(
+        installed: List<String>,
+        instruction: String,
+        pinned: String? = null,
+        foreground: String? = null,
+    ): String? {
+        val named = namedBrowserPackage(instruction)
+        if (named != null) {
+            installed.firstOrNull { samePackage(it, named) }?.let { return it }
         }
-        return ADBLOCK_BROWSERS.firstOrNull { it in installed }
-            ?: if ("com.android.chrome" in installed) {
-                "com.android.chrome"
-            } else {
-                null
-            }
+        if (!pinned.isNullOrBlank()) {
+            installed.firstOrNull { samePackage(it, pinned) }?.let { return it }
+        }
+        if (!foreground.isNullOrBlank() && isBrowserPackage(foreground)) {
+            installed.firstOrNull { samePackage(it, foreground) }?.let { return it }
+        }
+        return ADBLOCK_BROWSERS.firstOrNull { b -> installed.any { samePackage(it, b) } }
+            ?.let { b -> installed.firstOrNull { samePackage(it, b) } }
+            ?: installed.firstOrNull { samePackage(it, "com.android.chrome") }
     }
 
     /** Direct share/attach ke liye mashhoor app packages. */
@@ -5252,15 +5527,20 @@ object GeminiLiveProtocol {
         screenH: Int,
         rect: IntRect? = null,
     ): ScrollSpec {
-        val top = rect?.top ?: 0
-        val bottom = rect?.bottom ?: screenH
-        val height = (bottom - top).coerceAtLeast(1)
+        val rawTop = rect?.top ?: 0
+        val rawBottom = rect?.bottom ?: screenH
+        val useFull = (rawBottom - rawTop) < 12
+        val top = if (useFull) 0 else rawTop
+        val bottom = if (useFull) screenH else rawBottom
+        val height = (bottom - top).coerceAtLeast(12)
         val cx = rect?.centerX ?: (screenW / 2)
         val frac = scrollStepFraction(amount)
         val travel = (height * frac).toInt()
         val mid = (top + bottom) / 2
-        val yStart = (mid + travel / 2).coerceIn(top + 5, bottom - 5)
-        val yEnd = (mid - travel / 2).coerceIn(top + 5, bottom - 5)
+        val minBound = (top + 5).coerceAtMost(mid)
+        val maxBound = (bottom - 5).coerceAtLeast(mid)
+        val yStart = (mid + travel / 2).coerceIn(minBound, maxBound)
+        val yEnd = (mid - travel / 2).coerceIn(minBound, maxBound)
         val down = direction.trim().lowercase() != "up"
         val from = TapPoint(cx, if (down) yStart else yEnd, "scroll")
         val to = TapPoint(cx, if (down) yEnd else yStart, "scroll")
@@ -5319,25 +5599,40 @@ object GeminiLiveProtocol {
     /**
      * User ne khud append kaha hai ya nahi. Default hamesha REPLACE:
      * paste/type se pehle purana text clear, sirf naya text field mein.
-     * Append sirf tab jab user wazeh kahe aage jodo/add karo.
+     * Append sirf tab jab user wazeh kahe aage jodo/append karo.
      */
     fun wantsAppend(instruction: String): Boolean {
         val lower = instruction.lowercase()
-        return listOf(
-            "aage jodo", "aage jod do", "sath jodo", "sath jod do",
-            "add kar do", "add kardo", "append", "iske baad likho",
-            "is ke baad likho", "purane ke sath", "purana rehne do",
-            "jo likha hai uske aage", "jo likha hai us ke aage",
+        val nonTextAdd = listOf(
+            "contact", "number", "alarm", "timer", "reminder", "event",
+            "address", "email", "card", "cart", "playlist", "bookmark",
         ).any { lower.contains(it) }
+        return listOf(
+            "aage jodo", "aage jod do", "aage ye jod", "sath jodo", "sath jod do",
+            "append", "iske baad likho", "is ke baad likho",
+            "purane ke sath", "purana rehne do",
+            "jo likha hai uske aage", "jo likha hai us ke aage",
+        ).any { lower.contains(it) } ||
+            (!nonTextAdd && (lower.contains("aage add") || lower.contains("sath add")))
     }
 
     /** Field mein SIRF naya text hai, purana mila hua nahi. */
     fun fieldHasOnlyNewText(intended: String, actual: String?): Boolean =
         fieldTextMatches(intended, actual, clear = true)
 
-    fun pasteVerified(intended: String, actual: String?): Boolean =
-        intended.isNotEmpty() && actual != null &&
-            actual.contains(intended.trim(), ignoreCase = true)
+    fun pasteVerified(
+        intended: String,
+        actual: String?,
+        exact: Boolean = false,
+    ): Boolean {
+        val want = intended.trim()
+        if (want.isEmpty() || actual == null) return false
+        return if (exact) {
+            fieldTextMatches(want, actual, clear = true)
+        } else {
+            actual.contains(want, ignoreCase = true)
+        }
+    }
 
     /**
      * Overlay window alpha. Android 12+ obscured-touch protection drops
@@ -5544,11 +5839,11 @@ object GeminiLiveProtocol {
     fun pickInputField(candidates: List<InputCandidate>): InputCandidate? {
         var usable = candidates.filter { it.editable && it.visible && it.enabled }
         if (usable.isEmpty()) return null
-        // Page ka input maujood ho to URL bar kabhi nahi (link
-        // website ke andar paste hona hai, address bar mein nahi).
+        // User/model ne URL bar khud focus kiya ho to usi par likho;
+        // warna page ka input maujood ho to URL bar par kabhi nahi.
+        usable.firstOrNull { it.focused }?.let { return it }
         val pageInputs = usable.filter { !isBrowserUrlBar(it.label, it.viewId) }
         if (pageInputs.isNotEmpty()) usable = pageInputs
-        usable.firstOrNull { it.focused }?.let { return it }
         return usable.maxWithOrNull(
             compareBy<InputCandidate> { if (isSearchField(it.label, it.viewId)) 1 else 0 }
                 .thenBy { it.rect.right - it.rect.left },
@@ -5697,12 +5992,20 @@ object GeminiLiveProtocol {
         return errors
     }
 
-    /** Add https:// when the model/user gave a bare domain. */
+    /** Add https:// when the model/user gave a bare domain; reject unsafe schemes and bare words. */
     fun normalizeUrl(raw: String): String? {
         val t = raw.trim()
-        if (t.isEmpty() || t.contains(' ')) return null
-        return if (t.startsWith("http://") || t.startsWith("https://")) t
-        else "https://$t"
+        if (t.isEmpty() || t.any { it.isWhitespace() }) return null
+        val lower = t.lowercase()
+        val withScheme = when {
+            lower.startsWith("http://") || lower.startsWith("https://") -> t
+            Regex("""^[a-z][a-z0-9+.-]*:""").containsMatchIn(lower) -> return null
+            t.contains('.') -> "https://$t"
+            else -> return null
+        }
+        val host = extractHost(withScheme) ?: return null
+        if (!host.contains('.') && host != "localhost") return null
+        return withScheme
     }
 
     fun isValidAlarm(hour: Int, minute: Int): Boolean =
@@ -5818,6 +6121,8 @@ object GeminiLiveProtocol {
         val strongWords = listOf(
             "flip", "switch camera", "front camera", "back camera",
             "rotate camera", "camera switch", "switch_camera", "flip_camera",
+            "toggle camera", "toggle_camera", "camera_toggle",
+            "camera_facing", "camera_picker", "cam_switch", "switch_facing",
             "selfie", "switch to front", "switch to back", "camera flip",
             "rotate", "switch lens", "lens switch", "front/back",
             "agla camera", "pichla camera", "camera badlo", "camera ghumao",
@@ -5991,8 +6296,13 @@ object GeminiLiveProtocol {
         ) {
             missing.add("VPN connect verify")
         }
-        if ((lower.contains("whoer") || lower.contains("my location") ||
-                lower.contains("location") && lower.contains("search")) &&
+        val isMapsLocation = listOf("google map", "maps ", "in maps", "maps mein", "maps par")
+            .any { lower.contains(it) }
+        if ((lower.contains("whoer") ||
+                (!isMapsLocation &&
+                    (lower.contains("what is my location") ||
+                        lower.contains("my location") ||
+                        (lower.contains("location") && lower.contains("search"))))) &&
             !evidence.contains("whoer") &&
             !evidence.contains("location search")
         ) {
@@ -6036,7 +6346,10 @@ object GeminiLiveProtocol {
         "https://generativelanguage.googleapis.com/v1beta/decisions"
 
     data class DecisionPick(
-        val index: Int, val confidence: Double, val probability: Double,
+        val index: Int,
+        val confidence: Double,
+        val probability: Double,
+        val probabilities: Map<String, Double> = emptyMap(),
     )
 
     fun decisionRequest(
@@ -6045,20 +6358,39 @@ object GeminiLiveProtocol {
         elements: List<ElementSummary>,
         imageBase64: String?,
     ): String {
-        val options = elements.filter { it.label.isNotBlank() }
+        // Rank first so action/icon/web/camera buttons survive the 40-item cap,
+        // and include unlabeled icon/web/camera controls with semantic tags.
+        val options = rankElements(elements)
+            .filter {
+                it.label.isNotBlank() ||
+                    iconTag(it) != null ||
+                    cameraTag(it) != null ||
+                    it.webAction ||
+                    it.editable
+            }
             .take(40)
         val criteria = JSONObject()
+        val lines = mutableListOf<String>()
         for (e in options) {
+            val tag = listOfNotNull(
+                iconTag(e),
+                if (e.webAction && !e.clickable) "[web-button]" else null,
+                if (e.editable) "[input:${classifyField(e.label, e.hint, e.viewId, e.inputType).name}]" else null,
+                cameraTag(e),
+                if (!e.enabled) "[disabled]" else null,
+                if (e.selected) "[selected]" else null,
+            ).joinToString(" ")
+            val name = e.label.ifBlank { e.className.substringAfterLast('.') }.take(80)
+            val tagSuffix = if (tag.isNotEmpty()) " $tag" else ""
             criteria.put(
                 "el_${e.index}",
-                "Button number ${e.index}: '${e.label.take(80)}'" +
-                    (e.viewId?.let { " id=$it" } ?: ""),
+                "Button number ${e.index}: '$name'$tagSuffix" +
+                    (e.viewId?.let { " id=${it.substringAfterLast('/')}" } ?: ""),
             )
+            lines.add("${e.index}. $name$tagSuffix")
         }
         criteria.put("other", "In mein se koi sahi button nahi hai")
-        val listText = options.joinToString("\n") {
-            "${it.index}. ${it.label.take(80)}"
-        }
+        val listText = lines.joinToString("\n")
         val input = JSONArray()
         input.put(JSONObject().apply {
             put("type", "text")
@@ -6086,7 +6418,7 @@ object GeminiLiveProtocol {
                     "Screen image aur button list dekh kar batao: " +
                         "goal pura karne ke liye konsa EK button " +
                         "dabana chahiye? Chahiye button: $expect. " +
-                        "Ad/sponsored/install wala kabhi nahi. " +
+                        "Ad/sponsored/install ya [disabled] button kabhi nahi. " +
                         "Sahi button list mein na ho to other.",
                 )
                 put("criteria", criteria)
@@ -6094,20 +6426,45 @@ object GeminiLiveProtocol {
         }.toString()
     }
 
-    fun parseDecisionPick(responseJson: String): DecisionPick? {
+    fun parseDecisionPick(
+        responseJson: String,
+        questionKey: String = "button",
+        allowedIndices: Set<Int>? = null,
+    ): DecisionPick? {
         val root = runCatching { JSONObject(responseJson) }
             .getOrNull() ?: return null
         val ans = root.optJSONObject("answers")
-            ?.optJSONObject("button") ?: return null
+            ?.optJSONObject(questionKey) ?: return null
         val choice = ans.optString("choice")
         if (!choice.startsWith("el_")) return null
         val index = choice.removePrefix("el_").toIntOrNull()
             ?: return null
-        val conf = ans.optDouble("confidence", 0.0)
-        val prob = ans.optJSONObject("probabilities")
-            ?.optDouble(choice, conf) ?: conf
-        return DecisionPick(index, conf, prob)
+        if (allowedIndices != null && index !in allowedIndices) return null
+        val rawConf = ans.optDouble("confidence", 0.0)
+        val conf = if (rawConf.isFinite()) rawConf.coerceIn(0.0, 1.0) else 0.0
+        val probsObj = ans.optJSONObject("probabilities")
+        val probMap = buildMap<String, Double> {
+            probsObj?.keys()?.forEach { k ->
+                val v = probsObj.optDouble(k, Double.NaN)
+                if (v.isFinite()) put(k, v.coerceIn(0.0, 1.0))
+            }
+        }
+        val prob = probMap[choice] ?: conf
+        return DecisionPick(index, conf, prob, probMap)
     }
+
+    /** Sparse accessibility tree (WebView/canvas/game) needs vision fallback. */
+    fun sparseTreeVisionNote(elementCount: Int): String? =
+        if (elementCount in 0..4) {
+            "VISION NOTE: Accessibility tree sparse hai ($elementCount elements) — " +
+                "screen image dekh kar faisla karo, zaroorat par zoom_crop ya tap(x,y) use karo."
+        } else {
+            null
+        }
+
+    /** Trigger a short reflection nudge after consecutive tool failures. */
+    fun shouldReflect(consecutiveFailures: Int): Boolean =
+        consecutiveFailures >= 2
 
     /**
      * Setup timeout/fail par khud next model (1.2.7): manual
@@ -6117,12 +6474,13 @@ object GeminiLiveProtocol {
     fun nextModelAfterSetupFail(current: String, switches: Int): String? =
         if (switches >= 5) null else alternateModel(current)
 
-    /** Setup stage switch ke sath ahista simple: pehle 2 full. */
+    /** Setup stage switch ke sath ahista simple: 0 -> 1 -> 2 -> 3 (minimal tools). */
     fun setupStageForSwitch(switches: Int): Int =
         when {
             switches < 2 -> 0
-            switches < 4 -> 1
-            else -> 2
+            switches < 3 -> 1
+            switches < 4 -> 2
+            else -> 3
         }
 
     /**
@@ -6228,12 +6586,31 @@ object GeminiLiveProtocol {
     }
 
     fun isStopInstruction(text: String): Boolean {
-        val lower = " ${text.lowercase().trim()} "
-        return listOf(
-            "ruk jao", "rukjao", "stop karo", "band karo", "bas karo",
-            "cancel karo", "rehne do",
-        ).any { lower.contains(it) } ||
-            Regex("""\bstop\b""").containsMatchIn(lower)
+        val raw = text.lowercase().trim()
+            .replace(Regex("[.,!?;:]+$"), "")
+            .trim()
+        val padded = " $raw "
+        // Device-control commands ("WiFi band karo", "flashlight band karo",
+        // "music band karo", "non-stop music", "purana rehne do") must NOT
+        // be treated as agent stop commands.
+        val deviceControl = Regex(
+            """\b(wifi|wi-fi|bluetooth|flashlight|torch|alarm|timer|hotspot|data|music|song|gana|video|audio|sound|volume|awaz|light|screen|brightness|app)\s+band\s+kar""",
+        ).containsMatchIn(raw)
+        if (raw in setOf("stop", "band karo", "bas karo", "rehne do")) return true
+        if (listOf(
+                "ruk jao", "rukjao", "stop karo", "kaam band karo",
+                "ye band karo", "is kaam ko band", "agent band karo",
+                "agent stop", "bas karo", "cancel karo",
+                "is kaam ko rok do", "ye kaam rok do", "kaam rok do",
+            ).any { padded.contains(it) }
+        ) return true
+        if (!deviceControl && Regex("""\b(isay|isko|ye|kaam)\s+rehne\s+do\b""").containsMatchIn(raw)) {
+            return true
+        }
+        if (raw.contains("non-stop") || raw.contains("nonstop") || raw.contains("bus stop")) {
+            return false
+        }
+        return Regex("""\bstop\b""").containsMatchIn(raw)
     }
 
     /**
@@ -6241,16 +6618,25 @@ object GeminiLiveProtocol {
      * Sirf rokna ho to null. Stop phrase ke baad ka hissa naya task hai.
      */
     fun extractNewTaskAfterStop(text: String): String? {
+        if (!isStopInstruction(text)) return null
         val lower = text.lowercase()
         val phrases = listOf(
             "is kaam ko rok do", "ye kaam rok do", "kaam rok do",
             "is ko rok do", "isko rok do", "ye rok do", "rok do",
-            "ruk jao", "rukjao", "stop karo", "band karo", "bas karo",
+            "ruk jao", "rukjao", "stop karo", "kaam band karo",
+            "ye band karo", "band karo", "bas karo",
             "cancel karo", "rehne do", "stop",
         )
         for (phrase in phrases) {
             val idx = lower.indexOf(phrase)
             if (idx < 0) continue
+            // Don't split on "<device> band karo aur ...".
+            if (phrase == "band karo" && idx > 0) {
+                val before = lower.substring(0, idx).trim()
+                if (Regex("""\b(wifi|wi-fi|bluetooth|flashlight|torch|alarm|timer|hotspot|data|music|song|gana|video|audio|sound|volume|awaz|light|brightness)$""").containsMatchIn(before)) {
+                    continue
+                }
+            }
             var rest = text.substring(idx + phrase.length)
                 .trim(' ', ',', '.', '!', ':', ';', '-')
             for (lead in listOf("aur ", "ab ", "phir ", "to ", "please ")) {
@@ -6291,14 +6677,10 @@ object GeminiLiveProtocol {
             "\nAgla step ABHI karo, user se mat poochho, wait mat karo. " +
                 "Instruction ka har hissa karo, shortcut/link wala rasta mat lo. " +
                 "Sab hisse mukammal hon tab hi done(summary) call karo. " +
-                "Ad/popup aye to dismiss_popup, ad wali site khul jaye to " +
-                "press_back karke asal kaam continue karo. Download wala " +
-                "kaam ho to wait_for_download se complete verify kiye " +
+                "Ad/popup aye to dismiss_popup; new ad tab ho to close_ad_tab, " +
+                "same-tab redirect ho to EK press_back karke asal kaam continue karo. " +
+                "Download wala kaam ho to wait_for_download se complete verify kiye " +
                 "baghair done mat bolo, sirf tap karke khush mat ho.",
-        )
-        sb.append(
-            "\nScreen par jo NAYA option/dialog aya hai wahi agla step " +
-                "hai, usay foran tap karo, wait mat karo.",
         )
         val recap = checkpointRecap(checkpoints)
         if (recap.isNotEmpty()) sb.append("\n").append(recap)
@@ -6314,35 +6696,89 @@ object GeminiLiveProtocol {
     // -> ad). Hal: completed steps checkpoint, ad par sirf ek back,
     // phir wahin se resume; loop dikhe to tareeqa badlo.
 
+    /** Strip appended screen dumps before inspecting tool result status text. */
+    fun toolResultHeader(result: String): String {
+        val cut = listOf(
+            "\n--- SCREEN CHANGE", "\n--- NAYI SCREEN",
+            "\nScreen elements (", "\n--- CURRENT SCREEN",
+            "\n--- SITE CHECKLIST", "\nSITE CHECKLIST ",
+        ).mapNotNull { marker ->
+            result.indexOf(marker).takeIf { it >= 0 }
+        }.minOrNull()
+        return if (cut != null) result.substring(0, cut) else result
+    }
+
+    /** True if a tool result header represents a blocked, stale, rejected, or failed call. */
+    fun isToolFailureOrBlock(rawResult: String): Boolean {
+        val r = toolResultHeader(rawResult).lowercase().trim()
+        if (r.isEmpty()) return false
+        return r.contains("fail") ||
+            r.contains("nahi kiya") ||
+            r.contains("nahi mila") ||
+            r.contains("nahi hua") ||
+            r.contains("nahi hui") ||
+            r.contains("nahi khula") ||
+            r.contains("nahi chala") ||
+            r.contains("nahi gayi") ||
+            r.startsWith("error") ||
+            r.startsWith("roka:") ||
+            r.startsWith("galat button") ||
+            r.startsWith("stale") ||
+            r.startsWith("disabled") ||
+            r.startsWith("expect lazmi") ||
+            r.startsWith("ye ho chuka hai") ||
+            r.contains("done nahi") ||
+            r.contains("galat field") ||
+            r.contains("verify nahi hua") ||
+            r.contains("abhi mukammal nahi") ||
+            r.contains("not complete") ||
+            r.contains("timeout") ||
+            r.contains("captcha ruko") ||
+            r.contains("apni app mat kholo") ||
+            r.contains("mana kar diya") ||
+            r.contains("invalid index") ||
+            r.contains("empty text") ||
+            r.contains("accessibility service off") ||
+            r.contains("screen shift ho gayi") ||
+            r.contains("unknown tool") ||
+            r.contains("frame nahi mila") ||
+            r.contains("processing text reject") ||
+            r.contains("sawal box display nahi")
+    }
+
     /** Successful tool se checkpoint label, warna null. */
     fun checkpointForTool(
         toolName: String,
         argsText: String,
         result: String,
     ): String? {
-        val r = result.lowercase()
-        if (r.contains("fail") || r.contains("nahi kiya") ||
-            r.contains("nahi mila") || r.startsWith("error") ||
-            r.contains("done nahi") || r.contains("galat field") ||
-            r.contains("verify nahi hua") ||
-            r.contains("timeout") || r.contains("captcha ruko") ||
-            r.contains("apni app mat kholo") ||
-            r.contains("nahi khula") || r.contains("nahi mila")
-        ) {
-            return null
-        }
+        val header = toolResultHeader(result)
+        val r = header.lowercase()
+        if (isToolFailureOrBlock(header)) return null
         val args = argsText.lowercase()
+        val parsedArgs = runCatching { JSONObject(argsText) }.getOrNull()
         return when (toolName) {
-            "paste" -> if (args.contains("http") || r.contains("http")) {
-                "link paste ho gaya"
-            } else {
-                "paste ho gaya"
+            "paste" -> {
+                val textVal = parsedArgs?.optString("text")?.lowercase() ?: args
+                if (textVal.contains("http://") || textVal.contains("https://") ||
+                    r.contains("http://") || r.contains("https://")
+                ) {
+                    "link paste ho gaya"
+                } else {
+                    "paste ho gaya"
+                }
             }
-            "type_text" -> when {
-                args.contains("http") -> "link paste/type ho gaya"
-                args.contains("submit") && args.contains("true") ->
-                    "text type + search submit ho gaya"
-                else -> "text type ho gaya"
+            "type_text" -> {
+                val textVal = parsedArgs?.optString("text")?.lowercase() ?: args
+                val submitted = parsedArgs?.optBoolean("submit", false)
+                    ?: (Regex(""""submit"\s*:\s*true""").containsMatchIn(args) ||
+                        Regex("""\bsubmit\s*=\s*true\b""").containsMatchIn(args))
+                when {
+                    textVal.contains("http://") || textVal.contains("https://") ->
+                        "link paste/type ho gaya"
+                    submitted -> "text type + search submit ho gaya"
+                    else -> "text type ho gaya"
+                }
             }
             "press_enter", "ime_action" -> "search submit (enter) ho gaya"
             "open_app" -> "app khul gayi"
@@ -6353,8 +6789,13 @@ object GeminiLiveProtocol {
             }
             "tap_send" -> "message send ho gaya"
             "download_current_image" -> "image download ho gayi"
-            "wait_for_download" -> "download complete ho gaya"
-            "dismiss_popup" -> "ad/popup band ho gaya"
+            "wait_for_download" ->
+                if (r.contains("mukammal") || r.contains("complete") ||
+                    r.contains("verified")
+                ) "download complete ho gaya" else null
+            "dismiss_popup" ->
+                if (r.contains("koi popup nahi") || r.contains("no popup")) null
+                else "ad/popup band ho gaya"
             "wait_for_load" -> "page load ho gaya"
             "select_option" -> "option select ho gaya"
             "find_on_page" -> "page par cheez mil gayi"
@@ -6362,13 +6803,17 @@ object GeminiLiveProtocol {
             "upload_file" -> "file upload ke liye select ho gayi"
             "take_photo" -> "photo le li gayi"
             "flip_camera" -> "camera flip ho gaya"
-            "tap_element", "tap" -> when {
-                r.contains("connect") &&
-                    !r.contains("disconnect") -> "vpn connect button press ho gaya"
-                r.contains("whoer") -> "whoer location search ho gaya"
-                r.contains("search") -> "search button press ho gaya"
-                r.contains("download") -> "download button press ho gaya"
-                else -> null
+            "tap_element", "tap" -> {
+                val expect = parsedArgs?.optString("expect")?.lowercase().orEmpty()
+                val matchText = "$expect $r"
+                when {
+                    Regex("""\bconnect\b""").containsMatchIn(matchText) -> "vpn connect button press ho gaya"
+                    matchText.contains("whoer") -> "whoer location search ho gaya"
+                    matchText.contains("search") -> "search button press ho gaya"
+                    matchText.contains("download") -> "download button press ho gaya"
+                    matchText.contains("check answer") -> "check answer button press ho gaya"
+                    else -> null
+                }
             }
             else -> null
         }
@@ -6394,24 +6839,26 @@ object GeminiLiveProtocol {
                 "hua step karo, start se repeat MANA hai."
         }
 
-    /** Tool signature loop pehchan ke liye (naam + ahem arg). */
+    /** Tool signature loop pehchan ke liye (naam + ahem arg, numbers/short tokens barkarar). */
     fun toolSignature(toolName: String, argsText: String): String =
         toolName + ":" + argsText.lowercase()
             .replace(Regex("[^a-z0-9@.:/ ]"), " ")
-            .split(Regex("\\s+")).filter { it.length > 2 }
-            .take(4).joinToString(" ")
+            .split(Regex("\\s+")).filter { it.isNotEmpty() }
+            .take(8).joinToString(" ")
 
     /**
      * Wahi step repeat ho raha hai? Akhri signature pehle bhi aya ho aur
-     * darmiyan ad recovery hui ho to ad trap hai.
+     * darmiyan ad recovery hui ho (ya 3+ consecutive repeats hon) to loop hai.
      */
     fun detectStepLoop(
         recentSignatures: List<String>,
         adRecoveries: Int,
     ): Boolean {
-        if (recentSignatures.size < 2 || adRecoveries < 1) return false
+        if (recentSignatures.size < 2) return false
         val last = recentSignatures.last()
-        return recentSignatures.dropLast(1).takeLast(6).contains(last)
+        val prev = recentSignatures.dropLast(1).takeLast(6)
+        if (adRecoveries >= 1 && prev.contains(last)) return true
+        return prev.count { it == last } >= 2
     }
 
     fun loopAdvice(adRecoveries: Int): String =
@@ -6452,15 +6899,18 @@ object GeminiLiveProtocol {
             "2 photo", "do photo", "2 tasveer", "do tasveer", "3 photo",
             "teen photo", "burst", "kai photo", "multiple", "har ek",
             "sab ko bhejo", "do message", "2 message",
+            "aur ek photo", "another photo", "one more photo",
+            "aur ek message", "another message",
         ).any { lower.contains(it) } ||
             Regex("""\b[2-9]\s*(photo|tasveer|picture|message)""")
-                .containsMatchIn(lower)
+                .containsMatchIn(lower) ||
+            Regex("""\b\w+\s+aur\s+\w+\s+ko\s+bhej""").containsMatchIn(lower)
     }
 
     /**
      * True = ye tool is task mein ho chuka hai, dobara mat chalao.
      * take_photo/tap_send one-shot (multiple manga ho to ijazat),
-     * baqi same signature 3 dafa success ho to block.
+     * wait/poll tools exempt, scroll has higher limit (8) for long pages.
      */
     fun shouldBlockRepeat(
         toolName: String,
@@ -6472,6 +6922,9 @@ object GeminiLiveProtocol {
         return when (toolName) {
             "take_photo", "tap_send" -> toolSuccessCount >= 1
             "flip_camera" -> toolSuccessCount >= 2
+            "wait", "wait_for_load", "wait_for_download", "get_screen_elements",
+            "read_screen", "dismiss_popup", "close_ad_tab" -> false
+            "scroll", "scroll_horizontal" -> signatureSuccessCount >= 8
             else -> signatureSuccessCount >= 3
         }
     }
@@ -6496,29 +6949,42 @@ object GeminiLiveProtocol {
         val userOrderedRedo = listOf(
             "dobara search", "dobara submit", "refresh karo",
             "refresh kar do", "reload karo", "page refresh",
-            "again search", "search again",
+            "again search", "search again", "try again", "retry",
         ).any { lower.contains(it) }
         if (userOrderedRedo) return null
         fun block(step: String, next: String) =
             "YE HO CHUKA HAI: $step is task mein ho chuka hai, " +
                 "dobara/refresh/re-submit MANA hai. $next " +
                 checkpointRecap(checkpoints)
-        // Refresh: result/submit ke baad page refresh kabhi nahi.
+        // Refresh: sirf jab submit/search/result checkpoint ho (app khulne
+        // ya OTP wait par refresh jaiz hai).
         val isRefresh = (toolName == "browser_menu" &&
             listOf("refresh", "reload").any { args.contains(it) }) ||
             (toolName in setOf("tap_element", "tap") &&
                 listOf("refresh", "reload").any { args.contains(it) })
-        if (isRefresh && done.isNotBlank()) {
+        val submitOrResultDone = done.contains("search submit") ||
+            done.contains("search button press") ||
+            done.contains("download button press") ||
+            done.contains("link paste")
+        if (isRefresh && submitOrResultDone && !lower.contains("otp")) {
             return block(
                 "search/submit",
                 "Result screen par hai, samne wala sahi option " +
                     "(download/quality) exact tap karo.",
             )
         }
-        // Search submit ek dafa: enter/search button dobara nahi.
+        if (toolName == "press_enter" && submitOrResultDone) {
+            return block(
+                "search/submit",
+                "Result screen par hai, press_enter dobara mat karo.",
+            )
+        }
+        // Search submit ek dafa same signature: naya query alag app/site par jaiz.
         val searchDone = done.contains("search submit") ||
             done.contains("search button press")
-        if (searchDone && toolName in setOf("press_enter", "ime_action")) {
+        if (searchDone && toolName in setOf("press_enter", "ime_action") &&
+            signatureSuccessCount >= 1
+        ) {
             return block(
                 "search submit",
                 "Results samne hain, sahi result/download option " +
@@ -6527,17 +6993,19 @@ object GeminiLiveProtocol {
         }
         if (searchDone && toolName in setOf("tap_element", "tap") &&
             args.contains("search") &&
-            !args.contains("download")
+            !args.contains("download") &&
+            signatureSuccessCount >= 1
         ) {
             return block(
                 "search",
                 "Results samne hain, sahi result exact tap karo.",
             )
         }
-        // Link paste/type ho gaya: wahi link dobara nahi.
+        // Link paste/type ho gaya: sirf wahi exact signature dobara nahi.
         if (done.contains("link paste") &&
             toolName in setOf("paste", "type_text") &&
-            args.contains("http")
+            args.contains("http") &&
+            signatureSuccessCount >= 1
         ) {
             return block(
                 "link paste",
@@ -6545,9 +7013,7 @@ object GeminiLiveProtocol {
                     "option (quality/download) exact tap karo.",
             )
         }
-        // Wahi exact step (same args) success ke baad dobara nahi:
-        // paste/type/enter/open_url pehli success par hi rukega,
-        // 3 dafa wala purana guard bohat late tha.
+        // Wahi exact step (same args) success ke baad dobara nahi.
         if (signatureSuccessCount >= 1 && toolName in setOf(
                 "paste", "type_text", "press_enter", "ime_action",
                 "open_url",
@@ -6567,6 +7033,52 @@ object GeminiLiveProtocol {
      * exact download button samne ho to model ko wahi index do,
      * galat button/scroll/refresh ki gunjaish nahi.
      */
+    fun sameBaseDomain(a: String?, b: String?): Boolean {
+        val ha = a?.lowercase()?.trim()?.removePrefix("www.") ?: return false
+        val hb = b?.lowercase()?.trim()?.removePrefix("www.") ?: return false
+        if (ha.isEmpty() || hb.isEmpty()) return false
+        if (ha == hb) return true
+        fun root(host: String): String {
+            val parts = host.split('.').filter { it.isNotBlank() }
+            if (parts.size <= 2) return host
+            val twoPartSecond = parts[parts.size - 2] in setOf(
+                "co", "com", "org", "net", "gov", "edu", "ac",
+            ) && parts.last().length == 2
+            val keep = if (twoPartSecond && parts.size >= 3) 3 else 2
+            return parts.takeLast(keep).joinToString(".")
+        }
+        return root(ha) == root(hb)
+    }
+
+    fun hasReadyDownloadCues(
+        screenTexts: List<String>,
+        elements: List<ElementSummary> = emptyList(),
+    ): Boolean {
+        if (isPreparingText(screenTexts + elements.map { it.label })) return true
+        return screenTexts.any { raw ->
+            val s = raw.lowercase()
+            QUALITY_CONTEXT_RX.containsMatchIn(s) ||
+                FILE_SIZE_RX.containsMatchIn(s) ||
+                s.contains("link is ready") ||
+                s.contains("ready to download") ||
+                s.contains("download ready") ||
+                s.contains("your file is ready")
+        }
+    }
+
+    private fun isWorkflowInputOrConvertAction(
+        tappedLabel: String,
+        tappedIndex: Int,
+        elements: List<ElementSummary>,
+    ): Boolean {
+        val low = tappedLabel.lowercase().trim()
+        if (elements.any { it.index == tappedIndex && it.editable }) return true
+        return listOf(
+            "paste", "url", "link", "input", "search", "convert",
+            "get link", "start", "submit", "go", "fetch", "analyze",
+        ).any { low.contains(it) }
+    }
+
     fun samneSahiOptionHint(
         instruction: String,
         checkpoints: List<String>,
@@ -6577,8 +7089,13 @@ object GeminiLiveProtocol {
         if (!listOf("download", "video save", "mp3", "mp4")
                 .any { lower.contains(it) }
         ) return null
+        val readyCues = hasReadyDownloadCues(screenTexts, elements)
+        val hasEmptyInput = elements.any {
+            it.editable && !it.label.contains("http", ignoreCase = true)
+        }
+        if (!readyCues && hasEmptyInput) return null
         val btn = pickReadyDownloadButton(
-            elements, screenTexts, afterPreparing = true,
+            elements, screenTexts, afterPreparing = readyCues,
         ) ?: return null
         return "SAMNE SAHI OPTION: index ${btn.index} " +
             "'${btn.label}' exact download button samne hai. " +
@@ -6603,8 +7120,17 @@ object GeminiLiveProtocol {
         if (!listOf("download", "video save", "mp3", "mp4")
                 .any { lower.contains(it) }
         ) return null
+        val readyCues = hasReadyDownloadCues(screenTexts, elements)
+        val hasEmptyInput = elements.any {
+            it.editable && !it.label.contains("http", ignoreCase = true)
+        }
+        if (!readyCues && (hasEmptyInput ||
+                isWorkflowInputOrConvertAction(tappedLabel, tappedIndex, elements))
+        ) {
+            return null
+        }
         val btn = pickReadyDownloadButton(
-            elements, screenTexts, afterPreparing = true,
+            elements, screenTexts, afterPreparing = readyCues,
         ) ?: return null
         if (tappedIndex == btn.index) return null
         val label = tappedLabel.lowercase()
@@ -6612,9 +7138,13 @@ object GeminiLiveProtocol {
         if (Regex("mp3|mp4|720p|1080p|480p|360p|quality|format")
                 .containsMatchIn(label)
         ) return null
-        // Ad band karna / back / skip jaiz hai.
-        if (listOf("close", "skip", "back", "dismiss", "x")
-                .any { label.trim() == it || label.contains("close") }
+        // Ad band karna / back / skip / cancel jaiz hai.
+        val trimmed = label.trim()
+        if (listOf(
+                "close", "skip", "back", "dismiss", "cancel",
+                "no thanks", "not now", "don't allow", "dont allow", "x",
+            ).any { trimmed == it || trimmed.startsWith("$it ") ||
+                    (it != "x" && label.contains(it)) }
         ) return null
         return "GALAT BUTTON ROKA: results par exact download " +
             "button index ${btn.index} '${btn.label}' samne hai, " +
@@ -6742,20 +7272,30 @@ object GeminiLiveProtocol {
             return SiteDecision(SiteAction.NONE)
         }
         val st = state ?: SiteWorkflow(host)
-        val btn = pickReadyDownloadButton(
-            elements, screenTexts, afterPreparing = true,
-        )
-        if (btn != null && toolName in setOf(
+        val readyCues = hasReadyDownloadCues(screenTexts, elements)
+        val postSubmitOrResult = st.submitted || st.resultSeen || readyCues ||
+            (st.pasted && fieldHasLink) || !hasInputField
+        val btn = if (postSubmitOrResult) {
+            pickReadyDownloadButton(elements, screenTexts, afterPreparing = true)
+        } else {
+            null
+        }
+        val preSubmitInputAction = !st.submitted && !readyCues &&
+            hasInputField &&
+            isWorkflowInputOrConvertAction(tappedLabel, tappedIndex, elements)
+        if (btn != null && !preSubmitInputAction && toolName in setOf(
                 "tap_element", "tap", "scroll", "scroll_horizontal",
-                "press_enter", "ime_action", "browser_menu",
+                "press_enter", "ime_action",
             )
         ) {
-            val label = tappedLabel.lowercase()
+            val label = tappedLabel.lowercase().trim()
             val quality = Regex(
                 "mp3|mp4|720p|1080p|480p|360p|quality|format",
             ).containsMatchIn(label)
-            val dismiss = listOf("close", "skip", "dismiss")
-                .any { label.contains(it) }
+            val dismiss = listOf(
+                "close", "skip", "dismiss", "back", "cancel",
+                "no thanks", "not now", "don't allow", "dont allow",
+            ).any { label.contains(it) } || label == "x"
             if (tappedIndex != btn.index && !quality && !dismiss) {
                 return SiteDecision(
                     SiteAction.TAP_DOWNLOAD_INSTEAD,
@@ -6780,9 +7320,7 @@ object GeminiLiveProtocol {
         // Submit ek dafa hi: URL likh kar khud submit ho gaya to
         // submit button dobara click MANA (refresh wala case neeche
         // paste-again sambhalta hai, field khali + result nahi).
-        if (st.submitted && (fieldHasLink || st.resultSeen ||
-                isPreparingText(screenTexts + elements.map { it.label }))
-        ) {
+        if (st.submitted && fieldHasLink) {
             return SiteDecision(
                 SiteAction.BLOCK_SUBMIT_AGAIN,
                 "SUBMIT HO CHUKA: $host par submit ek dafa ho gaya " +
@@ -6977,12 +7515,20 @@ object GeminiLiveProtocol {
             val arr = JSONArray(raw)
             (0 until arr.length()).mapNotNull { i ->
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                val k = o.optString("key").trim()
-                val d = o.optString("detail").trim()
-                if (k.isBlank() || d.isBlank()) null else LearnedMemory(
-                    k, d, o.optInt("count", 1), o.optLong("last", 0L),
-                )
-            }
+                val k = o.optString("key").trim().lowercase().take(40)
+                val d = o.optString("detail").trim().replace("\n", " ").take(160)
+                if (k.isBlank() || d.isBlank() ||
+                    containsPrivateData(k) || containsPrivateData(d)
+                ) {
+                    null
+                } else {
+                    LearnedMemory(
+                        k, d,
+                        o.optInt("count", 1).coerceAtLeast(1),
+                        o.optLong("last", 0L).coerceAtLeast(0L),
+                    )
+                }
+            }.distinctBy { it.key }.take(MAX_MEMORIES)
         }.getOrDefault(emptyList())
     }
 
@@ -7039,7 +7585,7 @@ object GeminiLiveProtocol {
             } else {
                 parts.subList(1, parts.size)
             }
-            val detail = detailParts.joinToString(" | ").take(160)
+            val detail = detailParts.joinToString(" | ").replace("\n", " ").take(160)
             if (key.isBlank() || detail.isBlank()) return@forEach
             if (containsPrivateData(key) || containsPrivateData(detail)) {
                 return@forEach
@@ -7147,7 +7693,8 @@ object GeminiLiveProtocol {
                     pos++
                     val v = parseExpr()
                     skipSpaces()
-                    if (peek() == ')') pos++
+                    if (peek() != ')') throw IllegalArgumentException("unmatched paren")
+                    pos++
                     v
                 }
                 peek() == '-' -> { pos++; -parseFactor() }
@@ -7172,7 +7719,7 @@ object GeminiLiveProtocol {
         if (value == Math.floor(value) && Math.abs(value) < 1e15) {
             value.toLong().toString()
         } else {
-            ("%.6f".format(value)).trimEnd('0').trimEnd('.')
+            String.format(java.util.Locale.US, "%.6f", value).trimEnd('0').trimEnd('.')
         }
 
     // ---- Cursor size (pure, unit tested) ----
@@ -7237,32 +7784,33 @@ object GeminiLiveProtocol {
         if (!taskActive && !explicitCheck) return false
         return when (mode) {
             FrameMode.ELEMENTS_ONLY -> false
-            FrameMode.FPS1 -> msSinceLastFrame >= 1000 &&
-                (screenChanged || afterTool || explicitCheck ||
-                    msSinceLastFrame >= 2000)
+            FrameMode.FPS1 -> (screenChanged && msSinceLastFrame >= 1000) ||
+                (explicitCheck && msSinceLastFrame >= 400) ||
+                (afterTool && msSinceLastFrame >= 700) ||
+                msSinceLastFrame >= 2000
             // AUTO: tez action par frame jaldi, idle par band
-            // (upar taskActive gate), parhne par change par hi.
+            // (upar taskActive gate), 10fps burst roka (TPM safe).
             FrameMode.AUTO -> when {
-                explicitCheck -> msSinceLastFrame >= 150
-                afterTool -> msSinceLastFrame >= 150
-                screenChanged -> msSinceLastFrame >= 100
+                explicitCheck -> msSinceLastFrame >= 200
+                afterTool -> msSinceLastFrame >= 250
+                screenChanged -> msSinceLastFrame >= 400
                 else -> msSinceLastFrame >= 4000
             }
             FrameMode.SMART -> when {
-                explicitCheck -> msSinceLastFrame >= 150
-                afterTool -> msSinceLastFrame >= 150
+                explicitCheck -> msSinceLastFrame >= 250
+                afterTool -> msSinceLastFrame >= 250
                 // Task ke doran screen change = naya option ho sakta
                 // hai, frame 400ms mein bhejo, 1s wait nahi.
-                screenChanged -> msSinceLastFrame >= 250
+                screenChanged -> msSinceLastFrame >= 400
                 else -> msSinceLastFrame >= 5000
             }
         }
     }
 
     /**
-     * AUTO accuracy (1.0.9): frame ki saafai kaam ke hisaab se.
+     * AUTO/SMART accuracy: frame ki saafai kaam ke hisaab se.
      * Chhota text/button parhna ho (detail task, explicit check,
-     * ya screen par zyada chhotay elements) to bari saaf frame;
+     * browser action, ya zyada chhotay elements) to bari saaf frame;
      * aam action par darmiyani; heartbeat par halki tez frame.
      * Returns (widthPx, jpegQuality).
      */
@@ -7275,28 +7823,23 @@ object GeminiLiveProtocol {
         detailTask: Boolean,
         isBrowser: Boolean = false,
     ): Pair<Int, Int> {
-        if (mode != FrameMode.AUTO) return 512 to 40
+        if (mode == FrameMode.ELEMENTS_ONLY) return 512 to 40
         return when {
             explicitCheck || detailTask || smallElementRatio >= 0.45 ->
                 900 to 75
-            // Browser frame bara/saaf (1.2.5): website ke chhote
-            // button 640px par parhe nahi jate thay.
             isBrowser && (afterTool || screenChanged) -> 900 to 75
-            afterTool || screenChanged -> 640 to 55
+            mode == FrameMode.AUTO && (afterTool || screenChanged) -> 640 to 55
             else -> 512 to 40
         }
     }
 
+    private val DETAIL_TASK_REGEX = Regex(
+        """\b(parho|parh|read|likha|text|button|captcha|form|download|price|qeemat|number|code|location|whoer|dekho|check karo|batao kya|screen par|quiz|mcq|solve)\b""",
+    )
+
     /** Kaam mein chhota text/button parhna hai? (detail frame chahiye) */
-    fun isDetailTask(task: String): Boolean {
-        val t = task.lowercase()
-        return listOf(
-            "parho", "parh", "read", "likha", "text", "button",
-            "captcha", "form", "download", "price", "qeemat",
-            "number", "code", "location", "whoer", "dekho",
-            "check karo", "batao kya", "screen par",
-        ).any { t.contains(it) }
-    }
+    fun isDetailTask(task: String): Boolean =
+        DETAIL_TASK_REGEX.containsMatchIn(task.lowercase())
 
     // ---- Duplicate done-speech guard (1.0.2, pure + tested) ----
     // Wahi completion jumla ('music chala diya hai') bar bar bolna roko:

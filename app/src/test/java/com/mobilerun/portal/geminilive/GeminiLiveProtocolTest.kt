@@ -3,6 +3,7 @@ package com.mobilerun.portal.geminilive
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -171,7 +172,7 @@ class GeminiLiveProtocolTest {
         val aad = setup.getJSONObject("realtimeInputConfig")
             .getJSONObject("automaticActivityDetection")
         assertEquals("START_SENSITIVITY_HIGH", aad.getString("startOfSpeechSensitivity"))
-        assertEquals(300, aad.getInt("silenceDurationMs"))
+        assertEquals(600, aad.getInt("silenceDurationMs"))
         assertEquals(500, aad.getInt("prefixPaddingMs"))
         val bare = JSONObject(
             GeminiLiveProtocol.setupMessage("gemini-live-1", false, null, false),
@@ -1781,6 +1782,12 @@ class GeminiLiveProtocolTest {
         )
         assertEquals(
             GeminiLiveProtocol.PasteSource.CLIPBOARD,
+            GeminiLiveProtocol.decidePasteSource(
+                "stale old text", "jo copy hai wo paste karo",
+            ),
+        )
+        assertEquals(
+            GeminiLiveProtocol.PasteSource.CLIPBOARD,
             GeminiLiveProtocol.decidePasteSource("", "paste karo"),
         )
         assertEquals(255, GeminiLiveProtocol.brightnessPercentToSystem(100))
@@ -1971,7 +1978,7 @@ class GeminiLiveProtocolTest {
         assertTrue(note.contains("CENTER MEIN NAYA OPTION/DIALOG AYA"))
         assertTrue(note.contains("'Send to Ahmed' index 5"))
         assertTrue(note.contains("SCREEN PAR NAYA OPTION AYA"))
-        assertTrue(note.contains("wait mat karo"))
+        assertTrue(note.contains("Yehi agla step hai"))
         val wrapped = GeminiLiveProtocol.toolResultWithScreen(
             "tapped", note, "5: Send to Ahmed @500,500",
         )
@@ -2172,12 +2179,15 @@ class GeminiLiveProtocolTest {
                 "take_photo", 1, 1, "2 photo kheincho",
             ),
         )
-        // Aam tool same signature 3 dafa ke baad block.
+        // Scroll cap raised to 8 for long pages; wait/poll tools never blocked.
         assertFalse(
-            GeminiLiveProtocol.shouldBlockRepeat("scroll", 5, 2, ins),
+            GeminiLiveProtocol.shouldBlockRepeat("scroll", 7, 7, ins),
         )
         assertTrue(
-            GeminiLiveProtocol.shouldBlockRepeat("scroll", 5, 3, ins),
+            GeminiLiveProtocol.shouldBlockRepeat("scroll", 8, 8, ins),
+        )
+        assertFalse(
+            GeminiLiveProtocol.shouldBlockRepeat("wait", 10, 10, ins),
         )
         val msg = GeminiLiveProtocol.repeatBlockMessage(
             "take_photo", listOf("photo le li gayi"), ins,
@@ -3063,7 +3073,7 @@ class GeminiLiveProtocolTest {
             GeminiLiveProtocol.parseFrameMode("auto"))
         assertTrue(GeminiLiveProtocol.shouldSendFrame(
             GeminiLiveProtocol.FrameMode.AUTO, screenChanged = true,
-            msSinceLastFrame = 300, afterTool = false,
+            msSinceLastFrame = 500, afterTool = false,
             explicitCheck = false, taskActive = true))
         assertFalse(GeminiLiveProtocol.shouldSendFrame(
             GeminiLiveProtocol.FrameMode.AUTO, screenChanged = true,
@@ -3239,9 +3249,13 @@ class GeminiLiveProtocolTest {
             auto, false, true, false, 0.1, false))
         assertEquals(512 to 40, GeminiLiveProtocol.frameQuality(
             auto, false, false, false, 0.1, false))
-        // AUTO ke ilawa mode fixed.
-        assertEquals(512 to 40, GeminiLiveProtocol.frameQuality(
+        // SMART/FPS1 bhi explicit/detail/browser par saaf frame, ELEMENTS_ONLY fixed.
+        assertEquals(900 to 75, GeminiLiveProtocol.frameQuality(
             GeminiLiveProtocol.FrameMode.SMART, true, true, true, 0.9, true))
+        assertEquals(512 to 40, GeminiLiveProtocol.frameQuality(
+            GeminiLiveProtocol.FrameMode.SMART, false, true, false, 0.1, false))
+        assertEquals(512 to 40, GeminiLiveProtocol.frameQuality(
+            GeminiLiveProtocol.FrameMode.ELEMENTS_ONLY, true, true, true, 0.9, true))
     }
 
     @Test
@@ -3832,7 +3846,7 @@ class GeminiLiveProtocolTest {
             "photo ka background remove karo").contains("remove.bg"))
         assertTrue(GeminiLiveProtocol.selectKnowledge(
             "chatgpt se image banao prompt likho")
-            .contains("50 lines"))
+            .contains("~10 lines"))
     }
 
     @Test
@@ -4652,5 +4666,380 @@ class GeminiLiveProtocolTest {
             """{"answers":{"button":{"choice":"other",""" +
             """"confidence":0.8}}}""") == null)
         assertTrue(GeminiLiveProtocol.parseDecisionPick("bad") == null)
+        // Allowed index filtering + clamped probabilities.
+        assertTrue(
+            GeminiLiveProtocol.parseDecisionPick(
+                """{"answers":{"button":{"choice":"el_3","confidence":1.4,"probabilities":{"el_3":1.4}}}}""",
+                allowedIndices = setOf(5),
+            ) == null,
+        )
+        val clamped = GeminiLiveProtocol.parseDecisionPick(
+            """{"answers":{"button":{"choice":"el_5","confidence":1.5,"probabilities":{"el_5":1.5}}}}""",
+            allowedIndices = setOf(5),
+        )
+        assertEquals(5, clamped?.index)
+        assertEquals(1.0, clamped?.probability ?: 0.0, 0.001)
+    }
+
+    @Test
+    fun workflowSafetyAndAccuracyRegressions() {
+        // Device toggles must not kill the session as "stop task".
+        assertFalse(GeminiLiveProtocol.isStopInstruction("WiFi band karo"))
+        assertFalse(GeminiLiveProtocol.isStopInstruction("flashlight band karo"))
+        assertFalse(GeminiLiveProtocol.isStopInstruction("music band karo"))
+        assertTrue(GeminiLiveProtocol.isStopInstruction("stop task"))
+
+        // checkpointForTool inspects stripped header only and rejects negative phrasing.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.checkpointForTool(
+                "wait_for_download", "{}", "DOWNLOAD ABHI MUKAMMAL NAHI",
+            ),
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.checkpointForTool(
+                "tap_element", """{"expect":"disconnect"}""", "tapped",
+            ),
+        )
+        assertEquals(
+            "vpn connect button press ho gaya",
+            GeminiLiveProtocol.checkpointForTool(
+                "tap_element", """{"expect":"connect"}""", "tapped",
+            ),
+        )
+
+        // toolSignature preserves numeric/short args.
+        assertNotEquals(
+            GeminiLiveProtocol.toolSignature("set_slider", """{"percent":20}"""),
+            GeminiLiveProtocol.toolSignature("set_slider", """{"percent":80}"""),
+        )
+
+        // Link sharing allowed when explicitly asked; banned otherwise.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.linkShareBlockReason(
+                "video link bhejo Ali ko", "https://youtu.be/abc123",
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.linkShareBlockReason(
+                "image bhejo Ali ko", "https://youtu.be/abc123",
+            ) != null,
+        )
+
+        // Browser pinning wins over default preference.
+        assertEquals(
+            "com.android.chrome",
+            GeminiLiveProtocol.preferredBrowserPackage(
+                listOf("com.brave.browser", "com.android.chrome"),
+                "download karo",
+                pinned = "com.android.chrome",
+            ),
+        )
+
+        // Download page state keeps PREPARING ahead of READY before preparing finishes.
+        val prepWithBtn = listOf(
+            GeminiLiveProtocol.ElementSummary(
+                1, "Preparing download...", "android.widget.TextView", false, false,
+            ),
+            GeminiLiveProtocol.ElementSummary(
+                2, "Download Now", "android.widget.Button", false, false, clickable = true,
+            ),
+        )
+        assertEquals(
+            GeminiLiveProtocol.DownloadPageState.PREPARING,
+            GeminiLiveProtocol.downloadPageState(prepWithBtn, emptyList(), null, null, afterPreparing = false),
+        )
+
+        // Play results exclude Mix/Playlist and support Unicode queries.
+        val results = listOf(
+            GeminiLiveProtocol.ElementSummary(
+                1, "Mix - دل دل پاکستان 50+ videos", "android.view.View",
+                false, false, clickable = true,
+            ),
+            GeminiLiveProtocol.ElementSummary(
+                2, "دل دل پاکستان Official Audio 4:02", "android.view.View",
+                false, false, clickable = true,
+            ),
+        )
+        assertEquals(
+            2,
+            GeminiLiveProtocol.pickPlayResult(results, "دل دل پاکستان play karo")?.index,
+        )
+
+        // Speed label matching handles decimal/spaced variants.
+        assertTrue(GeminiLiveProtocol.speedLabelMatches("1.25 x", "1.25"))
+        assertTrue(GeminiLiveProtocol.speedLabelMatches("2x (Fast)", "2"))
+        assertTrue(GeminiLiveProtocol.isExactSpeedChipLabel("Normal"))
+
+        // Sparse vision note, reflection nudge, and stale guard.
+        assertTrue(GeminiLiveProtocol.sparseTreeVisionNote(1) != null)
+        assertEquals(null, GeminiLiveProtocol.sparseTreeVisionNote(10))
+        assertTrue(GeminiLiveProtocol.shouldReflect(2))
+        assertFalse(GeminiLiveProtocol.shouldReflect(1))
+        assertFalse(
+            GeminiLiveProtocol.staleCandidateAllowed(
+                "ok",
+                GeminiLiveProtocol.ElementSummary(
+                    1, "OK", "android.widget.Button", false, false, clickable = true,
+                ),
+            ),
+        )
+
+        // Unmatched parens rejected; normalizeUrl rejects javascript:.
+        assertEquals(null, GeminiLiveProtocol.calculateExpression("(1+2"))
+        assertEquals(null, GeminiLiveProtocol.normalizeUrl("javascript:alert(1)"))
+        assertEquals(null, GeminiLiveProtocol.normalizeUrl("youtube"))
+        assertEquals("https://example.com", GeminiLiveProtocol.normalizeUrl("example.com"))
+
+        // Countdown ignores "5s ago".
+        assertEquals(null, GeminiLiveProtocol.parseAdCountdownSeconds(listOf("5s ago")))
+
+        // Popup trap word cannot be bypassed by appending "close".
+        val trap = GeminiLiveProtocol.PopupCandidate(
+            1, "Install now or close", null,
+            GeminiLiveProtocol.IntRect(10, 10, 300, 120),
+            clickable = true, editable = false,
+        )
+        assertEquals(null, GeminiLiveProtocol.scorePopupCandidate(trap, 1080, 2400))
+
+        // Maps "my location" does not force whoer.net.
+        assertTrue(
+            GeminiLiveProtocol.missingDoneMilestones(
+                "Google Maps mein my location dikhao", emptyList(), emptyList(),
+            ).isEmpty(),
+        )
+        // Message field allows sending an email address.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.fieldMismatch(
+                "user@example.com", GeminiLiveProtocol.FieldPurpose.MESSAGE,
+            ),
+        )
+    }
+
+    @Test
+    fun selfieFacingAndFlipControlLabels() {
+        assertTrue(GeminiLiveProtocol.wantsFrontCamera("selfie lo camera se"))
+        assertTrue(GeminiLiveProtocol.wantsFrontCamera("front camera se photo lo"))
+        assertFalse(GeminiLiveProtocol.wantsFrontCamera("back camera se photo lo"))
+
+        fun camEl(
+            idx: Int,
+            label: String,
+            top: Int = 200,
+            viewId: String? = null,
+            clickable: Boolean = true,
+            editable: Boolean = false,
+        ) = GeminiLiveProtocol.ElementSummary(
+            index = idx,
+            label = label,
+            className = "android.widget.ImageButton",
+            editable = editable,
+            scrollable = false,
+            viewId = viewId,
+            rect = GeminiLiveProtocol.IntRect(100, top, 240, top + 140),
+            clickable = clickable,
+        )
+
+        // Toggle/switch control labeled "Front camera" means tapping switches to front -> currently BACK.
+        val toggleToFront = camEl(
+            1, "Front camera", viewId = "com.motorola.camera3:id/toggle_camera",
+        )
+        assertEquals(
+            GeminiLiveProtocol.CameraFacing.BACK,
+            GeminiLiveProtocol.cameraState(listOf(toggleToFront)).facing,
+        )
+        // Plain status label without toggle/switch/flip control preserves FRONT reading.
+        assertEquals(
+            GeminiLiveProtocol.CameraFacing.FRONT,
+            GeminiLiveProtocol.cameraState(listOf(camEl(1, "Front camera"))).facing,
+        )
+
+        val pickerFlip = GeminiLiveProtocol.CameraCandidate(
+            index = 2,
+            label = "",
+            viewId = "camera_picker",
+            rect = GeminiLiveProtocol.IntRect(850, 1950, 990, 2090),
+            clickable = true,
+            editable = false,
+            packageName = "com.android.camera",
+            className = "android.widget.ImageView",
+        )
+        assertTrue(GeminiLiveProtocol.scoreFlip(pickerFlip, 1080, 2340) != null)
+    }
+
+    @Test
+    fun chromeOpenTabsTitleAndHomepagePasteNotHijacked() {
+        fun webEl(
+            idx: Int,
+            label: String,
+            top: Int,
+            editable: Boolean = false,
+            cls: String = "android.widget.Button",
+        ) = GeminiLiveProtocol.ElementSummary(
+            index = idx,
+            label = label,
+            className = cls,
+            editable = editable,
+            scrollable = false,
+            rect = GeminiLiveProtocol.IntRect(60, top, 980, top + 120),
+            clickable = true,
+        )
+
+        val cp = GeminiLiveProtocol.detectPageCheckpoint(
+            "com.android.chrome",
+            listOf(
+                webEl(1, "Home", 100),
+                webEl(2, "2 open tabs, tap to switch tabs", 120),
+                webEl(3, "y2mate.com", 110),
+                webEl(4, "YouTube to MP4 Converter", 420),
+            ),
+        )
+        assertEquals(2, cp.tabCount)
+        assertEquals("y2mate.com", cp.host)
+        assertEquals("YouTube to MP4 Converter", cp.title)
+
+        // Homepage has both header "Download" link and empty input + "Convert" button:
+        // before paste/submit, do NOT hijack into TAP_DOWNLOAD_INSTEAD.
+        val homepageEls = listOf(
+            webEl(1, "Download", 200),
+            webEl(2, "Paste YouTube link", 500, editable = true, cls = "android.widget.EditText"),
+            webEl(3, "Convert", 700),
+        )
+        val convertDecision = GeminiLiveProtocol.siteWorkflowDecision(
+            "YouTube video download karo", "tap_element", 3, "Convert",
+            "y2mate.com", null, homepageEls,
+            screenTexts = listOf("YouTube Video Downloader"),
+            fieldHasLink = false, hasInputField = true, taskLinkKnown = true,
+        )
+        assertEquals(GeminiLiveProtocol.SiteAction.PASTE_FIRST, convertDecision.action)
+        assertEquals(
+            null,
+            GeminiLiveProtocol.wrongDownloadTapBlock(
+                "YouTube video download karo", 3, "Convert", homepageEls,
+                listOf("YouTube Video Downloader"),
+            ),
+        )
+        assertTrue(GeminiLiveProtocol.sameBaseDomain("dl2.y2mate.com", "www.y2mate.com"))
+        assertFalse(GeminiLiveProtocol.sameBaseDomain("popads.net", "y2mate.com"))
+    }
+
+    @Test
+    fun geminiExactPhotoAttachAndUriPasteFallback() {
+        // Screenshots remain strictly banned even after attach_exact_image attempt.
+        assertTrue(
+            GeminiLiveProtocol.screenshotInsteadOfPhotoBlock(
+                "camera se photo lo aur Gemini mein edit karo",
+                "take_screenshot", "", hasCapturedPhoto = true,
+                capturedAgeMs = 5000, exactAttachAlreadyTried = true,
+            ) != null,
+        )
+        // Generic picker tap blocked before attach_exact_image, unlocked afterwards or on exact filename.
+        assertTrue(
+            GeminiLiveProtocol.screenshotInsteadOfPhotoBlock(
+                "photo ko Gemini mein edit karo", "tap_element", "Gallery",
+                hasCapturedPhoto = true, capturedAgeMs = 5000,
+                capturedPhotoName = "IMG_20260405.jpg",
+                exactAttachAlreadyTried = false,
+            ) != null,
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.screenshotInsteadOfPhotoBlock(
+                "photo ko Gemini mein edit karo", "tap_element", "Gallery",
+                hasCapturedPhoto = true, capturedAgeMs = 5000,
+                capturedPhotoName = "IMG_20260405.jpg",
+                exactAttachAlreadyTried = true,
+            ),
+        )
+        // Captured camera MediaStore URI paste allowed, random image paste blocked.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.pastePreVerifyBlock(
+                "Gemini mein photo edit karo", "", "Ask Gemini",
+                "composer_input", targetEditable = true,
+                screenLabels = listOf("Ask Gemini"),
+                clipboardIsImage = true, clipboardHasText = false,
+                hasCapturedPhoto = true, clipboardIsCapturedPhoto = true,
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.hasAttachmentIndicator(listOf("Clear attachment", "attachment_preview")),
+        )
+        assertTrue(
+            GeminiLiveProtocol.hasAttachmentIndicator(listOf("Uploaded image")),
+        )
+    }
+
+    @Test
+    fun aiEditRequiresDetailedPromptAndBlocksEmptySend() {
+        val task = "camera se photo lo aur Gemini mein background change karo"
+        assertTrue(GeminiLiveProtocol.isAiEditOrPromptTask(task))
+        val emptyPromptBlock = GeminiLiveProtocol.sendPreVerifyBlock(
+            instruction = task,
+            fieldTexts = listOf(""),
+            screenLabels = listOf("Uploaded image", "Send"),
+            sendCandidateLabel = "Send",
+            hasCapturedPhoto = true,
+        )
+        assertTrue(emptyPromptBlock != null && emptyPromptBlock.contains("~10 lines"))
+        val detailedPromptOk = GeminiLiveProtocol.sendPreVerifyBlock(
+            instruction = task,
+            fieldTexts = listOf(
+                "Edit the attached portrait photo carefully while preserving the subject's exact face and lighting...",
+            ),
+            screenLabels = listOf("Uploaded image", "Send"),
+            sendCandidateLabel = "Send",
+            hasCapturedPhoto = true,
+        )
+        assertEquals(null, detailedPromptOk)
+    }
+
+    @Test
+    fun strictScopeBlocksUnrequestedSocialTaps() {
+        val dlTask = "YouTube se ye video download karo"
+        assertTrue(
+            GeminiLiveProtocol.isUnrequestedSocialActionBlock(dlTask, "Subscribe") != null,
+        )
+        assertTrue(
+            GeminiLiveProtocol.isUnrequestedSocialActionBlock(
+                dlTask, "Subscribed", "com.google.android.youtube:id/subscribe_button",
+            ) != null,
+        )
+        assertTrue(
+            GeminiLiveProtocol.isUnrequestedSocialActionBlock(dlTask, "Follow") != null,
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.isUnrequestedSocialActionBlock(dlTask, "Share"),
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.isUnrequestedSocialActionBlock(
+                "YouTube channel subscribe karo", "Subscribe",
+            ),
+        )
+    }
+
+    @Test
+    fun lowAdDownloaderHostsAndBravePriority() {
+        assertEquals("cobalt.tools", GeminiLiveProtocol.extractHost("https://cobalt.tools/"))
+        assertEquals("youtube", GeminiLiveProtocol.downloadPlatformOf("cobalt.tools"))
+        assertEquals("youtube", GeminiLiveProtocol.downloadPlatformOf("ezmp3.cc"))
+        assertEquals("youtube", GeminiLiveProtocol.downloadPlatformOf("y2down.cc"))
+        assertEquals("youtube", GeminiLiveProtocol.downloadPlatformOf("ymp4.download"))
+        assertEquals("com.brave.browser", GeminiLiveProtocol.ADBLOCK_BROWSERS.first())
+        val installed = listOf("com.android.chrome", "com.brave.browser")
+        assertEquals(
+            "com.brave.browser",
+            GeminiLiveProtocol.preferredBrowserPackage(installed, "YouTube video download karo"),
+        )
+        assertEquals(
+            "com.android.chrome",
+            GeminiLiveProtocol.preferredBrowserPackage(installed, "Chrome mein YouTube video download karo"),
+        )
     }
 }
+
