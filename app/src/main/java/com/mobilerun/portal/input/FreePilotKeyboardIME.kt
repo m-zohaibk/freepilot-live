@@ -137,20 +137,42 @@ class FreePilotKeyboardIME : InputMethodService() {
     }
 
     /**
-     * Agent typing: exact commitText, clear=true par purana saaf karke.
-     * Return true sirf jab likha hua verify ho jaye.
+     * Agent typing with outcome detail ("verified", "unverified", "failed")
+     * so callers can check accessibility read-back before falling back and
+     * avoid double-typing when commitText succeeded in a WebView.
      */
-    fun inputTextExact(text: String, clear: Boolean = true): Boolean {
+    fun inputTextAttempt(text: String, clear: Boolean = true): String {
         val result = runCatching { textEditor.inputText(text, clear) }
             .getOrElse {
                 Log.w(TAG, "IME input fail", it)
                 TextInputResult.Rejected
             }
         Log.d(TAG, "IME input clear=$clear result=$result")
-        return result == TextInputResult.Verified
+        return when (result) {
+            TextInputResult.Verified -> "verified"
+            TextInputResult.AcceptedUnverified,
+            TextInputResult.CommitOutcomeUnknown -> "unverified"
+            TextInputResult.Rejected,
+            TextInputResult.InputSessionChanged -> "failed"
+        }
     }
 
+    /**
+     * Agent typing: exact commitText, clear=true par purana saaf karke.
+     * Return true sirf jab likha hua verify ho jaye.
+     */
+    fun inputTextExact(text: String, clear: Boolean = true): Boolean =
+        inputTextAttempt(text, clear) == "verified"
+
     fun hasInputConnection(): Boolean = currentInputConnection != null
+
+    /** Execute an IME editor action (search/go/done/send/next) directly on the active field. */
+    fun performEditorAction(actionId: Int): Boolean {
+        val ic = currentInputConnection ?: return false
+        return runCatching { ic.performEditorAction(actionId) }
+            .onFailure { Log.w(TAG, "IME editor action $actionId fail", it) }
+            .getOrDefault(false)
+    }
 
     /**
      * User ka apna (pichla) keyboard foran wapas lao.
