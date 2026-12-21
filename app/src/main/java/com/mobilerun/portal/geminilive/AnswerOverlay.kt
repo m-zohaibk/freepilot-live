@@ -37,77 +37,79 @@ class AnswerOverlay(private val context: Context) {
 
     fun show(title: String, body: String, textSp: Int): Boolean {
         shown = false
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var addedOk = false
         mainHandler.post {
-            hideRunnable?.let { mainHandler.removeCallbacks(it) }
-            val formatted = GeminiLiveProtocol.formatAnswer(title, body)
-            val existing = view?.takeIf { it.isAttachedToWindow }
-            if (view != null && existing == null) view = null
-            if (existing != null) {
-                existing.text = styled(formatted)
-                existing.setTextSize(
-                    TypedValue.COMPLEX_UNIT_SP, textSp.toFloat(),
-                )
-                shown = true
-            } else {
-                val tv = TextView(context).apply {
-                    text = styled(formatted)
-                    setTextColor(Color.WHITE)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp.toFloat())
-                    typeface = Typeface.create(
-                        "sans-serif", Typeface.NORMAL,
+            try {
+                hideRunnable?.let { mainHandler.removeCallbacks(it) }
+                val formatted = GeminiLiveProtocol.formatAnswer(title, body)
+                val existing = view?.takeIf { it.isAttachedToWindow }
+                if (view != null && existing == null) view = null
+                if (existing != null) {
+                    existing.text = styled(formatted)
+                    existing.setTextSize(
+                        TypedValue.COMPLEX_UNIT_SP, textSp.toFloat(),
                     )
-                    setLineSpacing(0f, 1.25f)
-                    val pad = (16 * density).toInt()
-                    setPadding(pad, pad, pad, pad)
-                    maxWidth = (context.resources.displayMetrics.widthPixels *
-                        0.86f).toInt()
-                    background = GradientDrawable(
-                        GradientDrawable.Orientation.TL_BR,
-                        intArrayOf(0xE61B1140.toInt(), 0xE60B2A4A.toInt()),
-                    ).apply {
-                        cornerRadius = 20 * density
-                        setStroke(
-                            (1.5f * density).toInt(), 0xFF00BFA6.toInt(),
+                    addedOk = true
+                    shown = true
+                } else {
+                    val tv = TextView(context).apply {
+                        text = styled(formatted)
+                        setTextColor(Color.WHITE)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp.toFloat())
+                        typeface = Typeface.create(
+                            "sans-serif", Typeface.NORMAL,
                         )
+                        setLineSpacing(0f, 1.25f)
+                        val pad = (16 * density).toInt()
+                        setPadding(pad, pad, pad, pad)
+                        maxWidth = (context.resources.displayMetrics.widthPixels *
+                            0.86f).toInt()
+                        background = GradientDrawable(
+                            GradientDrawable.Orientation.TL_BR,
+                            intArrayOf(0xE61B1140.toInt(), 0xE60B2A4A.toInt()),
+                        ).apply {
+                            cornerRadius = 20 * density
+                            setStroke(
+                                (1.5f * density).toInt(), 0xFF00BFA6.toInt(),
+                            )
+                        }
+                        elevation = 12 * density
                     }
-                    elevation = 12 * density
+                    val params = WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        if (Build.VERSION.SDK_INT >= 26) {
+                            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                        } else {
+                            @Suppress("DEPRECATION")
+                            WindowManager.LayoutParams.TYPE_PHONE
+                        },
+                        GeminiLiveProtocol.OVERLAY_FLAGS,
+                        PixelFormat.TRANSLUCENT,
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                        y = (90 * density).toInt()
+                        alpha = GeminiLiveProtocol.OVERLAY_ALPHA
+                    }
+                    val ok = runCatching {
+                        windowManager.addView(tv, params); true
+                    }.getOrDefault(false)
+                    view = if (ok) tv else null
+                    addedOk = ok
+                    shown = ok
                 }
-                val params = WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.WRAP_CONTENT,
-                    WindowManager.LayoutParams.WRAP_CONTENT,
-                    if (Build.VERSION.SDK_INT >= 26) {
-                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                    } else {
-                        @Suppress("DEPRECATION")
-                        WindowManager.LayoutParams.TYPE_PHONE
-                    },
-                    GeminiLiveProtocol.OVERLAY_FLAGS,
-                    PixelFormat.TRANSLUCENT,
-                ).apply {
-                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                    y = (90 * density).toInt()
-                    alpha = GeminiLiveProtocol.OVERLAY_ALPHA
+                if (addedOk) {
+                    val hide = Runnable { hide() }
+                    hideRunnable = hide
+                    mainHandler.postDelayed(hide, 12_000L)
                 }
-                // Pehle addView fail ho to bhi view assign ho jata
-                // tha, phir har show usi unattached view ko update
-                // karta, screen par kuch display hi nahi hota tha.
-                val ok = runCatching {
-                    windowManager.addView(tv, params); true
-                }.getOrDefault(false)
-                view = if (ok) tv else null
-                shown = ok
-            }
-            if (shown) {
-                val hide = Runnable { hide() }
-                hideRunnable = hide
-                mainHandler.postDelayed(hide, 12_000L)
+            } finally {
+                latch.countDown()
             }
         }
-        val deadline = System.currentTimeMillis() + 700
-        while (!shown && System.currentTimeMillis() < deadline) {
-            Thread.sleep(25)
-        }
-        return shown
+        latch.await(700, java.util.concurrent.TimeUnit.MILLISECONDS)
+        return addedOk
     }
 
     private fun styled(formatted: String): SpannableString {
