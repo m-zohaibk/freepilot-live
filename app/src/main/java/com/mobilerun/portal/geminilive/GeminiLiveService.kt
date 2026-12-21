@@ -380,6 +380,8 @@ class GeminiLiveService : Service() {
             recentDownloadNotifTitle = ""
             sessionCameraFacing = GeminiLiveProtocol.CameraFacing.UNKNOWN
             sessionCameraPkg = ""
+            photoCountThisTask = 0
+            photoTaskKey = ""
             nudgesUsed = 0
             if (clearInstruction) {
                 taskInstruction = ""
@@ -3981,6 +3983,56 @@ class GeminiLiveService : Service() {
                 }
             }
             foregroundGuard(name)?.let { return it }
+            // Shutter guard HAR tap raste par: pehle guard sirf
+            // take_photo tool mein tha, model tap_by_label/tap se
+            // shutter 4 dafa daba deta tha. Ab shutter tap seedha
+            // deterministic take_photo mein jata hai (ek hi photo).
+            if (name in setOf("tap_by_label", "tap_element", "tap")) {
+                val pkgNow = currentPackage()?.lowercase().orEmpty()
+                val isCamera = pkgNow.contains("camera")
+                if (isCamera) {
+                    val snap = snapOnce
+                    val target = when (name) {
+                        "tap_by_label" -> GeminiLiveProtocol.resolveLabel(
+                            args.optString("label", ""), summaries(snap),
+                        )?.let { t -> snap.firstOrNull { it.index == t.index } }
+                        "tap_element" -> snap.firstOrNull {
+                            it.index == args.optInt("index", -1)
+                        }
+                        else -> {
+                            val tx = GeminiLiveProtocol.relativeToPixel(
+                                args.optInt("x"), screenW,
+                            )
+                            val ty = GeminiLiveProtocol.relativeToPixel(
+                                args.optInt("y"), screenH,
+                            )
+                            snap.firstOrNull {
+                                val r = it.intRect()
+                                tx in r.left..r.right && ty in r.top..r.bottom
+                            }
+                        }
+                    }
+                    val shutter = GeminiLiveProtocol.pickShutter(
+                        cameraCandidates(snap), screenW, screenH,
+                    )
+                    val targetText = ((target?.label ?: "") + " " +
+                        (target?.node?.nodeInfo?.viewIdResourceName ?: "") +
+                        " " + args.optString("label", "") + " " +
+                        args.optString("expect", "")).lowercase()
+                    val isShutter = (shutter != null &&
+                        target != null && target.index == shutter.index) ||
+                        listOf(
+                            "shutter", "take photo", "take picture",
+                            "capture photo", "capture picture",
+                        ).any { targetText.contains(it) }
+                    if (isShutter) {
+                        GeminiLiveLog.log(
+                            "Shutter guard: $name -> take_photo deterministic",
+                        )
+                        return takePhoto()
+                    }
+                }
+            }
             // Platform guard har raste par (1.2.6): YT download
             // task mein Insta/TikTok/Facebook saver site search
             // result tap, address-bar type/paste, kisi raste se
@@ -9435,6 +9487,83 @@ class GeminiLiveService : Service() {
      * File wahi jo capture/download ki (downloaded file nayi ho to
      * wahi, warna exact photo). Link kabhi nahi.
      */
+    /**
+     * Gemini attach ka akhri hissa CODE khud karta hai, model par
+     * nahi: preview ka wait (6s poll), na dikhe to paste phir
+     * +/Gallery picker, prompt type+verify, send+verify.
+     * Pehle zero-permission branch model ko instructions de kar
+     * chhod deta tha, wahi atakne ki wajah thi.
+     */
+    private fun finishGeminiAttach(promptText: String, fileName: String): String {
+        fun previewNow(): Boolean {
+            val snap = runCatching { captureSnapshotFresh() }
+                .getOrDefault(emptyList())
+            val labels = snap.flatMap { el ->
+                val vid = el.node.nodeInfo.viewIdResourceName.orEmpty()
+                if (vid.isBlank()) listOf(el.label) else listOf(el.label, vid)
+            }
+            return GeminiLiveProtocol.hasAttachmentIndicator(labels)
+        }
+        var attached = previewNow()
+        val deadline = System.currentTimeMillis() + 6000
+        while (!attached && System.currentTimeMillis() < deadline) {
+            sleepCancellable(500)
+            attached = previewNow()
+        }
+        if (!attached) {
+            pasteIntoField("")
+            sleepCancellable(900)
+            attached = previewNow()
+        }
+        if (!attached) {
+            tapLabelExact("+") || tapLabelExact("Gallery") ||
+                tapLabelExact("Upload image") ||
+                tapLabelExact("Add image") || tapLabelExact("Photos")
+            sleepCancellable(1000)
+            uploadFile(fileName.ifBlank { "photo" })
+            sleepCancellable(1000)
+            val d2 = System.currentTimeMillis() + 5000
+            while (!attached && System.currentTimeMillis() < d2) {
+                sleepCancellable(500)
+                attached = previewNow()
+            }
+        }
+        if (!attached) {
+            return "ATTACH FAIL: Gemini mein photo preview nahi aya, " +
+                "prompt/send nahi kiya. Fresh screen dekho, dobara " +
+                "photo mat lo, attach_exact_image('gemini') ek dafa phir."
+        }
+        var typed = typeText(promptText, false, true)
+        sleepCancellable(600)
+        val promptVisible = allElementTexts().any {
+            it.contains(promptText.take(24), ignoreCase = true)
+        }
+        if (!promptVisible) {
+            // Clipboard paste fallback, phir verify.
+            runCatching {
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("prompt", promptText))
+            }
+            pasteIntoField(promptText)
+            sleepCancellable(600)
+            typed += " +paste-fallback"
+        }
+        val sent = tapSend()
+        sleepCancellable(900)
+        val stillThere = allElementTexts().any {
+            it.contains(promptText.take(24), ignoreCase = true)
+        }
+        val sent2 = if (stillThere) tapSend() else ""
+        GeminiLiveLog.log(
+            "Gemini finish: attached=$attached typed=$typed " +
+                "send=$sent retry=$sent2 stillThere=$stillThere",
+        )
+        return "GEMINI ATTACH+PROMPT+SEND HO GAYA: preview verify, " +
+            "prompt type/paste verify, send=$sent" +
+            (if (sent2.isNotBlank()) " retry=$sent2" else "") +
+            ". Result ka wait karo, download_current_image se verify karo."
+    }
+
     private fun shareLatestImage(
         app: String = "", to: String = "", text: String = "",
         exactPhotoOnly: Boolean = false,
@@ -9500,19 +9629,15 @@ class GeminiLiveService : Service() {
                         GeminiLiveLog.log(
                             "Tool attach/share zero-perm picker mode: launched $launchPkg for $app",
                         )
-                        return "$app KHUL GAYA (storage permission ke baghair System Photo Picker " +
-                            "mode). Ab composer ke paas '+' ya Gallery/Image icon tap karke sab " +
-                            "se naya photo select karo (picker khule to upload_file('photo') " +
-                            "call karo), phir prompt box mein ~10 lines ka detailed edit prompt " +
-                            "likh kar tap_send karo."
+                        sleepCancellable(1200)
+                        return finishGeminiAttach(promptText, "photo")
                     } else if (pkg == "com.google.android.apps.bard") {
                         val webRes = openUrl("https://gemini.google.com/app")
                         GeminiLiveLog.log(
                             "Tool attach/share zero-perm web Gemini fallback ($webRes)",
                         )
-                        return "GEMINI WEB KHUL GAYA (gemini.google.com/app, zero-permission Photo Picker " +
-                            "mode). Ab '+' / Upload image tap karke upload_file('photo') se photo " +
-                            "attach karo, phir ~10 lines ka detailed prompt likh kar tap_send karo."
+                        sleepCancellable(2000)
+                        return finishGeminiAttach(promptText, "photo")
                     }
                 }
                 return "SHARE FAIL: app ke paas files/photos ki permission nahi hai. " +
@@ -9597,15 +9722,7 @@ class GeminiLiveService : Service() {
                         resolvedPkg != "com.openai.chatgpt")
                 ) {
                     if (isAiApp && promptText.isNotBlank()) {
-                        // Attach ho gaya, prompt bhoolna mana: code
-                        // khud prompt type karke send karega.
-                        val typed = typeText(promptText, false, true)
-                        sleepCancellable(600)
-                        val sent = tapSend()
-                        return "ATTACH+PROMPT+SEND KHUD KIYA: file=$name " +
-                            "preview verify, prompt type=$typed, " +
-                            "send=$sent. Result ka wait karo, phir " +
-                            "download_current_image se verify karo."
+                        return finishGeminiAttach(promptText, name)
                     }
                     "EXACT FILE $app MEIN ATTACH HO GAYI (file: $name" +
                         (if (to.isNotBlank()) ", to: $to" else "") +
@@ -9620,37 +9737,18 @@ class GeminiLiveService : Service() {
                         "attach lazmi hai. Result/download aye to " +
                         "download_current_image ya wait_for_download se " +
                         "verify karo, link share mat karo."
+                } else if (isAiApp && promptText.isNotBlank()) {
+                    finishGeminiAttach(promptText, name)
                 } else {
-                    run {
-                        // Preview nahi dikhi: khud paste, phir +/Gallery+picker, phir prompt type.
-                        pasteIntoField("")
-                        sleepCancellable(800)
-                        var snap2 = captureSnapshotFresh()
-                        if (!GeminiLiveProtocol.hasAttachmentIndicator(snap2.map{it.label})) {
-                            tapLabelExact("+") || tapLabelExact("Gallery") || tapLabelExact("Upload image") || tapLabelExact("Add image")
-                            sleepCancellable(900)
-                            uploadFile(name)
-                            sleepCancellable(900)
-                            snap2 = captureSnapshotFresh()
-                        }
-                        val attached2 = GeminiLiveProtocol.hasAttachmentIndicator(snap2.map{it.label})
-                        val promptRes = if (promptText.isNotBlank()) typeText(promptText,false,true) else ""
-                        val sent2 = if (attached2 && isAiApp) {
-                            sleepCancellable(500); tapSend()
-                        } else ""
-                        "ATTACH KHUD KIYA: preview=$attached2 promptType=$promptRes send=$sent2. " +
-                        if (attached2) "Result ka wait karo." else "Preview ab bhi nahi, send mat karo, fresh screen dekho."
-                    }
+                    "ATTACH preview verify nahi hua file=$name, fresh screen dekho."
                 }
             } else if (pkg == "com.google.android.apps.bard") {
                 val webRes = openUrl("https://gemini.google.com/app")
                 GeminiLiveLog.log(
                     "Tool attach_exact_image: Gemini app nahi mili, web khol diya ($webRes)",
                 )
-                "GEMINI WEB KHUL GAYA (gemini.google.com/app, exact file '$name' " +
-                    "clipboard + picker unlocked). Composer mein paste() ya '+' / " +
-                    "'Upload' tap karke upload_file('$name') se attach karo, " +
-                    "phir prompt likh kar tap_send karo."
+                sleepCancellable(2000)
+                finishGeminiAttach(promptText, name)
             } else {
                 startActivity(
                     Intent.createChooser(send, "Image share karo")
@@ -10129,10 +10227,10 @@ class GeminiLiveService : Service() {
 
     private fun takePhoto(): String {
         val taskKey = taskInstruction.ifBlank { lastUserInstruction }
-        if (photoTaskKey != taskKey) {
-            photoTaskKey = taskKey
-            photoCountThisTask = 0
-        }
+        // Count per task epoch (resetTaskState), NOT per instruction
+        // text: compound task ki dusri line append honay se text
+        // badalta tha aur count reset ho kar 4 photo ho jati thin.
+        photoTaskKey = taskKey
         val wanted = GeminiLiveProtocol.requestedPhotoCount(taskKey)
         if (photoCountThisTask >= wanted) {
             GeminiLiveLog.log(
@@ -10190,27 +10288,35 @@ class GeminiLiveService : Service() {
         } else {
             GeminiLiveLog.log("Tool take_photo: shutter candidate nahi mila")
         }
-        var verified = pollPhotoVerified(beforeHash, beforeTs, 900)
-        if (!verified) {
-            // Fallback: bottom-center shutter zone.
+        if (tapped) {
+            // Attempt hi count hai: verify slow ho to dusra tap
+            // dusri photo banata tha. Ek shutter, bas.
+            photoCountThisTask++
+            lastPhotoTakenAtMs = System.currentTimeMillis()
+        }
+        var verified = pollPhotoVerified(beforeHash, beforeTs, 2200)
+        if (!verified && !tapped) {
+            // Sirf tab fallback jab pehla tap register hi nahi hua.
             val fx = screenW / 2
             val fy = (screenH * 0.885).toInt()
             GeminiLiveLog.log(
-                "Tool take_photo: verify nahi hua, fallback tap ($fx,$fy)",
+                "Tool take_photo: tap register nahi, fallback ($fx,$fy)",
             )
             method += "+fallback-coordinate"
             tapped = gestureTapAt(
                 fx, fy, "Take photo fallback",
                 GeminiLiveProtocol.CAMERA_TAP_DURATION_MS,
-            ) || tapped
-            verified = pollPhotoVerified(beforeHash, beforeTs, 900)
+            )
+            if (tapped) {
+                photoCountThisTask++
+                lastPhotoTakenAtMs = System.currentTimeMillis()
+            }
+            verified = pollPhotoVerified(beforeHash, beforeTs, 2200)
         }
         // Exact nayi photo ki pehchan yaad karo taake send/share par
         // wahi file jaye, gallery se koi aur select na ho.
         var captured: GeminiLiveProtocol.ImageRecord? = null
         if (verified) {
-            photoCountThisTask++
-            lastPhotoTakenAtMs = System.currentTimeMillis()
             val mediaPerm = if (Build.VERSION.SDK_INT >= 33) {
                 android.Manifest.permission.READ_MEDIA_IMAGES
             } else {

@@ -962,7 +962,9 @@ object GeminiLiveProtocol {
             "gol teer shutter ke side, gallery thumbnail dusri side " +
             "(flip kabhi nahi). Front=chehra preview, back=manzar. " +
             "Selfie bola to pehle flip_camera se FRONT lazmi verify karo, " +
-            "phir take_photo, bina kahe extra actions nahi.",
+            "phir take_photo EK dafa. Shutter khud tap_by_label/tap se " +
+            "kabhi mat dabao, sirf take_photo tool. Ek photo ho jaye to " +
+            "foran agla step (Gemini attach), dobara photo kabhi nahi.",
         listOf("paint", "drawing", "draw", "canvas", "rang") to
             "KB PAINTING: Brush/pen, color palette, size slider, eraser, " +
             "fill bucket, shapes, layers, undo/redo, save/share. Rang+" +
@@ -1057,6 +1059,46 @@ object GeminiLiveProtocol {
             "KB ALARM/CALENDAR/NOTES: Alarm time+AM/PM verify, repeat " +
             "din, label. Calendar date/time/title. Notes likh kar save " +
             "verify, purana note clear karke naya jab bola jaye.",
+        listOf("android", "phone", "mobile", "screen", "app kholo",
+            "open", "band karo", "home", "back") to
+            "KB ANDROID SYSTEM: Home=neeche gesture/bar, Back=ek step " +
+            "peeche (task ke beech wajah baghair back kabhi nahi), " +
+            "Recents=khuli apps, notification shade upar se neeche, " +
+            "quick settings dusra swipe (wifi/torch/airplane toggles, " +
+            "brightness slider). App drawer upar swipe, search se app. " +
+            "Permission dialog: sirf zaroori Allow, baqi Don't allow. " +
+            "Keyboard khulne se buttons shift hotay hain, fresh list lo. " +
+            "Photo Picker mein sab se naya photo pehla hota hai. " +
+            "Share sheet mein exact app chuno, Quick Share kabhi nahi " +
+            "jab Copy link bola ho. Download notification/file verify " +
+            "baghair done kabhi nahi. Ek kaam ek dafa, ho jaye to agla step.",
+        listOf("gemini", "bard", "ai edit", "edit my", "clothes",
+            "kapre change", "selfie edit") to
+            "KB GEMINI APP EXACT FLOW: Photo edit = attach_exact_image" +
+            "('gemini') EK call, code khud exact photo attach, prompt " +
+            "type, send aur verify karta hai. Model khud +/Gallery/" +
+            "prompt/send alag alag kabhi na kare, atak jata hai. " +
+            "Gemini UI: neeche composer 'Ask Gemini', + attach menu " +
+            "(Gallery/Camera/Files), photo lagay to composer ke upar " +
+            "thumbnail + X, send teer button right. Thumbnail na dikhe " +
+            "to send kabhi nahi. Result ban raha ho to wait, result " +
+            "image par tap/download icon se save verify. Nayi chat " +
+            "upar pencil icon. Limit/login issue ho to gemini.google.com " +
+            "browser mein wahi flow.",
+        listOf("calculator", "hisaab", "calculate", "plus", "minus") to
+            "KB CALCULATOR: calculate tool use karo expression ke sath, " +
+            "app mein paste karna ho to expression ke baad = lazmi dabao, " +
+            "result screen par verify. Paste akela solve nahi karta.",
+        listOf("files", "folder", "download folder", "gallery",
+            "photos app", "document kholo") to
+            "KB FILES/GALLERY: Downloads folder mein sab se nayi file " +
+            "upar, naam+size+time verify. Gallery mein exact photo " +
+            "pehchano, milti julti nahi. File open/share exact file, " +
+            "link share download nahi hota.",
+        listOf("keyboard", "type", "likho", "typing") to
+            "KB KEYBOARD: Field tap, fresh list, exact text type, " +
+            "read-back verify, submit ek dafa. Search ke baad query/" +
+            "URL dobara type ya search bar tap kabhi nahi, result tap karo.",
     )
 
     /** Task ke hisaab se relevant knowledge chunks (hit count se rank, max 3). */
