@@ -1816,6 +1816,8 @@ object GeminiLiveProtocol {
         consecutiveFailures: Int = 0,
         keyboardOpen: Boolean = false,
         siteFailures: Int = 0,
+        actualFieldTexts: List<String> = emptyList(),
+        photoCaptured: Boolean = false,
     ): String? {
         val tips = mutableListOf<String>()
         val low = instruction.lowercase()
@@ -1846,28 +1848,45 @@ object GeminiLiveProtocol {
             tips += "Soft keyboard khula hai (screen height shift): pehle type/paste karo; agar niche wale buttons (Convert/Download/Send) chhup rahe hon to press_back() se keyboard band karo."
         }
 
-        if (isAiEditOrPromptTask(instruction)) {
+        if (isCameraPackage(packageName) && isPhotoAttachTask(instruction)) {
+            if (photoCaptured && !instructionAsksMultiple(instruction)) {
+                tips += "Photo pehle hi khich chuki hai! Camera mein dobara take_photo/shutter mat dabao — open_app('Gemini') ya target app par ja kar '+' / Gallery / Photos se wahi photo attach karo."
+            } else {
+                tips += "Camera khula hai: take_photo() sirf EK dafa call karo, zyada pictures mat lo."
+            }
+        } else if (isAiEditOrPromptTask(instruction) ||
+            (isPhotoAttachTask(instruction) && (pkgLow.contains("bard") || pkgLow.contains("chatgpt")))
+        ) {
             val labels = elements.map { it.label }
             val attached = hasAttachmentIndicator(labels)
             val editableEl = elements.firstOrNull { it.editable && it.enabled }
+            val typedPrompt = actualFieldTexts
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() && !looksLikePlaceholderLabel(it) }
+                ?: editableEl?.label?.trim()
+                    ?.takeIf { it.isNotEmpty() && !looksLikePlaceholderLabel(it) }
+            val promptReady = !typedPrompt.isNullOrBlank() && typedPrompt.length >= 12
             val sendEl = elements.firstOrNull {
                 val l = it.label.lowercase()
                 val v = (it.viewId ?: "").lowercase()
-                !it.editable && it.enabled && (l in setOf("send", "bhejo", "send message") ||
+                !it.editable && it.enabled && (l in setOf("send", "bhejo", "send message", "send prompt", "submit") ||
                     l.contains("[icon:send]") || v.contains("send"))
             }
             if (!attached) {
-                val plusEl = elements.firstOrNull {
+                val safePick = pickAttachmentPickerOption(elements)
+                val hasCameraOption = elements.any {
                     val l = it.label.lowercase()
-                    it.enabled && (l == "+" || l.contains("add image") || l.contains("upload") ||
-                        l.contains("gallery") || l.contains("attach") || l.contains("photo"))
+                    l == "camera" || l.contains("take photo") || l.contains("take a photo")
                 }
-                tips += if (plusEl != null) {
-                    "Photo abhi attach nahi dikhi: '${plusEl.label.take(24)}' index ${plusEl.index} (zero-perm Photo Picker) ya attach_exact_image use karo."
+                val camWarn = if (photoCaptured && hasCameraOption) {
+                    " 'Camera' option KABHI mat dabana (dobara photo loop hoga)!"
+                } else ""
+                tips += if (safePick != null) {
+                    "Photo abhi attach nahi dikhi: '${safePick.label.take(24)}' index ${safePick.index} (Gallery/Photos/Picker) ya attach_exact_image use karo.$camWarn"
                 } else {
-                    "Photo abhi attach nahi dikhi: attach_exact_image('gemini') ya '+' / Gallery se sab se naya photo attach karo."
+                    "Photo abhi attach nahi dikhi: attach_exact_image('gemini') ya '+' / Gallery se sab se naya photo attach karo.$camWarn"
                 }
-            } else if (editableEl != null && editableEl.label.trim().length < 20) {
+            } else if (editableEl != null && !promptReady) {
                 tips += "Photo attach hai; prompt box index ${editableEl.index} mein ~10 lines ka detailed edit prompt likho (bina prompt send mat karo)."
             } else if (sendEl != null) {
                 tips += "Photo aur prompt ready hain: ab direct tap_send() ya index ${sendEl.index} tap karo; result aane ke baad bina kahe kisi chat mein share mat karna."
@@ -1882,7 +1901,7 @@ object GeminiLiveProtocol {
             if (host != null && (isAdHost(host) || siteFailures >= 2)) {
                 tips += "Current site ($host) par ad trap/fail hua: close_ad_tab() ya next clean downloader kholo (clipto.com/media-downloader/youtube-downloader, vidssave.com, turboscribe.ai/downloader/youtube/mp4, notube.net)."
             } else if (isPreparingText(combinedTexts)) {
-                tips += "Page Preparing/Converting mein hai: 2-3s bounded wait/wait_for_load karo, submit dobara mat dabao."
+                tips += "Page Preparing/Converting mein hai: 2-3s bounded wait/wait_for_load karo, submit ya 'Download another' dobara mat dabao."
             } else {
                 val dlBtn = pickReadyDownloadButton(elements, screenTexts, afterPreparing = true)
                 if (dlBtn != null) {
@@ -1895,6 +1914,17 @@ object GeminiLiveProtocol {
                         tips += "Website URL box index ${pageInput.index} dikha: link yahan paste() karo (top browser URL bar mein nahi)."
                     }
                 }
+            }
+        } else if (isCalculatorPackage(packageName)) {
+            val eqBtn = elements.firstOrNull {
+                !it.editable && it.enabled && calculatorButtonMatches("=", it.label, it.viewId)
+            }
+            val hasFormula = elements.any {
+                (it.editable || (it.viewId ?: "").lowercase().contains("formula")) &&
+                    Regex("""\d\s*[+\-*×/÷]\s*\d""").containsMatchIn(it.label)
+            }
+            if (hasFormula && eqBtn != null) {
+                tips += "Calculator formula ready hai: Equals '=' button index ${eqBtn.index} tap karo ya press_enter('done') call karo."
             }
         } else if (speedSheetPresent(elements)) {
             tips += "Speed sheet samne hai: exact speed chip (e.g. 2.0x) tap karo, press_back mat dabao."
@@ -2082,8 +2112,14 @@ object GeminiLiveProtocol {
         if (words.isEmpty()) return emptyList()
         val phrase = words.joinToString(" ")
         return elements.filter { e ->
-            val hay = (e.label + " " + (e.viewId ?: "")).lowercase()
-            e.enabled && e.label.length >= 4 && !e.editable &&
+            val vid = (e.viewId ?: "").lowercase()
+            val hay = (e.label + " " + vid).lowercase()
+            val isSearchSuggestion = listOf(
+                "search_suggestion", "suggestion", "autocomplete",
+                "search_history", "query_builder",
+            ).any { vid.contains(it) }
+            !isSearchSuggestion &&
+                e.enabled && e.label.length >= 4 && !e.editable &&
                 (e.clickable || (e.rect?.let {
                     it.right - it.left >= 300 &&
                         it.bottom - it.top >= 80
@@ -3704,34 +3740,42 @@ object GeminiLiveProtocol {
     ): String? {
         val task = taskInstruction.lowercase()
         val arg = toolArg.trim()
+        val argLow = arg.lowercase()
         val byTool = when (toolName) {
-            "download_video", "download_current_image",
-            "wait_for_download" ->
+            "download_current_image", "wait_for_download" ->
                 if ("video" in task) "Video downloading..."
                 else if ("song" in task || "music" in task) {
                     "Song downloading..."
                 } else "Downloading..."
-            "copy_video_link" -> "Link copying..."
-            "attach_exact_image" -> "Image attaching..."
-            "solve_quiz" -> "Quiz solving..."
-            "calculate" -> "Calculating..."
-            "press_enter", "ime_action" -> "Searching..."
             "tap_send", "share_latest_image", "share_text",
             "share_answer" ->
                 if ("whatsapp" in task) "Sending on WhatsApp..."
                 else "Sending..."
             "open_app" ->
-                if (arg.isNotBlank()) "Opening ${arg.take(20)}..."
+                if (arg.isNotBlank()) "Opening ${arg.take(18)}..."
                 else "Opening app..."
             "type_text" ->
                 if ("search" in task) "Searching..." else "Typing..."
-            "take_photo" -> "Taking photo..."
-            "flip_camera" -> "Camera switching..."
-            "open_url" -> "Website opening..."
-            "wait_for_load" -> "Page loading..."
-            "dismiss_popup" -> "Ad skipping..."
-            "select_option", "upload_file" -> "File selecting..."
-            "check_captcha" -> "Captcha solving..."
+            "paste" -> "Pasting..."
+            "press_enter", "ime_action" ->
+                if ("search" in task) "Searching..." else "Loading..."
+            "tap_element", "tap", "long_press_element" -> when {
+                "download" in argLow || "convert" in argLow -> "Preparing..."
+                "play" in argLow -> "Playing..."
+                "send" in argLow -> "Sending..."
+                else -> "Processing..."
+            }
+            "scroll", "scroll_horizontal", "swipe" -> "Scrolling..."
+            "take_photo" -> "Capturing..."
+            "flip_camera" -> "Flipping..."
+            "open_url" -> "Loading..."
+            "wait_for_load" -> "Loading..."
+            "wait" -> if ("download" in task || "save" in task) "Preparing..." else "Waiting..."
+            "dismiss_popup", "close_ad_tab" -> "Closing ad..."
+            "select_option", "upload_file", "attach_exact_image" -> "Image attaching..."
+            "get_screen_elements", "read_screen", "verify_fields" -> "Reading..."
+            "check_captcha" -> "Preparing..."
+            "calculate" -> "Calculating..."
             else -> null
         }
         if (byTool != null) return byTool
@@ -3745,9 +3789,9 @@ object GeminiLiveProtocol {
                 listOf("search", "dhund", "chalao", "play").any { it in task } ->
                 "Song searching..."
             "search" in task -> "Searching..."
-            "photo" in task || "tasveer" in task -> "Taking photo..."
-            "video" in task -> "Video playing..."
-            task.isNotBlank() -> "Working..."
+            "photo" in task || "tasveer" in task -> "Processing..."
+            "video" in task -> "Loading..."
+            task.isNotBlank() -> "Processing..."
             else -> null
         }
     }
@@ -4491,7 +4535,48 @@ object GeminiLiveProtocol {
      * context asal hai; Install/Play Now/sponsored/chamkata bara
      * 'Download Now' ad hai. Score <=0 matlab tap mat karo.
      */
+    private val DOWNLOAD_RESET_WORDS = listOf(
+        "download another", "another video", "another file", "another song",
+        "download more", "download next", "convert another", "convert new",
+        "convert more", "new video", "new conversion", "start over",
+        "try another", "clear link",
+    )
+
+    private val DOWNLOAD_TRAP_WORDS_ZIP = listOf(
+        "install", "play now", "play game", "sponsored",
+        "advertisement", "claim", "prize", "casino", "bet",
+        "sign up", "allow notifications", "subscribe",
+        "download app", "download our app", "download the app",
+        "download android", "download free app", "download mobile app",
+        "download desktop", "download apk", "download installer",
+        "download extension", "download browser", "chrome extension",
+        "get app", "get the app", "open in app", "via app",
+        "for android", "for windows", "for pc", "for mac", "for ios",
+        "faster download", "fast download", "turbo download",
+        "pro version", "go premium", "premium download",
+        "snaptube", "vidmate", "tubemate", "download clipto", "download y2mate",
+    )
+
+    private val WORD_APP_RX = Regex("""\bapp\b""")
+
+    /** True if button resets the downloader ("Download another video") or pushes an app/ad trap. */
+    fun isDownloaderTrapOrReset(rawLabel: String): Boolean {
+        val clean = rawLabel.lowercase().trim()
+            .replace(Regex("[^a-z0-9 ]"), " ")
+            .replace(Regex("\\s+"), " ").trim()
+        if (clean.isEmpty()) return false
+        if (DOWNLOAD_RESET_WORDS.any { clean.contains(it) }) return true
+        if (DOWNLOAD_TRAP_WORDS_ZIP.any { clean.contains(it) }) return true
+        if (WORD_APP_RX.containsMatchIn(clean) &&
+            !clean.contains("whatsapp") &&
+            !clean.contains("mp4") &&
+            !clean.contains("mp3")
+        ) return true
+        return false
+    }
+
     fun realDownloadScore(c: RealDownloadCandidate): Int {
+        if (isDownloaderTrapOrReset(c.label)) return -100
         val label = c.label.lowercase().trim()
         val ctx = (c.context + " " + c.label).lowercase()
         if (!label.contains("download") && !label.contains("save") &&
@@ -4593,7 +4678,7 @@ object GeminiLiveProtocol {
             val label = e.label.lowercase().trim()
                 .replace(Regex("[^a-z0-9 ]"), " ")
                 .replace(Regex("\\s+"), " ").trim()
-            if (DOWNLOAD_TRAP_WORDS.any { label.contains(it) }) return -100
+            if (DOWNLOAD_TRAP_WORDS.any { label.contains(it) } || isDownloaderTrapOrReset(label)) return -100
             var sc = when (label) {
                 "download now" -> if (afterPreparing && !pageHasAdSignals) 90 else 35
                 "download" -> 80
@@ -5369,7 +5454,7 @@ object GeminiLiveProtocol {
         hasCapturedPhoto: Boolean,
     ): String? {
         val content = fieldTexts.map { it.trim() }
-            .filter { it.isNotEmpty() && !isComposerHintText(it) }
+            .filter { it.isNotEmpty() && !isComposerHintText(it) && !looksLikePlaceholderLabel(it) }
         val attached = hasAttachmentIndicator(screenLabels)
         if (isPhotoAttachTask(instruction) && hasCapturedPhoto &&
             !attached
@@ -5384,7 +5469,7 @@ object GeminiLiveProtocol {
                 isPhotoAttachTask(instruction))
         ) {
             return "SEND PRE-VERIFY ROKA: photo attach hai lekin " +
-                "prompt khaali hai. Attachment ke sath ~10 lines ka " +
+                "prompt khaali/khali hai. Attachment ke sath ~10 lines ka " +
                 "detailed prompt lazmi " +
                 "hai, khaali send kabhi nahi. Pehle prompt likho, " +
                 "verify karo, phir send."
@@ -7494,6 +7579,11 @@ object GeminiLiveProtocol {
         if (!listOf("download", "video save", "mp3", "mp4")
                 .any { lower.contains(it) }
         ) return null
+                if (isDownloaderTrapOrReset(tappedLabel)) {
+            return "COUNTDOWN DOWNLOAD TRAP ROKA: '$tappedLabel' asal download nahi, " +
+                "reset/app-download trap hai. Countdown/preparing khatam " +
+                "honay par asal Download button tap karo."
+        }
         val readyCues = hasReadyDownloadCues(screenTexts, elements)
         val hasEmptyInput = elements.any {
             it.editable && !it.label.contains("http", ignoreCase = true)
@@ -8346,4 +8436,168 @@ object GeminiLiveProtocol {
         ) return true
         return jaccard >= 0.65
     }
+
+    fun recentSubmitBarTapBlock(
+        instruction: String,
+        targetLabel: String,
+        targetViewId: String?,
+        targetEditable: Boolean,
+        elapsedSinceSubmitMs: Long,
+        lastSubmittedText: String = "",
+        bestCandidate: ElementSummary? = null,
+    ): String? {
+        if (elapsedSinceSubmitMs !in 0..6000L) return null
+        val lower = instruction.lowercase()
+        if (listOf(
+                "dobara search", "search again", "address bar", "url bar",
+                "naya search", "retry search",
+            ).any { lower.contains(it) }
+        ) return null
+        val cleanSubmitted = lastSubmittedText.trim()
+        val matchesSubmittedEditable = targetEditable &&
+            cleanSubmitted.length >= 2 &&
+            targetLabel.contains(cleanSubmitted.take(20), ignoreCase = true)
+        if (!isSearchBarElement(targetLabel, targetViewId, targetEditable) &&
+            !isBrowserUrlBar(targetLabel, targetViewId) &&
+            !matchesSubmittedEditable
+        ) return null
+        val hint = bestCandidate?.let {
+            " Best result index ${it.index} ('${it.label.take(36)}') samne hai, wahi tap karo."
+        } ?: " Page/results load ho rahe hain — results mein se sahi item tap karo ya 1-2s wait karo."
+        return "SUBMIT HO CHUKA HAI (${elapsedSinceSubmitMs}ms pehle): " +
+            "search/URL bar ('${targetLabel.take(30)}') par dobara tap MANA hai!$hint"
+    }
+
+
+    fun isCameraPackage(pkg: String?): Boolean {
+        val p = pkg?.lowercase()?.trim().orEmpty()
+        if (p.isEmpty() || p.contains("freepilot")) return false
+        return p.contains("camera") || p.contains("cam2") || p.contains("gcam")
+    }
+
+
+    fun looksLikePlaceholderLabel(text: String): Boolean {
+        val t = text.trim().lowercase().replace(Regex("\\s+"), " ")
+        if (t.isEmpty()) return true
+        if (t == "edittext" || t == "textview" || t == "view") return true
+        return PLACEHOLDER_LABELS.any { p ->
+            t == p || (t.length <= 48 && t.startsWith(p))
+        }
+    }
+
+
+    fun pickAttachmentPickerOption(elements: List<ElementSummary>): ElementSummary? {
+        fun score(e: ElementSummary): Int {
+            if (!e.enabled || e.editable) return -100
+            val l = e.label.trim().lowercase()
+            val v = (e.viewId ?: "").lowercase()
+            if (l.isEmpty() && v.isEmpty()) return -100
+            if (listOf("camera", "camcorder", "take photo", "take a photo", "capture", "record video")
+                    .any { l.contains(it) || v.contains(it) }
+            ) return -100
+            return when {
+                l in setOf("gallery", "photos", "photo picker", "images", "choose photo") ||
+                    v.contains("gallery") || v.contains("photo_picker") -> 100
+                l.contains("gallery") || l.contains("photos") -> 90
+                l.contains("upload image") || l.contains("add image") ||
+                    l.contains("upload file") || l.contains("photo library") -> 80
+                l.contains("files") || l.contains("media") || l.contains("image") -> 60
+                l == "+" || l.contains("attach") || v.contains("attach") ||
+                    v.contains("add_btn") || v.contains("plus") -> 50
+                else -> -100
+            } + if (e.clickable) 10 else 0
+        }
+        return elements.map { it to score(it) }
+            .filter { it.second > 0 }
+            .maxByOrNull { it.second }?.first
+    }
+
+
+    fun wrongCameraAttachBlock(
+        instruction: String,
+        currentPackage: String?,
+        tappedLabel: String,
+        photoCapturedThisTask: Boolean,
+        bestPickerOption: ElementSummary? = null,
+    ): String? {
+        if (!photoCapturedThisTask || instructionAsksMultiple(instruction)) return null
+        if (!isPhotoAttachTask(instruction)) return null
+        if (isCameraPackage(currentPackage)) return null
+        val l = tappedLabel.lowercase().trim()
+        val isCamOption = l == "camera" ||
+            l.startsWith("camera ") ||
+            l.contains("take photo") ||
+            l.contains("take a photo") ||
+            l.contains("capture photo") ||
+            l.contains("camcorder")
+        if (!isCamOption) return null
+        val altHint = bestPickerOption?.let {
+            " Screen par index ${it.index} ('${it.label.take(24)}') maujood hai — wahi tap karo!"
+        } ?: " Attachment sheet mein 'Gallery' ya 'Photos' chuno!"
+        return "GALAT OPTION 'Camera' ROKA: photo pehle hi khich chuki hai! " +
+            "Dobara Camera kholne se infinite loop aur extra photos ban jati hain.$altHint"
+    }
+
+
+    fun calculatorTokens(raw: String): List<String>? {
+        val expr = raw.replace(",", "")
+            .replace("×", "*")
+            .replace("x", "*")
+            .replace("X", "*")
+            .replace("÷", "/")
+            .replace("−", "-")
+            .replace("–", "-")
+            .replace(" ", "")
+            .trim()
+        if (expr.isEmpty() || expr.length > 80) return null
+        if (!expr.all { it.isDigit() || it in "+-*/%().=" }) return null
+        if (expr.none { it.isDigit() }) return null
+        return expr.map { it.toString() }
+    }
+
+
+    fun isCalculatorExpression(raw: String): Boolean = calculatorTokens(raw) != null
+
+    fun calculatorButtonMatches(token: String, label: String, viewId: String?): Boolean {
+        val v = (viewId ?: "").lowercase()
+        if (listOf("formula", "result", "display", "history").any { v.contains(it) }) {
+            return false
+        }
+        val l = label.trim().lowercase()
+        return when (token) {
+            "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" ->
+                l == token || (!v.contains("del") && !v.contains("clr") && (
+                    v.endsWith("digit_$token") || v.endsWith("_$token") || v.endsWith(":id/$token")
+                    ))
+            "." -> l == "." || l == "point" || l == "decimal" ||
+                v.contains("dec_point") || v.contains("point") || v.endsWith(":id/dot")
+            "+" -> l == "+" || l == "plus" || l == "add" ||
+                v.contains("op_add") || v.endsWith(":id/add") || v.endsWith(":id/plus")
+            "-" -> l == "-" || l == "−" || l == "minus" || l == "subtract" ||
+                v.contains("op_sub") || v.endsWith(":id/sub") || v.endsWith(":id/minus")
+            "*" -> l == "*" || l == "×" || l == "x" || l == "multiply" ||
+                v.contains("op_mul") || v.endsWith(":id/mul") || v.endsWith(":id/multiply")
+            "/" -> l == "/" || l == "÷" || l == "divide" ||
+                v.contains("op_div") || v.endsWith(":id/div") || v.endsWith(":id/divide")
+            "%" -> l == "%" || l == "percent" ||
+                v.contains("op_pct") || v.endsWith(":id/pct") || v.endsWith(":id/percent")
+            "(" -> l == "(" || l == "left parenthesis" || v.contains("lparen")
+            ")" -> l == ")" || l == "right parenthesis" || v.contains("rparen")
+            "=" -> l == "=" || l == "equals" || l == "equal" ||
+                v.endsWith(":id/eq") || v.contains("equal")
+            "C" -> l == "ac" || l == "c" || l == "clr" || l == "clear" || l == "all clear" ||
+                v.endsWith(":id/clr") || v.endsWith(":id/clear") || v.endsWith(":id/ac")
+            else -> false
+        }
+    }
+
+
+    private val PLACEHOLDER_LABELS = listOf(
+        "ask gemini", "enter a prompt", "write a prompt", "ask anything",
+        "type a message", "write a message", "send a message",
+        "type your message", "message", "search", "search or type",
+        "edittext", "say something", "type here",
+    )
+
+
 }

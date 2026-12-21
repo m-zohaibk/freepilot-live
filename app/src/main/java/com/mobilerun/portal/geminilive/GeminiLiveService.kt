@@ -6049,7 +6049,120 @@ class GeminiLiveService : Service() {
         }
     }
 
+    private fun findCalculatorButton(
+        snap: List<SnapshotElement>,
+        token: String,
+    ): SnapshotElement? = snap.firstOrNull { el ->
+        val n = el.node.nodeInfo
+        !n.isEditable && n.isEnabled &&
+            GeminiLiveProtocol.calculatorButtonMatches(
+                token, el.label, n.viewIdResourceName,
+            )
+    }
+
+    private fun clickCalculatorNodeFast(el: SnapshotElement): Boolean {
+        val node = el.node.nodeInfo
+        val okNode = runCatching {
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }.getOrDefault(false)
+        if (okNode) return true
+        val r = effectiveRect(el)
+        return dispatchGestureAwait(
+            r.centerX(), r.centerY(), r.centerX(), r.centerY(),
+            GeminiLiveProtocol.TAP_DURATION_MS,
+        )
+    }
+
+    private fun readCalculatorDisplay(snap: List<SnapshotElement>): String {
+        fun matchVid(el: SnapshotElement, vararg keys: String): String? {
+            val v = (el.node.nodeInfo.viewIdResourceName ?: "").lowercase()
+            return if (keys.any { v.contains(it) }) el.label.trim().takeIf { it.isNotEmpty() } else null
+        }
+        return snap.firstNotNullOfOrNull { matchVid(it, "result_final", "result") }
+            ?: snap.firstNotNullOfOrNull { matchVid(it, "result_preview") }
+            ?: snap.firstNotNullOfOrNull { matchVid(it, "formula", "display") }
+            ?: snap.firstOrNull { it.node.nodeInfo.isEditable }?.label?.trim().orEmpty()
+    }
+
+    private fun pressCalculatorEquals(): String? {
+        if (!GeminiLiveProtocol.isCalculatorPackage(currentPackage())) return null
+        val snap = captureSnapshotFresh()
+        val eqEl = findCalculatorButton(snap, "=") ?: return null
+        val rect = effectiveRect(eqEl)
+        cursor?.moveToAndPulse(rect.centerX(), rect.centerY(), holdMs = 0)
+        val clicked = clickCalculatorNodeFast(eqEl)
+        sleepCancellable(220)
+        val afterSnap = captureSnapshotFresh()
+        val resultText = readCalculatorDisplay(afterSnap)
+        GeminiLiveLog.log("Calculator '=' clicked=$clicked result='$resultText'")
+        return if (clicked) {
+            "Calculator '=' press kar diya, nateeja: '${resultText.ifBlank { "check screen" }}'"
+        } else {
+            "Calculator '=' button press fail"
+        }
+    }
+
+    private fun performCalculatorExpression(
+        expr: String,
+        clearFirst: Boolean,
+        pressEquals: Boolean,
+    ): String? {
+        if (!GeminiLiveProtocol.isCalculatorPackage(currentPackage())) return null
+        val tokens = GeminiLiveProtocol.calculatorTokens(expr) ?: return null
+        val snap = captureSnapshotFresh()
+        if (clearFirst) {
+            findCalculatorButton(snap, "C")?.let { clr ->
+                val cur = readCalculatorDisplay(snap)
+                if (cur.isNotEmpty()) {
+                    clickCalculatorNodeFast(clr)
+                    sleepCancellable(80)
+                }
+            }
+        }
+        var currentSnap = captureSnapshotFresh()
+        val keyList = if (pressEquals && tokens.lastOrNull() != "=") {
+            tokens + "="
+        } else {
+            tokens
+        }
+        for (tok in keyList) {
+            val btn = findCalculatorButton(currentSnap, tok) ?: run {
+                val refreshed = captureSnapshotFresh()
+                currentSnap = refreshed
+                findCalculatorButton(refreshed, tok)
+            }
+            if (btn == null) {
+                val localVal = GeminiLiveProtocol.calculateExpression(expr)?.let {
+                    GeminiLiveProtocol.formatCalcResult(it)
+                }
+                GeminiLiveLog.log("Calculator button '$tok' nahi mila, local fallback=$localVal")
+                return localVal?.let {
+                    "Calculator button '$tok' nahi mila, local calculate se nateeja: $expr = $it"
+                }
+            }
+            if (tok == "=") {
+                val r = effectiveRect(btn)
+                cursor?.moveToAndPulse(r.centerX(), r.centerY(), holdMs = 0)
+            }
+            clickCalculatorNodeFast(btn)
+            sleepCancellable(45)
+        }
+        sleepCancellable(180)
+        val after = captureSnapshotFresh()
+        val display = readCalculatorDisplay(after)
+        val localCalc = GeminiLiveProtocol.calculateExpression(expr.removeSuffix("="))?.let {
+            GeminiLiveProtocol.formatCalcResult(it)
+        }
+        GeminiLiveLog.log(
+            "Calculator expression='$expr' keys=${keyList.size} display='$display' local=$localCalc",
+        )
+        return "Calculator mein '$expr' keypad se type" +
+            (if (keyList.lastOrNull() == "=") " aur '=' press" else "") +
+            " ho gaya, result: '${display.ifBlank { localCalc ?: "done" }}'"
+    }
+
     private fun typeText(text: String, submitArg: Boolean?, clear: Boolean): String {
+        performCalculatorExpression(text, clearFirst = clear, pressEquals = submitArg != false)?.let { return it }
         if (text.isEmpty()) return "empty text"
         val service = MobilerunAccessibilityService.getInstance()
             ?: return "accessibility service off hai"

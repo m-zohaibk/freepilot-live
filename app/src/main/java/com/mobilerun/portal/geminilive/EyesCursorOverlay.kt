@@ -36,12 +36,11 @@ class EyesCursorOverlay(private val context: Context) {
     private val density = context.resources.displayMetrics.density
     private fun dp(v: Float): Float = v * density
 
-    /** View size; arrow tip sits at (TIP_DP, TIP_DP) inside the view. */
-    // Pill arrow ke NEECHE hai, peeche chhup nahi sakta: height zyada.
-    private val viewSizePx = dp(100f).toInt()
-    // Processing text pill ke liye chaudi window; tip offset wahi.
-    private val viewWidthPx = dp(248f).toInt()
-    private val tipOffsetPx = dp(TIP_DP)
+    /** View size; arrow tip sits at (tipOffsetX, tipOffsetY) inside the window. */
+    private val viewWidthPx = dp(360f).toInt()
+    private val viewHeightPx = dp(124f).toInt()
+    private val tipOffsetX = dp(155f)
+    private val tipOffsetY = dp(44f)
 
     @Volatile
     private var tipX = 0f
@@ -62,14 +61,17 @@ class EyesCursorOverlay(private val context: Context) {
     @Volatile private var working = false
     @Volatile private var processingText: String? = null
 
-    /** Cursor ke sath chhota processing text; null = gayab. */
+    /** Cursor ke sath chhota processing/status badge; null = gayab. */
     fun setProcessingText(text: String?) {
         val clean = text?.let {
             GeminiLiveProtocol.sanitizeProcessingText(it)
         }
         if (processingText == clean) return
         processingText = clean
-        mainHandler.post { view?.invalidate() }
+        mainHandler.post {
+            ensureWorkAnimator()
+            view?.invalidate()
+        }
     }
     private var workAngle = 0f
     private var workAnimator: ValueAnimator? = null
@@ -77,27 +79,32 @@ class EyesCursorOverlay(private val context: Context) {
     private var pressAnimator: ValueAnimator? = null
     @Volatile private var pendingLatch: CountDownLatch? = null
 
+    private fun ensureWorkAnimator() {
+        val needAnim = (working || processingText != null) && view != null
+        if (needAnim && workAnimator == null) {
+            workAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
+                duration = 900
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = android.view.animation.LinearInterpolator()
+                addUpdateListener {
+                    workAngle = it.animatedValue as Float
+                    view?.invalidate()
+                }
+                start()
+            }
+        } else if (!needAnim && workAnimator != null) {
+            workAnimator?.cancel()
+            workAnimator = null
+        }
+    }
+
     /** Chhoti ghoomti ring: cursor kaam par hai. Text box nahi. */
     fun setWorking(active: Boolean) {
         if (working == active) return
         working = active
         mainHandler.post {
-            workAnimator?.cancel()
-            workAnimator = null
-            if ((active || processingText != null) && view != null) {
-                workAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
-                    duration = 900
-                    repeatCount = ValueAnimator.INFINITE
-                    interpolator = android.view.animation.LinearInterpolator()
-                    addUpdateListener {
-                        workAngle = it.animatedValue as Float
-                        view?.invalidate()
-                    }
-                    start()
-                }
-            } else {
-                view?.invalidate()
-            }
+            ensureWorkAnimator()
+            view?.invalidate()
         }
     }
 
@@ -110,7 +117,7 @@ class EyesCursorOverlay(private val context: Context) {
             tipY = startY.toFloat()
             val v = CursorView(context)
             val p = WindowManager.LayoutParams(
-                viewWidthPx, viewSizePx,
+                viewWidthPx, viewHeightPx,
                 if (Build.VERSION.SDK_INT >= 26) {
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 } else {
@@ -122,15 +129,15 @@ class EyesCursorOverlay(private val context: Context) {
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
                 alpha = GeminiLiveProtocol.OVERLAY_ALPHA
-                x = (tipX - tipOffsetPx).toInt()
-                y = (tipY - tipOffsetPx).toInt()
+                x = (tipX - tipOffsetX).toInt()
+                y = (tipY - tipOffsetY).toInt()
             }
             runCatching { windowManager.addView(v, p) }
                 .onSuccess {
                     view = v
                     params = p
                     scheduleBlink()
-                    if (working) { val w = working; working = false; setWorking(w) }
+                    ensureWorkAnimator()
                 }
         }
     }
@@ -193,8 +200,8 @@ class EyesCursorOverlay(private val context: Context) {
     private fun applyPosition() {
         val v = view ?: return
         val p = params ?: return
-        p.x = (tipX - tipOffsetPx).toInt()
-        p.y = (tipY - tipOffsetPx).toInt()
+        p.x = (tipX - tipOffsetX).toInt()
+        p.y = (tipY - tipOffsetY).toInt()
         runCatching { windowManager.updateViewLayout(v, p) }
         v.invalidate()
     }
@@ -427,17 +434,21 @@ class EyesCursorOverlay(private val context: Context) {
             style = Paint.Style.FILL
         }
         private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(215, 8, 32, 38)
+            color = Color.argb(232, 9, 24, 32)
             style = Paint.Style.FILL
         }
         private val pillStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(46, 230, 168)
             style = Paint.Style.STROKE
-            strokeWidth = dp(1.2f)
+            strokeWidth = dp(1.3f)
+        }
+        private val pillDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(46, 230, 168)
+            style = Paint.Style.FILL
         }
         private val pillText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = dp(13f)
+            textSize = dp(12.5f)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
         }
         private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -449,6 +460,11 @@ class EyesCursorOverlay(private val context: Context) {
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val tip = dp(TIP_DP)
+            val shiftX = tipOffsetX - tip
+            val shiftY = tipOffsetY - tip
+
+            canvas.save()
+            canvas.translate(shiftX, shiftY)
             // Ripple ring centered on the tap point (arrow tip).
             if (rippleAlpha > 0 && rippleRadius > 0f) {
                 ripplePaint.alpha = rippleAlpha
@@ -473,35 +489,6 @@ class EyesCursorOverlay(private val context: Context) {
                         dp(2.6f - i * 0.5f), workDotPaint,
                     )
                 }
-            }
-            // Processing text pill cursor ke sath; kinare par ho to
-            // dusri taraf. Dots animate hote hain (kaam chal raha hai).
-            processingText?.let { raw ->
-                val dots = ".".repeat(1 + ((workAngle / 120f).toInt() % 3))
-                val label = raw.removeSuffix("...") + dots
-                val textW = pillText.measureText(label)
-                val pillW = textW + dp(22f)
-                val pillH = dp(28f)
-                val screenWpx = context.resources.displayMetrics.widthPixels
-                // Pill arrow ke neeche, cursor se offset, screen ke
-                // andar clamp. Pehle flip par pill arrow ke peeche
-                // chhup jata tha (z-order + offset dono galat thay).
-                val windowLeft = tipX - tipOffsetPx
-                val maxLeft = (screenWpx - windowLeft - pillW - dp(4f))
-                    .coerceAtLeast(dp(2f))
-                val left = dp(30f).coerceIn(dp(2f), maxLeft)
-                val top = dp(62f)
-                val rect = android.graphics.RectF(
-                    left, top, left + pillW, top + pillH,
-                )
-                canvas.drawRoundRect(rect, pillH / 2, pillH / 2, pillPaint)
-                canvas.drawRoundRect(rect, pillH / 2, pillH / 2, pillStroke)
-                canvas.drawText(
-                    label, left + dp(11f),
-                    top + pillH / 2 - (pillText.descent() +
-                        pillText.ascent()) / 2,
-                    pillText,
-                )
             }
             canvas.save()
             canvas.scale(pressScale * cursorScale, pressScale * cursorScale, tip, tip)
@@ -539,6 +526,44 @@ class EyesCursorOverlay(private val context: Context) {
             drawEye(canvas, dp(19f), dp(23f))
             drawEye(canvas, dp(31f), dp(23f))
             canvas.restore()
+            canvas.restore()
+
+            // Skydive-style crisp status tag right beside cursor; flips left/up near edges.
+            processingText?.let { raw ->
+                val dots = ".".repeat(1 + ((workAngle / 120f).toInt() % 3))
+                val label = raw.removeSuffix("...") + dots
+                val textW = pillText.measureText(label)
+                val pillW = (textW + dp(28f)).coerceAtMost(viewWidthPx - dp(6f))
+                val pillH = dp(26f)
+                val dm = context.resources.displayMetrics
+                val screenWpx = dm.widthPixels
+                val screenHpx = dm.heightPixels
+                val rightX = tipOffsetX + dp(42f)
+                val leftX = tipOffsetX - dp(10f) - pillW
+                val rawLeft = if (tipX + dp(42f) + pillW > screenWpx - dp(6f)) leftX else rightX
+                val left = rawLeft.coerceIn(dp(2f), (viewWidthPx - pillW - dp(2f)).coerceAtLeast(dp(2f)))
+                val top = if (tipY + dp(42f) > screenHpx - dp(8f)) {
+                    (tipOffsetY - dp(30f)).coerceAtLeast(dp(2f))
+                } else {
+                    (tipOffsetY + dp(6f)).coerceAtMost(viewHeightPx - pillH - dp(2f))
+                }
+                val rect = android.graphics.RectF(
+                    left, top, left + pillW, top + pillH,
+                )
+                canvas.drawRoundRect(rect, pillH / 2, pillH / 2, pillPaint)
+                canvas.drawRoundRect(rect, pillH / 2, pillH / 2, pillStroke)
+                val pulse = 155 + (100f * kotlin.math.abs(
+                    kotlin.math.sin(Math.toRadians(workAngle.toDouble())),
+                )).toInt()
+                pillDotPaint.alpha = pulse.coerceIn(120, 255)
+                canvas.drawCircle(left + dp(11f), top + pillH / 2f, dp(3.1f), pillDotPaint)
+                canvas.drawText(
+                    label, left + dp(19f),
+                    top + pillH / 2 - (pillText.descent() +
+                        pillText.ascent()) / 2,
+                    pillText,
+                )
+            }
         }
 
         private fun drawEye(canvas: Canvas, cx: Float, cy: Float) {

@@ -5290,4 +5290,263 @@ class GeminiLiveProtocolTest {
             "", "com.google.android.apps.bard:id/send_button"))
         assertTrue(!GeminiLiveProtocol.isSendTapTarget("Photos", null))
     }
+
+    @Test
+    fun downloaderTrapsDownloadAnotherAndDownloadAppBlocked() {
+        assertTrue(GeminiLiveProtocol.isDownloaderTrapOrReset("Download another video"))
+        assertTrue(GeminiLiveProtocol.isDownloaderTrapOrReset("Convert another video"))
+        assertTrue(GeminiLiveProtocol.isDownloaderTrapOrReset("Download Clipto App"))
+        assertTrue(GeminiLiveProtocol.isDownloaderTrapOrReset("Download our app"))
+        assertTrue(GeminiLiveProtocol.isDownloaderTrapOrReset("Download for Android"))
+        assertFalse(GeminiLiveProtocol.isDownloaderTrapOrReset("Download MP4 720p"))
+        assertFalse(GeminiLiveProtocol.isDownloaderTrapOrReset("Download Video"))
+
+        val trapElements = listOf(
+            GeminiLiveProtocol.ElementSummary(
+                1, "Preparing your video, please wait...", "android.widget.TextView",
+                editable = false, scrollable = false,
+                rect = GeminiLiveProtocol.IntRect(60, 400, 980, 500),
+                clickable = false,
+            ),
+            GeminiLiveProtocol.ElementSummary(
+                2, "Download another video", "android.widget.Button",
+                editable = false, scrollable = false,
+                rect = GeminiLiveProtocol.IntRect(60, 620, 980, 740),
+                clickable = true,
+            ),
+            GeminiLiveProtocol.ElementSummary(
+                3, "Download Y2Mate App", "android.widget.Button",
+                editable = false, scrollable = false,
+                rect = GeminiLiveProtocol.IntRect(60, 820, 980, 940),
+                clickable = true,
+            ),
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.pickReadyDownloadButton(
+                trapElements,
+                listOf("Preparing your video", "Download another video", "Download Y2Mate App"),
+                afterPreparing = true,
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.wrongDownloadTapBlock(
+                "YouTube video download karo", 2, "Download another video",
+                trapElements, listOf("Preparing your video"),
+            ) != null,
+        )
+        assertTrue(
+            GeminiLiveProtocol.wrongDownloadTapBlock(
+                "YouTube video download karo", 3, "Download Y2Mate App",
+                trapElements, listOf("Download another video"),
+            ) != null,
+        )
+    }
+
+
+    @Test
+    fun recentSubmitBarCooldownAndPlaySuggestionExclusion() {
+        val cand = GeminiLiveProtocol.ElementSummary(
+            3, "Surah Rehman Official Full HD 12:30", "android.view.ViewGroup",
+            editable = false, scrollable = false,
+            rect = GeminiLiveProtocol.IntRect(40, 520, 1040, 880),
+            clickable = true,
+        )
+        val blockBar = GeminiLiveProtocol.recentSubmitBarTapBlock(
+            instruction = "YouTube par surah rehman chalao",
+            targetLabel = "surah rehman",
+            targetViewId = "com.google.android.youtube:id/search_edit_text",
+            targetEditable = true,
+            elapsedSinceSubmitMs = 1200L,
+            lastSubmittedText = "surah rehman",
+            bestCandidate = cand,
+        )
+        assertTrue(blockBar != null && blockBar.contains("index 3"))
+
+        val blockUrl = GeminiLiveProtocol.recentSubmitBarTapBlock(
+            instruction = "clipto.com open karo",
+            targetLabel = "https://clipto.com",
+            targetViewId = "com.brave.browser:id/url_bar",
+            targetEditable = true,
+            elapsedSinceSubmitMs = 900L,
+            lastSubmittedText = "https://clipto.com",
+        )
+        assertTrue(blockUrl != null && blockUrl.contains("SUBMIT HO CHUKA HAI"))
+
+        assertEquals(
+            null,
+            GeminiLiveProtocol.recentSubmitBarTapBlock(
+                instruction = "YouTube par surah rehman chalao",
+                targetLabel = "surah rehman",
+                targetViewId = "com.google.android.youtube:id/search_edit_text",
+                targetEditable = true,
+                elapsedSinceSubmitMs = 7500L,
+                lastSubmittedText = "surah rehman",
+            ),
+        )
+        assertEquals(
+            null,
+            GeminiLiveProtocol.recentSubmitBarTapBlock(
+                instruction = "YouTube par surah rehman chalao",
+                targetLabel = "Surah Rehman Official Full HD 12:30",
+                targetViewId = "com.google.android.youtube:id/video_item",
+                targetEditable = false,
+                elapsedSinceSubmitMs = 800L,
+                lastSubmittedText = "surah rehman",
+            ),
+        )
+
+        val suggestionVsVideo = listOf(
+            GeminiLiveProtocol.ElementSummary(
+                1, "surah rehman", "android.widget.TextView",
+                editable = false, scrollable = false,
+                viewId = "com.google.android.youtube:id/search_suggestion",
+                rect = GeminiLiveProtocol.IntRect(40, 260, 1000, 360),
+                clickable = true,
+            ),
+            cand,
+        )
+        val picked = GeminiLiveProtocol.pickPlayResults(suggestionVsVideo, "surah rehman")
+        assertEquals(listOf(3), picked.map { it.index })
+    }
+
+
+    @Test
+    fun geminiAttachmentCameraBlockAndPlaceholderPromptBlock() {
+        val sheetEls = listOf(
+            GeminiLiveProtocol.ElementSummary(
+                1, "Camera", "android.widget.Button",
+                editable = false, scrollable = false,
+                rect = GeminiLiveProtocol.IntRect(60, 1600, 320, 1800),
+                clickable = true,
+            ),
+            GeminiLiveProtocol.ElementSummary(
+                2, "Gallery", "android.widget.Button",
+                editable = false, scrollable = false,
+                rect = GeminiLiveProtocol.IntRect(360, 1600, 620, 1800),
+                clickable = true,
+            ),
+        )
+        val safeOpt = GeminiLiveProtocol.pickAttachmentPickerOption(sheetEls)
+        assertEquals(2, safeOpt?.index)
+
+        val camBlock = GeminiLiveProtocol.wrongCameraAttachBlock(
+            instruction = "camera se photo lo aur Gemini mein background change karo",
+            currentPackage = "com.google.android.apps.bard",
+            tappedLabel = "Camera",
+            photoCapturedThisTask = true,
+            bestPickerOption = safeOpt,
+        )
+        assertTrue(camBlock != null && camBlock.contains("index 2"))
+
+        val placeholderSendBlock = GeminiLiveProtocol.sendPreVerifyBlock(
+            instruction = "camera se photo lo aur Gemini mein background change karo",
+            fieldTexts = listOf("Ask Gemini about anything"),
+            screenLabels = listOf("Uploaded image", "Ask Gemini about anything", "Send"),
+            sendCandidateLabel = "Send",
+            hasCapturedPhoto = true,
+        )
+        assertTrue(placeholderSendBlock != null && placeholderSendBlock.contains("khali"))
+
+        val recWithPlaceholder = GeminiLiveProtocol.recommendNextActions(
+            instruction = "camera se photo lo aur Gemini mein background change karo",
+            packageName = "com.google.android.apps.bard",
+            elements = listOf(
+                GeminiLiveProtocol.ElementSummary(
+                    1, "Uploaded image", "android.widget.ImageView",
+                    editable = false, scrollable = false,
+                    rect = GeminiLiveProtocol.IntRect(60, 1500, 260, 1700),
+                    clickable = false,
+                ),
+                GeminiLiveProtocol.ElementSummary(
+                    2, "Ask Gemini about anything", "android.widget.EditText",
+                    editable = true, scrollable = false,
+                    rect = GeminiLiveProtocol.IntRect(60, 1800, 880, 1950),
+                    clickable = true,
+                ),
+                GeminiLiveProtocol.ElementSummary(
+                    3, "Send", "android.widget.Button",
+                    editable = false, scrollable = false,
+                    rect = GeminiLiveProtocol.IntRect(900, 1800, 1020, 1950),
+                    clickable = true,
+                ),
+            ),
+            actualFieldTexts = emptyList(),
+            photoCaptured = true,
+        )
+        assertTrue(
+            recWithPlaceholder != null &&
+                recWithPlaceholder.contains("prompt box index 2") &&
+                !recWithPlaceholder.contains("Photo aur prompt ready"),
+        )
+    }
+
+
+    @Test
+    fun calculatorPackageTokenizationAndKeypadMatching() {
+        assertTrue(GeminiLiveProtocol.isCalculatorPackage("com.google.android.calculator"))
+        assertFalse(GeminiLiveProtocol.isCalculatorPackage("com.zohaib.freepilotlive"))
+        assertEquals(
+            listOf("2", "5", "*", "4", "+", "1", "0"),
+            GeminiLiveProtocol.calculatorTokens("25 × 4 + 10"),
+        )
+        assertTrue(
+            GeminiLiveProtocol.calculatorButtonMatches(
+                "*", "×", "com.google.android.calculator:id/op_mul",
+            ),
+        )
+        assertTrue(
+            GeminiLiveProtocol.calculatorButtonMatches(
+                "=", "=", "com.google.android.calculator:id/eq",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.calculatorButtonMatches(
+                "=", "=", "com.google.android.calculator:id/formula",
+            ),
+        )
+        val calcTip = GeminiLiveProtocol.recommendNextActions(
+            instruction = "25 times 4 calculate karo",
+            packageName = "com.google.android.calculator",
+            elements = listOf(
+                GeminiLiveProtocol.ElementSummary(
+                    1, "25×4", "android.widget.EditText",
+                    editable = true, scrollable = false,
+                    viewId = "com.google.android.calculator:id/formula",
+                    rect = GeminiLiveProtocol.IntRect(40, 200, 1040, 400),
+                    clickable = false,
+                ),
+                GeminiLiveProtocol.ElementSummary(
+                    2, "=", "android.widget.Button",
+                    editable = false, scrollable = false,
+                    viewId = "com.google.android.calculator:id/eq",
+                    rect = GeminiLiveProtocol.IntRect(800, 1800, 1020, 2020),
+                    clickable = true,
+                ),
+            ),
+        )
+        assertTrue(calcTip != null && calcTip.contains("index 2"))
+    }
+
+
+    @Test
+    fun skydiveCursorStatusBadgeLabels() {
+        assertEquals(
+            "Loading...",
+            GeminiLiveProtocol.processingTextFor("google.com kholo", "open_url"),
+        )
+        assertEquals(
+            "Preparing...",
+            GeminiLiveProtocol.processingTextFor("video download karo", "wait"),
+        )
+        assertEquals(
+            "Processing...",
+            GeminiLiveProtocol.processingTextFor("app open karo", "tap_element"),
+        )
+        assertEquals(
+            "Capturing...",
+            GeminiLiveProtocol.processingTextFor("photo lo", "take_photo"),
+        )
+    }
+
 }
