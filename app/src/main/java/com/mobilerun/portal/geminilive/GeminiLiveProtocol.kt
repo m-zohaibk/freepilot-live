@@ -1915,7 +1915,13 @@ object GeminiLiveProtocol {
             }
         } else if (isBrowser && (low.contains("download") || low.contains("save") || low.contains("mp3") || low.contains("mp4"))) {
             val host = detectPageCheckpoint(packageName, elements, screenTexts).host
-            if (host != null && (isAdHost(host) || siteFailures >= 2)) {
+            if (isSiteUnavailableText(combinedTexts)) {
+                val next = nextDownloaderSite(
+                    if (low.contains("mp3")) "mp3" else "mp4",
+                    setOfNotNull(host),
+                )
+                tips += "Ye website available nahi hai: refresh/reload KABHI mat karo, wahi error ayega. Foran dusri downloader site kholo ($next) aur link wahan page ke andar paste karo."
+            } else if (host != null && (isAdHost(host) || siteFailures >= 2)) {
                 tips += "Current site ($host) par ad trap/fail hua: close_ad_tab() ya next clean downloader kholo (clipto.com/media-downloader/youtube-downloader, vidssave.com, turboscribe.ai/downloader/youtube/mp4, notube.net)."
             } else if (isPreparingText(combinedTexts)) {
                 tips += "Page Preparing/Converting mein hai: 2-3s bounded wait/wait_for_load karo, submit ya 'Download another' dobara mat dabao."
@@ -4648,7 +4654,7 @@ object GeminiLiveProtocol {
     // rehta tha ke download ho raha hai. Page state code pehchane:
     // preparing bounded wait, ready button foran tap, ad page download
     // kabhi nahi.
-    enum class DownloadPageState { PREPARING, READY, AD_PAGE, UNKNOWN }
+    enum class DownloadPageState { PREPARING, READY, AD_PAGE, SITE_UNAVAILABLE, UNKNOWN }
 
     private val PREPARING_WORDS = listOf(
         "preparing", "converting", "generating link", "generating download",
@@ -4743,6 +4749,9 @@ object GeminiLiveProtocol {
         originalHost: String?,
         afterPreparing: Boolean = false,
     ): DownloadPageState {
+        if (isSiteUnavailableText(screenTexts + elements.map { it.label })) {
+            return DownloadPageState.SITE_UNAVAILABLE
+        }
         val hostChanged = !currentHost.isNullOrBlank() &&
             !originalHost.isNullOrBlank() && currentHost != originalHost
         if (hostChanged && (isAdHost(currentHost) ||
@@ -6876,15 +6885,97 @@ object GeminiLiveProtocol {
     fun copyLinkIndex(labels: List<String>): Int =
         labels.indexOfFirst { isCopyLinkLabel(it) }
 
-    fun pressBackBlock(task: String, labels: List<String>): String? {
+    /**
+     * Search ke baad back = results se bahar. Pehle ye rok sirf play
+     * task par thi, is liye "search karo" (YouTube/TikTok) par model
+     * back daba kar results band kar deta tha. Ab search task ho ya
+     * search submit hue 30s na hue hon, back roka jata hai. Ad,
+     * speed sheet ya khula keyboard ho to back jaiz hai (keyboard
+     * band karna navigation nahi).
+     */
+    fun pressBackBlock(
+        task: String,
+        labels: List<String>,
+        msSinceSearchSubmit: Long = Long.MAX_VALUE,
+        keyboardOpen: Boolean = false,
+    ): String? {
+        // Submit ke foran baad IME window animation mein rehta hai
+        // lekin keyboard asal mein band ho chuka hota hai; us waqt
+        // back app ko lagta hai. Is liye pehle 2.5s keyboard khula
+        // dikhe tab bhi back roka, code khud keyboard band karega.
+        if (keyboardOpen && msSinceSearchSubmit > 2_500L) return null
         val t = task.lowercase()
-        val playTask = (t.contains("play") || t.contains("chalao") || t.contains("sunao")) &&
-            !t.contains("download")
-        if (!playTask) return null
-        val ad = labels.any { val l=it.lowercase(); l.contains("skip ad")||l.contains("sponsored")||l.contains("advertisement") }
-        if (ad) return null
-        return "BACK ROKA: play task mein back se video/search band ho jata hai. " +
-            "Search result tap karke playing verify karo, back mat dabao."
+        val searchTask = listOf(
+            "play", "chalao", "sunao", "search", "dhoond", "dhundo",
+            "talash", "find", "lagao", "laga do",
+        ).any { t.contains(it) } && !t.contains("download")
+        val recentSearch = msSinceSearchSubmit in 0..30_000L
+        if (!searchTask && !recentSearch) return null
+        val legit = labels.any {
+            val l = it.lowercase()
+            l.contains("skip ad") || l.contains("sponsored") ||
+                l.contains("advertisement") ||
+                l.contains("playback speed") || l == "speed"
+        }
+        if (legit) return null
+        return "BACK ROKA: search ho chuki hai, back dabane se " +
+            "results band ho jayenge (YouTube/TikTok dono par). " +
+            "Results screen par best result tap karo, back mat dabao."
+    }
+
+    /** Browser error page: site khuli hi nahi. Refresh se theek
+     *  nahi hoti, dusri site par switch karna hai. */
+    fun isSiteUnavailableText(texts: List<String>): Boolean {
+        val all = texts.joinToString(" ").lowercase()
+        return listOf(
+            "this site can't be reached", "site can't be reached",
+            "webpage not available", "website not available",
+            "site not available", "err_name_not_resolved",
+            "err_connection", "err_timed_out", "err_address_unreachable",
+            "dns_probe", "server ip address could not be found",
+            "took too long to respond", "connection was reset",
+            "no internet", "you're offline", "you are offline",
+            "service unavailable", "503 service",
+            "website is unavailable", "site is unavailable",
+            "page could not be loaded", "couldn't load the page",
+        ).any { all.contains(it) }
+    }
+
+    /** Verified downloader sites, format ke hisaab se pehli pasand
+     *  pehle. Ek unavailable ho to agli, refresh kabhi nahi. */
+    fun downloaderSites(format: String): List<String> {
+        val mp4 = listOf(
+            "https://clipto.com/media-downloader/youtube-downloader",
+            "https://vidssave.com",
+            "https://turboscribe.ai/downloader/youtube/mp4",
+            "https://notube.net",
+        )
+        return if (format.lowercase().contains("mp3")) {
+            listOf(mp4[1], mp4[0], mp4[2], mp4[3])
+        } else mp4
+    }
+
+    fun nextDownloaderSite(
+        format: String, triedHosts: Set<String>,
+    ): String? = downloaderSites(format).firstOrNull { site ->
+        val host = extractHost(site) ?: site
+        triedHosts.none { it.contains(host) || host.contains(it) }
+    }
+
+    /** Unavailable site par Reload/Refresh tap = wahi loop. Roko
+     *  aur dusri site ka naam do. */
+    fun refreshTapBlock(
+        label: String, screenTexts: List<String>, format: String = "mp4",
+    ): String? {
+        val l = label.trim().lowercase()
+        if (l !in setOf("reload", "refresh", "try again", "retry")) {
+            return null
+        }
+        if (!isSiteUnavailableText(screenTexts)) return null
+        val next = nextDownloaderSite(format, emptySet())
+        return "REFRESH ROKA: ye website available nahi hai, " +
+            "refresh karne se wahi error ayega. Dusri downloader " +
+            "site kholo: $next — link wahan page ke andar paste karo."
     }
 
     fun retypeBlock(task: String, text: String, pkg: String?, searchSubmitted: Boolean): String? {

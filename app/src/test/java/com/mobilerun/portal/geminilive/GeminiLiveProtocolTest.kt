@@ -5695,4 +5695,47 @@ class GeminiLiveProtocolTest {
         assertTrue(GeminiLiveProtocol.pickPageInput(
             listOf(urlBar)) == null)
     }
+
+    @org.junit.Test fun v149SearchBackAndSiteUnavailable() {
+        // Search task (play nahi) par bhi back roka: YT/TikTok dono.
+        assertTrue(GeminiLiveProtocol.pressBackBlock(
+            "Search Dil Ibadat on YouTube", listOf("Results")) != null)
+        assertTrue(GeminiLiveProtocol.pressBackBlock(
+            "TikTok par naam search karo", listOf("Users")) != null)
+        // Search submit ke foran baad kisi bhi task mein back roka,
+        // keyboard khula dikhe tab bhi (IME animation race).
+        assertTrue(GeminiLiveProtocol.pressBackBlock(
+            "video dekho", listOf("Results"),
+            msSinceSearchSubmit = 800, keyboardOpen = true) != null)
+        // Purani search + khula keyboard: back sirf keyboard band karega.
+        assertTrue(GeminiLiveProtocol.pressBackBlock(
+            "search karo", listOf("Results"),
+            msSinceSearchSubmit = 60_000, keyboardOpen = true) == null)
+        // Ad par back jaiz, aam task par back jaiz.
+        assertTrue(GeminiLiveProtocol.pressBackBlock(
+            "search karo", listOf("Skip ad")) == null)
+        assertTrue(GeminiLiveProtocol.pressBackBlock(
+            "settings kholo", listOf("Wi-Fi")) == null)
+        // Site unavailable pehchan + refresh block + agli site.
+        val err = listOf("This site can't be reached", "Reload")
+        assertTrue(GeminiLiveProtocol.isSiteUnavailableText(err))
+        assertTrue(!GeminiLiveProtocol.isSiteUnavailableText(
+            listOf("Paste video link here", "Download")))
+        assertTrue(GeminiLiveProtocol.refreshTapBlock("Reload", err) != null)
+        assertTrue(GeminiLiveProtocol.refreshTapBlock(
+            "Reload", listOf("Download video")) == null)
+        assertEquals(
+            GeminiLiveProtocol.DownloadPageState.SITE_UNAVAILABLE,
+            GeminiLiveProtocol.downloadPageState(
+                emptyList(), err, "clipto.com", "clipto.com"))
+        val next = GeminiLiveProtocol.nextDownloaderSite(
+            "mp4", setOf("clipto.com"))
+        assertTrue(next != null && !next.contains("clipto"))
+        assertTrue(GeminiLiveProtocol.downloaderSites("mp3")
+            .first().contains("vidssave"))
+        assertTrue(GeminiLiveProtocol.nextDownloaderSite(
+            "mp4",
+            setOf("clipto.com", "vidssave.com",
+                "turboscribe.ai", "notube.net")) == null)
+    }
 }

@@ -3397,6 +3397,25 @@ class GeminiLiveService : Service() {
             return ok
         }
         if (!isSoftKeyboardOpen()) return false
+        // Search submit par YouTube/TikTok keyboard khud band karte
+        // hain, lekin IME window animation mein ~300ms aur dikhta
+        // hai. Usi waqt back dabao to back app ko lagta hai aur
+        // results band ho jate hain (user report: search ke baad
+        // back press). Pehle grace wait: keyboard khud band ho
+        // jaye to back bilkul nahi; phir bhi khula ho tab ek back.
+        val graceDeadline = System.currentTimeMillis() + 600
+        while (System.currentTimeMillis() < graceDeadline &&
+            !isTaskCancelled()
+        ) {
+            sleepCancellable(100)
+            if (!isSoftKeyboardOpen()) {
+                GeminiLiveLog.log(
+                    "Keyboard khud band ho gaya (search submit), " +
+                        "back nahi dabaya",
+                )
+                return true
+            }
+        }
         val ok = GestureController.performGlobalAction(
             AccessibilityService.GLOBAL_ACTION_BACK,
         )
@@ -4643,6 +4662,18 @@ class GeminiLiveService : Service() {
                         GeminiLiveLog.log("Galat button roka: $block")
                         return block
                     }
+                    GeminiLiveProtocol.refreshTapBlock(
+                        tappedEl?.label
+                            ?: args.optString("label")
+                                .ifBlank { args.optString("expect") },
+                        snap.map { it.label },
+                        if (taskInstruction.lowercase()
+                                .contains("mp3")
+                        ) "mp3" else "mp4",
+                    )?.let { block ->
+                        GeminiLiveLog.log("Refresh loop roka: $block")
+                        return block
+                    }
                 }
             }
             // Model search/enter button khud tap kare to bhi submit
@@ -4871,7 +4902,13 @@ class GeminiLiveService : Service() {
                         if (ok) "swiped" else "swipe failed"
                     }
                 }
-                "press_back" -> GeminiLiveProtocol.pressBackBlock(taskInstruction, captureSnapshotFresh().map{it.label})
+                "press_back" -> GeminiLiveProtocol.pressBackBlock(
+                    taskInstruction.ifBlank { lastUserInstruction },
+                    captureSnapshotFresh().map { it.label },
+                    msSinceSearchSubmit =
+                        System.currentTimeMillis() - lastEnterAtMs,
+                    keyboardOpen = isSoftKeyboardOpen(),
+                )
                     ?: if (GestureController.performGlobalAction(
                             AccessibilityService.GLOBAL_ACTION_BACK,
                         )
@@ -9550,6 +9587,19 @@ class GeminiLiveService : Service() {
                     afterPreparing = sawPreparing,
                 )
                 when (state) {
+                    GeminiLiveProtocol.DownloadPageState.SITE_UNAVAILABLE -> {
+                        GeminiLiveLog.log(
+                            "Download wait: SITE UNAVAILABLE " +
+                                "host=${page.host}, refresh nahi, " +
+                                "dusri site switch",
+                        )
+                        return "SITE UNAVAILABLE: ye downloader " +
+                            "website khul nahi rahi (host=${page.host}). " +
+                            "Refresh/reload mat karo, wahi error " +
+                            "ayega. Dusri verified downloader site " +
+                            "kholo aur link wahan page ke andar " +
+                            "paste karo. Done mat bolo."
+                    }
                     GeminiLiveProtocol.DownloadPageState.AD_PAGE -> {
                         if (!adPageHandled) {
                             adPageHandled = true
@@ -11719,17 +11769,44 @@ class GeminiLiveService : Service() {
     }
     private fun downloadVideo(format: String): String {
         if (taskLink.isBlank()) { val r=copyVideoLink(); if (taskLink.isBlank()) return r }
-        val site = if (format.lowercase().contains("mp3")) "https://vidssave.com" else "https://clipto.com/media-downloader/youtube-downloader"
-        openUrl(site); sleepCancellable(1500)
-        pasteIntoField(taskLink)
-        // submit once
-        listOf("Convert","Download","Start","Get").firstOrNull{ tapLabelExact(it) }
-        // Countdown/Preparing wait + exact ready button + ad par
-        // ek back phir wahi + file verify: sab waitForDownload
-        // deterministic karta hai. "Download another video" ya
-        // app-download trap kabhi tap nahi hoga.
-        cursor?.setProcessingText("Video downloading...")
-        return waitForDownload(120, "")
+        // Ek site unavailable ho to refresh loop nahi: agli verified
+        // site khud khulegi, link wahan paste hoga. Pehle ek hi
+        // site thi aur error page par refresh hota rehta tha.
+        val tried = mutableSetOf<String>()
+        var lastResult = ""
+        for (site in GeminiLiveProtocol.downloaderSites(format)) {
+            if (isTaskCancelled()) break
+            val host = GeminiLiveProtocol.extractHost(site) ?: site
+            tried += host
+            GeminiLiveLog.log("Download site try: $site")
+            openUrl(site); sleepCancellable(1500)
+            val texts = allElementTexts() +
+                captureSnapshotFresh().map { it.label }
+            if (GeminiLiveProtocol.isSiteUnavailableText(texts)) {
+                GeminiLiveLog.log(
+                    "Download site unavailable: $host, " +
+                        "refresh nahi, agli site",
+                )
+                lastResult = "SITE UNAVAILABLE: $host"
+                continue
+            }
+            pasteIntoField(taskLink)
+            // submit once
+            listOf("Convert","Download","Start","Get")
+                .firstOrNull { tapLabelExact(it) }
+            cursor?.setProcessingText("Video downloading...")
+            val result = waitForDownload(120, "")
+            if (!result.startsWith("SITE UNAVAILABLE")) return result
+            lastResult = result
+            GeminiLiveLog.log(
+                "Download site unavailable submit ke baad: " +
+                    "$host, agli site switch",
+            )
+        }
+        return "DOWNLOAD NAHI HUA: saari downloader sites " +
+            "unavailable nikli (${tried.joinToString(", ")}), " +
+            "refresh nahi kiya. Thodi dair baad dobara try karo " +
+            "ya dusri site ka naam bata do. Last: $lastResult"
     }
     private fun solveQuiz(question: String, options: String): String {
         val snap = captureSnapshotFresh()
