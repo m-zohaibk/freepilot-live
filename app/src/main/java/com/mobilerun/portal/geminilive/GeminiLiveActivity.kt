@@ -38,6 +38,7 @@ class GeminiLiveActivity : AppCompatActivity() {
     private lateinit var showCursorBox: CompoundButton
     private lateinit var silentModeBox: CompoundButton
     private var pulseAnimator: android.animation.ObjectAnimator? = null
+    private val ringAnimators = mutableListOf<android.animation.ObjectAnimator>()
     private var orbPulseRunning = false
     private val REQ_IMPORT_MEMORY = 4712
     private val permHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -51,7 +52,7 @@ class GeminiLiveActivity : AppCompatActivity() {
     private val logListener: (String) -> Unit = { line ->
         runOnUiThread {
             appendColoredLog(line)
-            refreshStatus()
+            refreshRunningIndicator()
         }
     }
 
@@ -275,26 +276,30 @@ class GeminiLiveActivity : AppCompatActivity() {
         refreshStatus()
 
         findViewById<Button>(R.id.btn_accessibility_settings).setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
         findViewById<Button>(R.id.btn_overlay_settings).setOnClickListener {
-            startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName"),
-                ),
-            )
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName"),
+                    ),
+                )
+            }
         }
         findViewById<Button>(R.id.gemini_live_keyboard_btn)
             ?.setOnClickListener {
                 // Android baghair user tap ke keyboard switch nahi
                 // karne deta: enabled na ho to Settings, warna picker.
                 if (!FreePilotKeyboardIME.isEnabled(this)) {
-                    startActivity(
-                        android.content.Intent(
-                            Settings.ACTION_INPUT_METHOD_SETTINGS,
-                        ),
-                    )
+                    runCatching {
+                        startActivity(
+                            android.content.Intent(
+                                Settings.ACTION_INPUT_METHOD_SETTINGS,
+                            ),
+                        )
+                    }
                     Toast.makeText(
                         this,
                         "FreePilot Keyboard ON karo, phir wapas aa kar " +
@@ -317,10 +322,7 @@ class GeminiLiveActivity : AppCompatActivity() {
             .setOnClickListener {
                 if (GeminiLiveLog.running) stopLive() else onStartClicked()
             }
-        findViewById<android.widget.ImageButton>(R.id.btn_header_settings)
-            .setOnClickListener { showScreen(GeminiLiveProtocol.NavTab.MORE) }
         // Bottom nav: koi dead button nahi, sab asal sections par le jate hain.
-        // Bottom nav: bara touch area, selected highlight, sahi section.
         // Bar ScrollView ke upar hai; bringToFront taake koi layer block
         // na kare.
         findViewById<android.view.View>(R.id.bottom_nav)?.bringToFront()
@@ -360,6 +362,11 @@ class GeminiLiveActivity : AppCompatActivity() {
                 }
             }
         }
+        findViewById<android.widget.ImageButton>(R.id.btn_header_settings)
+            .setOnClickListener {
+                selectNav(GeminiLiveProtocol.NavTab.MORE)
+                showScreen(GeminiLiveProtocol.NavTab.MORE)
+            }
         navTabs.forEach { (viewId, _, tab) ->
             findViewById<android.view.View>(viewId)?.apply {
                 isClickable = true
@@ -397,11 +404,13 @@ class GeminiLiveActivity : AppCompatActivity() {
                     .start()
             }
         }
-        // Orb rings ahista saans lete hue (hamesha, halka).
+        ringAnimators.forEach { it.cancel() }
+        ringAnimators.clear()
+        // Orb rings ahista saans lete hue (sirf foreground mein).
         listOf(R.id.orb_ring_outer, R.id.orb_ring_inner)
             .forEachIndexed { i, id ->
                 findViewById<android.view.View>(id)?.let { ring ->
-                    android.animation.ObjectAnimator
+                    val anim = android.animation.ObjectAnimator
                         .ofPropertyValuesHolder(
                             ring,
                             android.animation.PropertyValuesHolder
@@ -418,6 +427,7 @@ class GeminiLiveActivity : AppCompatActivity() {
                                 android.animation.ValueAnimator.INFINITE
                             start()
                         }
+                    ringAnimators.add(anim)
                 }
             }
         startOrbPulse(running = false)
@@ -458,6 +468,8 @@ class GeminiLiveActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        ringAnimators.forEach { if (it.isPaused) it.resume() else if (!it.isRunning) it.start() }
+        pulseAnimator?.let { if (it.isPaused) it.resume() else if (!it.isRunning) it.start() }
         refreshPermStatus()
         renderMemories()
         // Settings se wapas ate hi sahi status; service bind honay tak
@@ -468,7 +480,18 @@ class GeminiLiveActivity : AppCompatActivity() {
 
     override fun onPause() {
         permHandler.removeCallbacks(permPoll)
+        ringAnimators.forEach { it.pause() }
+        pulseAnimator?.pause()
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        permHandler.removeCallbacks(permPoll)
+        ringAnimators.forEach { it.cancel() }
+        ringAnimators.clear()
+        pulseAnimator?.cancel()
+        pulseAnimator = null
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -510,7 +533,11 @@ class GeminiLiveActivity : AppCompatActivity() {
                     md + "\n\n<!-- JSON backup -->\n" + json,
                 )
             }
-            startActivity(Intent.createChooser(send, "Memory export karo"))
+            runCatching {
+                startActivity(Intent.createChooser(send, "Memory export karo"))
+            }.onFailure {
+                Toast.makeText(this, "Export share app nahi mili", Toast.LENGTH_SHORT).show()
+            }
         }
         findViewById<Button>(R.id.btn_memory_import)?.setOnClickListener {
             val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -518,7 +545,11 @@ class GeminiLiveActivity : AppCompatActivity() {
                 type = "*/*"
             }
             @Suppress("DEPRECATION")
-            startActivityForResult(pick, REQ_IMPORT_MEMORY)
+            runCatching {
+                startActivityForResult(pick, REQ_IMPORT_MEMORY)
+            }.onFailure {
+                Toast.makeText(this, "File picker nahi khul saka", Toast.LENGTH_SHORT).show()
+            }
         }
         renderMemories()
     }
@@ -592,21 +623,28 @@ class GeminiLiveActivity : AppCompatActivity() {
             .setTitle("Memory edit karo")
             .setView(box)
             .setPositiveButton("Save") { _, _ ->
-                val rest = GeminiLiveProtocol.forgetMemory(
-                    loadMemoriesUi(), memory.key,
-                )
-                val updated = GeminiLiveProtocol.upsertMemory(
-                    rest, keyField.text.toString(),
-                    detailField.text.toString(),
-                    System.currentTimeMillis(),
-                )
-                if (updated == null) {
+                val k = keyField.text.toString().trim()
+                val d = detailField.text.toString().trim()
+                if (k.isEmpty() || d.isEmpty()) {
                     Toast.makeText(
-                        this, "Private data save nahi hota",
+                        this, "Key aur detail dono zaroori hain",
                         Toast.LENGTH_SHORT,
                     ).show()
                 } else {
-                    storeMemoriesUi(updated)
+                    val rest = GeminiLiveProtocol.forgetMemory(
+                        loadMemoriesUi(), memory.key,
+                    )
+                    val updated = GeminiLiveProtocol.upsertMemory(
+                        rest, k, d, System.currentTimeMillis(),
+                    )
+                    if (updated == null) {
+                        Toast.makeText(
+                            this, "Private data save nahi hota",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    } else {
+                        storeMemoriesUi(updated)
+                    }
                 }
             }
             .setNegativeButton("Cancel", null)
@@ -622,34 +660,60 @@ class GeminiLiveActivity : AppCompatActivity() {
             return
         }
         val uri = data?.data ?: return
-        val text = runCatching {
-            contentResolver.openInputStream(uri)?.bufferedReader()
-                ?.readText()
-        }.getOrNull()
-        val imported = GeminiLiveProtocol.parseMemoryImport(text)
-            .filter {
-                !GeminiLiveProtocol.containsPrivateData(it.key) &&
-                    !GeminiLiveProtocol.containsPrivateData(it.detail)
+        Thread({
+            val maxBytes = 2 * 1024 * 1024
+            val text = runCatching {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    val buf = ByteArray(maxBytes + 1)
+                    var total = 0
+                    while (total < buf.size) {
+                        val n = input.read(buf, total, buf.size - total)
+                        if (n <= 0) break
+                        total += n
+                    }
+                    if (total > maxBytes) null else String(buf, 0, total, Charsets.UTF_8)
+                }
+            }.getOrNull()
+            val imported = GeminiLiveProtocol.parseMemoryImport(text)
+                .filter {
+                    !GeminiLiveProtocol.containsPrivateData(it.key) &&
+                        !GeminiLiveProtocol.containsPrivateData(it.detail)
+                }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (text == null) {
+                    Toast.makeText(
+                        this, "Import fail: file 2MB se bari hai ya parhi nahi gayi",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    return@runOnUiThread
+                }
+                if (imported.isEmpty()) {
+                    Toast.makeText(
+                        this, "Import fail: sahi memory JSON nahi mila",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    return@runOnUiThread
+                }
+                var merged = loadMemoriesUi()
+                var savedCount = 0
+                imported.forEach { entry ->
+                    val next = GeminiLiveProtocol.upsertMemory(
+                        merged, entry.key, entry.detail,
+                        System.currentTimeMillis(),
+                    )
+                    if (next != null) {
+                        merged = next
+                        savedCount++
+                    }
+                }
+                storeMemoriesUi(merged)
+                Toast.makeText(
+                    this, "$savedCount yaadein import ho gayin",
+                    Toast.LENGTH_SHORT,
+                ).show()
             }
-        if (imported.isEmpty()) {
-            Toast.makeText(
-                this, "Import fail: sahi memory JSON nahi mila",
-                Toast.LENGTH_SHORT,
-            ).show()
-            return
-        }
-        var merged = loadMemoriesUi()
-        imported.forEach { entry ->
-            merged = GeminiLiveProtocol.upsertMemory(
-                merged, entry.key, entry.detail,
-                System.currentTimeMillis(),
-            ) ?: merged
-        }
-        storeMemoriesUi(merged)
-        Toast.makeText(
-            this, "${imported.size} yaadein import ho gayin",
-            Toast.LENGTH_SHORT,
-        ).show()
+        }, "MemoryImport").apply { isDaemon = true }.start()
     }
 
     private fun stopLive() {
@@ -764,17 +828,22 @@ class GeminiLiveActivity : AppCompatActivity() {
             ?: id.substringAfterLast('/').substringAfterLast('.')
     }
 
-    private fun refreshStatus() {
-        refreshPermStatus()
+    private fun refreshRunningIndicator() {
         val running = GeminiLiveLog.running
-        statusView.text = if (running) {
-            "Connected • Listening — bol kar task do"
-        } else {
-            "Ready"
+        val silent = silentModeBox.isChecked
+        statusView.text = when {
+            running && silent -> "Running • Silent mode (text only)"
+            running -> "Running • Listening — bol kar task do"
+            else -> "Ready"
         }
         findViewById<android.view.View>(R.id.gemini_live_status_dot)
             ?.alpha = if (running) 1f else 0.35f
         if (running != orbPulseRunning) startOrbPulse(running)
+    }
+
+    private fun refreshStatus() {
+        refreshPermStatus()
+        refreshRunningIndicator()
     }
 
     private fun saveFields(): Boolean {
@@ -820,12 +889,14 @@ class GeminiLiveActivity : AppCompatActivity() {
                 "Overlay permission do, phir wapas aa kar Start dabao",
                 Toast.LENGTH_LONG,
             ).show()
-            startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName"),
-                ),
-            )
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName"),
+                    ),
+                )
+            }
             return
         }
         val prefs = getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE)
@@ -860,7 +931,11 @@ class GeminiLiveActivity : AppCompatActivity() {
     private fun requestProjection() {
         val mpm = getSystemService(MediaProjectionManager::class.java)
         @Suppress("DEPRECATION")
-        startActivityForResult(mpm.createScreenCaptureIntent(), REQ_PROJECTION)
+        runCatching {
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_PROJECTION)
+        }.onFailure {
+            Toast.makeText(this, "Screen capture start nahi ho saka", Toast.LENGTH_LONG).show()
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -870,7 +945,10 @@ class GeminiLiveActivity : AppCompatActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_MIC) {
-            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            val micGranted = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (micGranted) {
                 requestProjection()
             } else {
                 Toast.makeText(this, "Mic permission ke baghair Live nahi chalega",
