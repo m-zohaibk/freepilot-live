@@ -5596,4 +5596,103 @@ class GeminiLiveProtocolTest {
         assertTrue(kb.contains("Gallery/Photos"))
     }
 
+    @Test
+    fun generatedImageDownloadBeforeWhatsAppAndSearchOnce() {
+        // Generated mangi: original share band, pehle download.
+        assertTrue(GeminiLiveProtocol.wantsGeneratedImage(
+            "generated image mere WhatsApp number par bhej do"))
+        assertTrue(GeminiLiveProtocol.wantsGeneratedImage(
+            "jo image bani hai download karke WhatsApp bhej do"))
+        assertTrue(!GeminiLiveProtocol.wantsGeneratedImage(
+            "meri photo WhatsApp par bhej do"))
+        assertEquals(
+            GeminiLiveProtocol.GeneratedShareAction.BLOCK_ORIGINAL,
+            GeminiLiveProtocol.generatedShareAction(
+                true, true, null, 10L, 10L))
+        assertEquals(
+            GeminiLiveProtocol.GeneratedShareAction.DOWNLOAD_FIRST,
+            GeminiLiveProtocol.generatedShareAction(
+                false, true, null, 10L, null))
+        assertEquals(
+            GeminiLiveProtocol.GeneratedShareAction.SHARE_GENERATED,
+            GeminiLiveProtocol.generatedShareAction(
+                true, true, 11L, 10L, 10L))
+        assertEquals(
+            GeminiLiveProtocol.GeneratedShareAction.NORMAL,
+            GeminiLiveProtocol.generatedShareAction(
+                false, false, null, 10L, 10L))
+        assertTrue(GeminiLiveProtocol.isGeneratedDownload(11L, 10L, 10L))
+        assertTrue(!GeminiLiveProtocol.isGeneratedDownload(10L, 10L, 9L))
+        // Gemini download icon clickable na ho tab bhi candidate,
+        // bara prose text nahi.
+        val icon = GeminiLiveProtocol.DownloadCandidate(
+            1, "Download", null,
+            GeminiLiveProtocol.IntRect(900, 400, 1020, 520),
+            clickable = false, editable = false)
+        assertEquals(1, GeminiLiveProtocol.pickDownloadCandidate(
+            listOf(icon), 1080, 2340)?.index)
+        val prose = GeminiLiveProtocol.DownloadCandidate(
+            2, "Download", null,
+            GeminiLiveProtocol.IntRect(40, 400, 1040, 900),
+            clickable = false, editable = false)
+        assertTrue(GeminiLiveProtocol.pickDownloadCandidate(
+            listOf(prose), 1080, 2340) == null)
+        // Search ek dafa: wahi query 5s baad dobara type band,
+        // mukhtalif query jaiz, blank enter duplicate.
+        assertTrue(GeminiLiveProtocol.sameQueryRetypeBlock(
+            "Dil Ibadat", "dil ibadat", 5000) != null)
+        assertTrue(GeminiLiveProtocol.sameQueryRetypeBlock(
+            "Dil Ibadat song", "dil ibadat", 5000) == null)
+        assertTrue(GeminiLiveProtocol.sameQueryRetypeBlock(
+            "Dil Ibadat", "dil ibadat", 31000) == null)
+        assertTrue(GeminiLiveProtocol.duplicateSearchSubmit(
+            "dil ibadat", "", 1000))
+        assertTrue(GeminiLiveProtocol.duplicateSearchSubmit(
+            "dil ibadat", "Dil Ibadat", 5000))
+        assertTrue(!GeminiLiveProtocol.duplicateSearchSubmit(
+            "dil ibadat", "nayi query", 1000))
+        // Results par search bar query dikhata hai: wahi tap band.
+        assertTrue(GeminiLiveProtocol.isUrlOrSearchBarTap(
+            "Dil Ibadat", null, "dil ibadat"))
+        assertTrue(!GeminiLiveProtocol.isUrlOrSearchBarTap(
+            "Dil Ibadat official video", null, "dil ibadat"))
+        // Knowledge: generated WhatsApp ek call, original kabhi nahi.
+        val kb = GeminiLiveProtocol.selectKnowledge(
+            "Gemini generated image WhatsApp bhej do")
+        assertTrue(kb.contains("original se alag"))
+    }
+
+    @Test
+    fun checklistOnceIdentityAndPageInputPaste() {
+        val items = GeminiLiveProtocol.taskChecklist(
+            "selfie lo Gemini edit generated image WhatsApp bhej do",
+            listOf("photo le li gayi", "gemini attach prompt send ho gaya"),
+        )
+        assertTrue(items.first { it.first == "Photo" }.second)
+        assertTrue(items.first { it.first == "Gemini attach" }.second)
+        assertTrue(!items.first { it.first == "WhatsApp send" }.second)
+        assertTrue(items.size <= 5)
+        // Once identity: wahi attach/copy dobara band, dobara bolne par jaiz.
+        assertTrue(GeminiLiveProtocol.onceOnlyIdentityBlock(
+            "attach_exact_image", 1, "gemini edit karo") != null)
+        assertTrue(GeminiLiveProtocol.onceOnlyIdentityBlock(
+            "copy_video_link", 1, "link copy karo") != null)
+        assertTrue(GeminiLiveProtocol.onceOnlyIdentityBlock(
+            "attach_exact_image", 1, "dobara photo lo edit karo") == null)
+        assertTrue(GeminiLiveProtocol.onceOnlyIdentityBlock(
+            "tap_element", 3, "button dabao") == null)
+        // Page input: focused URL bar haar jata hai, andar wala input jeet-ta hai.
+        val urlBar = GeminiLiveProtocol.InputCandidate(
+            1, "clipto.com", "com.android.chrome:id/url_bar",
+            GeminiLiveProtocol.IntRect(100, 80, 900, 180),
+            editable = true, focused = true, visible = true, enabled = true)
+        val pageInput = GeminiLiveProtocol.InputCandidate(
+            2, "Paste video link here", null,
+            GeminiLiveProtocol.IntRect(60, 600, 1020, 720),
+            editable = true, focused = false, visible = true, enabled = true)
+        assertEquals(2, GeminiLiveProtocol.pickPageInput(
+            listOf(urlBar, pageInput))?.index)
+        assertTrue(GeminiLiveProtocol.pickPageInput(
+            listOf(urlBar)) == null)
+    }
 }

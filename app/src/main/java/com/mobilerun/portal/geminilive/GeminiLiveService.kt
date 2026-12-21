@@ -224,7 +224,42 @@ class GeminiLiveService : Service() {
     private fun setTaskActive(active: Boolean) {
         taskActive = active
         cursor?.setWorking(active)
-        if (!active) cursor?.setProcessingText(null)
+        if (!active) {
+            cursor?.setProcessingText(null)
+            cursor?.setChecklist(emptyList())
+        } else {
+            updateCursorChecklist()
+        }
+    }
+
+    /**
+     * Cursor checklist identity state se: photo/link/attach/generated
+     * ho chuka ho to tick, baqi pending loading. Task memory yahi
+     * hai, repeat isi se rukta hai.
+     */
+    private fun updateCursorChecklist() {
+        if (!taskActive) return
+        val marks = checkpoints.toMutableList()
+        if (photoCountThisTask > 0 || capturedImage != null) {
+            marks += "photo le li gayi"
+        }
+        if (geminiEditSentAtMs > 0) marks += "gemini attach prompt send ho gaya"
+        if (generatedImage != null) marks += "generated image download ho gayi"
+        if (taskLink.isNotBlank()) marks += "link copy ho gaya"
+        val items = GeminiLiveProtocol.taskChecklist(
+            taskInstruction.ifBlank { lastUserInstruction }, marks,
+        )
+        cursor?.setChecklist(items)
+        if (items.isNotEmpty()) {
+            GeminiLiveLog.log(
+                "Checklist: " + items.joinToString(" | ") {
+                    (if (it.second) "done:" else "pending:") + it.first
+                } + " identity photoId=${capturedImage?.id} " +
+                    "originalId=$originalImageId " +
+                    "generatedId=${generatedImage?.id} " +
+                    "link=${taskLink.isNotBlank()}",
+            )
+        }
     }
 
     /** Cursor processing text asal kaam ke hisaab se badlo. */
@@ -236,6 +271,7 @@ class GeminiLiveService : Service() {
             taskInstruction, toolName, toolArg,
         )
         cursor?.setProcessingText(text)
+        updateCursorChecklist()
     }
     // Watchdog/screen-push sirf action task par; sawal-jawab par nahi.
     @Volatile private var actionTaskActive = false
@@ -288,6 +324,19 @@ class GeminiLiveService : Service() {
     @Volatile private var capturedImage:
         GeminiLiveProtocol.ImageRecord? = null
     @Volatile private var capturedImageAtMs = 0L
+    // Gemini edit pending: original id yaad, generated alag. Share par
+    // original kabhi generated ki jagah nahi jayegi. Task reset se
+    // nahi mitta (naya hukum "generated WhatsApp bhej do" alag task
+    // ban sakta hai), sirf nayi edit/photo par badalta hai.
+    @Volatile private var originalImageId: Long? = null
+    @Volatile private var geminiEditSentAtMs = 0L
+    @Volatile private var generatedImage:
+        GeminiLiveProtocol.ImageRecord? = null
+    @Volatile private var generatedImageAtMs = 0L
+    // Link copy ek dafa identity: task reset par bhi yaad, wahi
+    // link dobara copy nahi hoga.
+    @Volatile private var lastCopiedLink = ""
+    @Volatile private var lastCopiedLinkAtMs = 0L
     @Volatile private var lastPhotoTakenAtMs = 0L
     // Shutter cooldown task reset se nahi mitta: reset par count 0
     // ho kar dobara photo ho jati thi (multiple captures).
@@ -1207,7 +1256,19 @@ class GeminiLiveService : Service() {
                             call.name, call.args.toString(),
                             siteHostBefore,
                         )
-                        val workflowBlock = if (perSiteAllows) null else
+                        val onceBlock = GeminiLiveProtocol
+                            .onceOnlyIdentityBlock(
+                                call.name,
+                                signatureSuccessCounts[sig] ?: 0,
+                                taskInstruction,
+                            )
+                        val workflowBlock = if (onceBlock != null) {
+                            GeminiLiveLog.log(
+                                "Identity loop breaker: ${call.name} " +
+                                    "wahi identity dobara roka",
+                            )
+                            onceBlock
+                        } else if (perSiteAllows) null else
                             GeminiLiveProtocol.workflowRepeatBlock(
                                 call.name, call.args.toString(),
                                 checkpoints,
@@ -1300,6 +1361,7 @@ class GeminiLiveService : Service() {
                                     "Checkpoint: $cp | HO CHUKA: " +
                                         checkpoints.joinToString("; "),
                                 )
+                                updateCursorChecklist()
                             }
                             updateSiteWorkflow(
                                 call.name, call.args, siteHostBefore,
@@ -3346,6 +3408,38 @@ class GeminiLiveService : Service() {
         return closed
     }
 
+    /**
+     * Search submit ke baad code khud keyboard band karke results
+     * settle honay ka wait karta hai, tab tool return hota hai.
+     * Pehle tool foran return ho jata tha, model purani suggestions
+     * screen par URL/search bar click kar deta tha aur 5s baad
+     * wahi query dobara type kar deta tha.
+     */
+    private fun waitSearchSettle(query: String) {
+        hideKeyboardIfOpen()
+        val started = System.currentTimeMillis()
+        var lastHash = screenHash()
+        var stableSince = started
+        while (System.currentTimeMillis() - started < 5000 &&
+            !isTaskCancelled()
+        ) {
+            sleepCancellable(250)
+            val h = screenHash()
+            if (h != lastHash) {
+                lastHash = h
+                stableSince = System.currentTimeMillis()
+            }
+            val elapsed = System.currentTimeMillis() - started
+            val stableFor = System.currentTimeMillis() - stableSince
+            if (elapsed >= 1000 && stableFor >= 750) break
+        }
+        GeminiLiveLog.log(
+            "Search settle: query='$query' " +
+                "${System.currentTimeMillis() - started}ms wait, " +
+                "results screen stable",
+        )
+    }
+
     private fun deterministicPlayAfterSearch(
         typedText: String, searchSubmitted: Boolean = false,
     ): String {
@@ -3747,7 +3841,7 @@ class GeminiLiveService : Service() {
         } else {
             question.trim() + "\n\nBol kar jawab do."
         }
-        val shown = answerBox?.show("Sawal", body, 60) == true
+        val shown = answerBox?.show("Sawal", body, 16) == true
         GeminiLiveLog.log(
             "Ask user box: shown=$shown ${question.take(120)}")
         if (!shown) return "SAWAL BOX DISPLAY NAHI HUA: overlay " +
@@ -4551,15 +4645,64 @@ class GeminiLiveService : Service() {
                     }
                 }
             }
+            // Model search/enter button khud tap kare to bhi submit
+            // record karo, warna URL tap + retype guard ko pata hi
+            // nahi chalta tha ke search ho chuki hai. Dobara search
+            // button bhi roka.
+            if (name in setOf("tap_element", "tap_by_label", "tap")) {
+                val targetLabel = args.optString("label")
+                    .ifBlank { args.optString("expect") }
+                val elLabel = snapOnce.firstOrNull {
+                    it.index == args.optInt("index", -1)
+                }?.label.orEmpty()
+                val searchBtn = listOf(targetLabel, elLabel).any {
+                    it.trim().lowercase() in setOf(
+                        "search", "enter", "go", "search button",
+                    )
+                }
+                if (searchBtn) {
+                    val fieldText = snapOnce.firstOrNull {
+                        it.node.nodeInfo.isEditable &&
+                            it.label.isNotBlank()
+                    }?.label?.trim().orEmpty()
+                    val since = System.currentTimeMillis() - lastEnterAtMs
+                    if (GeminiLiveProtocol.duplicateSearchSubmit(
+                            lastEnterText, fieldText, since,
+                        )
+                    ) {
+                        GeminiLiveLog.log(
+                            "Search button dobara roka: submit ke " +
+                                "${since}ms baad",
+                        )
+                        return "SEARCH DOBARA ROKA: '$lastEnterText' " +
+                            "search submit ho chuki hai. Results ka " +
+                            "wait karo, URL/search par dobara tap ya " +
+                            "wahi query type mat karo."
+                    }
+                    if (fieldText.isNotBlank()) {
+                        lastEnterText = fieldText
+                        lastEnterAtMs = System.currentTimeMillis()
+                        GeminiLiveLog.log(
+                            "Search button tap record: query='$fieldText'",
+                        )
+                    }
+                }
+            }
             // Search submit ke foran baad URL/search bar par tap
             // wahi second mein purana chakkar hai: roko, results
             // ka wait / deterministic play khud hoga.
             if (name in setOf("tap_element", "tap_by_label", "tap")) {
                 val tappedEl = snapOnce.firstOrNull {
                     it.index == args.optInt("index", -1)
+                } ?: GeminiLiveProtocol.resolveLabel(
+                    args.optString("label"), summaries(snapOnce),
+                )?.let { t ->
+                    snapOnce.firstOrNull { it.index == t.index }
                 } ?: snapOnce.firstOrNull {
                     it.label.equals(
                         args.optString("label"), ignoreCase = true,
+                    ) || it.label.equals(
+                        args.optString("expect"), ignoreCase = true,
                     )
                 } ?: if (name == "tap") {
                     // Coordinate (mouse) tap: point ke neeche sab se
@@ -4587,6 +4730,13 @@ class GeminiLiveService : Service() {
                         GeminiLiveProtocol.isUrlOrSearchBarTap(
                             tappedEl.label,
                             tappedEl.node.nodeInfo.viewIdResourceName,
+                            lastEnterText,
+                        ) ||
+                        args.optString("label").equals(
+                            lastEnterText, ignoreCase = true,
+                        ) ||
+                        args.optString("expect").equals(
+                            lastEnterText, ignoreCase = true,
                         ))
                 ) {
                     GeminiLiveLog.log(
@@ -4669,7 +4819,10 @@ class GeminiLiveService : Service() {
                     )
                     if (ok) "tapped" else "tap failed (gesture cancelled)"
                 }
-                "type_text" -> GeminiLiveProtocol.retypeBlock(taskInstruction, args.optString("text"), currentPackage(), playSearchSubmittedAtMs>0)
+                "type_text" -> GeminiLiveProtocol.sameQueryRetypeBlock(
+                    args.optString("text"), lastEnterText,
+                    System.currentTimeMillis() - lastEnterAtMs,
+                ) ?: GeminiLiveProtocol.retypeBlock(taskInstruction, args.optString("text"), currentPackage(), playSearchSubmittedAtMs>0)
                     ?: typeText(
                     args.optString("text"),
                     if (args.has("submit")) args.optBoolean("submit") else null,
@@ -4789,7 +4942,10 @@ class GeminiLiveService : Service() {
                 "flashlight" -> setFlashlight(args.optBoolean("on", true))
                 "clipboard_set" -> clipboardSet(args.optString("text"))
                 "clipboard_get" -> clipboardGet()
-                "paste" -> pasteIntoField(args.optString("text"))
+                "paste" -> GeminiLiveProtocol.sameQueryRetypeBlock(
+                    args.optString("text"), lastEnterText,
+                    System.currentTimeMillis() - lastEnterAtMs,
+                ) ?: pasteIntoField(args.optString("text"))
                 "select_all" -> selectAllInField()
                 "copy_selection" -> fieldAction(
                     AccessibilityNodeInfo.ACTION_COPY, "copy selection",
@@ -7066,7 +7222,10 @@ class GeminiLiveService : Service() {
         val textToSubmit = expectedText?.trim()?.takeIf { it.isNotEmpty() }
             ?: focusedText.orEmpty()
         val now = System.currentTimeMillis()
-        if (GeminiLiveProtocol.isDuplicateSubmit(
+        if ((normalized == "search" || normalized == "go") &&
+            GeminiLiveProtocol.duplicateSearchSubmit(
+                lastEnterText, textToSubmit, now - lastEnterAtMs,
+            ) || GeminiLiveProtocol.isDuplicateSubmit(
                 lastEnterText, textToSubmit, now - lastEnterAtMs,
             )
         ) {
@@ -7116,8 +7275,11 @@ class GeminiLiveService : Service() {
         }
         val changed = waitForScreenChange(before, 450)
         if (method != null) {
-            lastEnterText = textToSubmit
+            if (textToSubmit.isNotBlank()) lastEnterText = textToSubmit
             lastEnterAtMs = System.currentTimeMillis()
+            if (normalized == "search" || normalized == "go") {
+                waitSearchSettle(lastEnterText)
+            }
         }
         GeminiLiveLog.log(
             "Press enter ($normalized) method=${method ?: "fail"} screenChanged=$changed",
@@ -7367,6 +7529,8 @@ class GeminiLiveService : Service() {
         }.getOrDefault("")
         Regex("""https?://[^\s"'\\]+""").find(text)?.value?.let { url ->
             taskLink = url
+            lastCopiedLink = url
+            lastCopiedLinkAtMs = System.currentTimeMillis()
             GeminiLiveLog.log("Captured clipboard URL into taskLink: ${url.take(80)}")
         }
         GeminiLiveLog.log("Tool clipboard_get: ${text.length} chars")
@@ -7476,6 +7640,73 @@ class GeminiLiveService : Service() {
             GeminiLiveLog.log(
                 "Paste target URL bar tha, page input dhund raha hun")
             node = null
+        }
+        // Video link downloading page ke ANDAR paste hoga, top URL
+        // bar mein kabhi nahi. Focus URL bar par ho tab bhi page
+        // input hi target; na mile to scroll karke dhundo, phir bhi
+        // na mile to paste roko (URL bar wala ghalat paste nahi).
+        val pasteIsLink = effectiveText.contains("http") ||
+            (effectiveText.isBlank() && taskLink.isNotBlank())
+        if (pasteIsLink && GeminiLiveProtocol.isBrowserPackage(
+                currentPackage(),
+            ) && !taskInstruction.lowercase().contains("address bar")
+        ) {
+            var pageEl: SnapshotElement? = null
+            repeat(3) { attempt ->
+                val snap = captureSnapshotFresh()
+                val pick = GeminiLiveProtocol.pickPageInput(
+                    snap.map {
+                        GeminiLiveProtocol.InputCandidate(
+                            index = it.index,
+                            label = it.label,
+                            viewId = it.node.nodeInfo.viewIdResourceName,
+                            rect = it.intRect(),
+                            editable = it.node.nodeInfo.isEditable,
+                            focused = it.node.nodeInfo.isFocused,
+                            visible = it.node.nodeInfo.isVisibleToUser,
+                            enabled = it.node.nodeInfo.isEnabled,
+                        )
+                    },
+                )
+                pageEl = pick?.let { pk ->
+                    snap.firstOrNull { it.index == pk.index }
+                }
+                if (pageEl == null && attempt < 2) {
+                    GeminiLiveLog.log(
+                        "Page input nahi mila, scroll karke dhund raha hun",
+                    )
+                    runCatching { scrollTool("down", -1, "chhota") }
+                    sleepCancellable(600)
+                }
+            }
+            if (pageEl == null) {
+                return "PASTE ROKA: downloading page ke andar link " +
+                    "wala input nahi mila, top URL bar mein paste " +
+                    "nahi karna. Page scroll karke input dhundo, " +
+                    "phir paste karo."
+            }
+            GeminiLiveLog.log(
+                "Paste page input exact: index=${pageEl!!.index} " +
+                    "'${pageEl!!.label}' (URL bar nahi)",
+            )
+            cursor?.moveToAndPulse(
+                pageEl!!.node.rect.centerX(),
+                pageEl!!.node.rect.centerY(),
+            )
+            runCatching {
+                pageEl!!.node.nodeInfo.performAction(
+                    AccessibilityNodeInfo.ACTION_FOCUS,
+                )
+            }
+            sleepCancellable(200)
+            node = focusedEditable(service)
+                ?.takeIf {
+                    !GeminiLiveProtocol.isBrowserUrlBar(
+                        it.text?.toString().orEmpty() + " " +
+                            (it.hintText?.toString().orEmpty()),
+                        it.viewIdResourceName,
+                    )
+                } ?: pageEl!!.node.nodeInfo
         }
         handlePastePermission()
         if (node == null) {
@@ -9686,11 +9917,23 @@ class GeminiLiveService : Service() {
             }
         }
         val newTs = latestImageTimestamp()
-        val downloaded = (newTs ?: 0) > (beforeTs ?: 0)
-        if (downloaded) {
-            GeminiLiveProtocol.pickCapturedImage(
-                beforeId, latestImageRecords(),
-            )?.let { rememberCapturedImage(it, "download_current_image") }
+        val newRecord = GeminiLiveProtocol.pickCapturedImage(
+            beforeId, latestImageRecords(),
+        )
+        // Sirf timestamp nahi: nayi id original se bhi alag ho.
+        // Pehle download original par overwrite ho jata tha aur
+        // pehchan kho jati thi ke konsi generated hai.
+        val downloaded = (newTs ?: 0) > (beforeTs ?: 0) &&
+            GeminiLiveProtocol.isGeneratedDownload(
+                newRecord?.id, originalImageId, beforeId,
+            )
+        if (downloaded && newRecord != null) {
+            generatedImage = newRecord
+            generatedImageAtMs = System.currentTimeMillis()
+            GeminiLiveLog.log(
+                "Generated image download verify: ${newRecord.name} " +
+                    "id=${newRecord.id} originalId=$originalImageId",
+            )
         }
         GeminiLiveLog.log(
             "Tool download_current_image: attempts=$attempts " +
@@ -9698,8 +9941,10 @@ class GeminiLiveService : Service() {
         )
         return when {
             downloaded ->
-                "IMAGE DOWNLOAD HO GAYI (verified, gallery mein nayi image hai). " +
-                    "Share kaha ho to ab share_latest_image call karo."
+                "GENERATED IMAGE DOWNLOAD HO GAYI (verified, nayi id=" +
+                    "${generatedImage?.id}, original se alag). Share kaha " +
+                    "ho to ab share_latest_image wahi generated file " +
+                    "bhejega, original nahi."
             verified ->
                 "Download button tap kiya, screen badli lekin gallery mein " +
                     "nayi image verify nahi hui. Ek dafa phir " +
@@ -9966,10 +10211,182 @@ class GeminiLiveService : Service() {
             "Gemini finish: attached=$attached typed=$typed " +
                 "send=$sent retry=$sent2 stillThere=$stillThere",
         )
+        // Edit bhej diya: ab generated pending hai. Original id band
+        // kar do taake share par wahi purani photo na chali jaye.
+        originalImageId = capturedImage?.id
+        geminiEditSentAtMs = System.currentTimeMillis()
+        generatedImage = null
+        generatedImageAtMs = 0L
+        GeminiLiveLog.log(
+            "Gemini edit pending: originalId=$originalImageId, " +
+                "generated download verify hue baghair share band",
+        )
         return "GEMINI ATTACH+PROMPT+SEND HO GAYA: preview verify, " +
             "prompt type/paste verify, send=$sent" +
             (if (sent2.isNotBlank()) " retry=$sent2" else "") +
             ". Result ka wait karo, download_current_image se verify karo."
+    }
+
+
+    /**
+     * Generated image pehle Gemini se download+verify, phir share.
+     * Pehle model seedha share_latest_image call kar deta tha aur
+     * code original captured photo bhej deta tha, download hota hi
+     * nahi tha. Ab ye chain code khud chalata hai: Gemini samne
+     * lao, generation ka wait, download button, nayi MediaStore id
+     * original se alag verify. Fail ho to share band, original
+     * kabhi nahi jayegi.
+     */
+    private fun ensureGeneratedDownloaded(): String? {
+        generatedImage?.takeIf { it.id != originalImageId }?.let {
+            return null
+        }
+        // User/model pehle hi download kar chuka ho: edit bhejne ke
+        // baad ki sab se nayi asal image, original se alag, wahi
+        // generated hai.
+        if (geminiEditSentAtMs > 0) {
+            val newest = GeminiLiveProtocol.newestRealImageRecord(
+                latestImageRecords(),
+            )
+            if (newest != null && newest.id != originalImageId &&
+                newest.dateAddedSec * 1000L >= geminiEditSentAtMs - 5000
+            ) {
+                generatedImage = newest
+                generatedImageAtMs = System.currentTimeMillis()
+                GeminiLiveLog.log(
+                    "Generated pehle se downloaded mili: ${newest.name} " +
+                        "id=${newest.id}",
+                )
+                return null
+            }
+        }
+        val pkgNow = currentPackage()?.lowercase().orEmpty()
+        if (!pkgNow.contains("bard") &&
+            !pkgNow.contains("googlequicksearchbox") &&
+            !pkgNow.contains("chatgpt")
+        ) {
+            GeminiLiveLog.log(
+                "Generated download: Gemini samne nahi ($pkgNow), khol raha hun",
+            )
+            openApp("Gemini")
+            sleepCancellable(1500)
+        }
+        cursor?.setProcessingText("Image downloading...")
+        val deadline = System.currentTimeMillis() + 45_000
+        var lastResult = ""
+        while (System.currentTimeMillis() < deadline && !isTaskCancelled()) {
+            lastActivityMs = System.currentTimeMillis()
+            lastResult = downloadCurrentImage()
+            if (generatedImage != null &&
+                generatedImage!!.id != originalImageId
+            ) {
+                GeminiLiveLog.log(
+                    "Generated download chain OK: id=${generatedImage!!.id}",
+                )
+                return null
+            }
+            // Generation chal rahi ho sakti hai: wait karke dobara
+            // download button dekho, original share kabhi nahi.
+            sleepCancellable(2500)
+        }
+        GeminiLiveLog.log(
+            "Generated download chain fail: $lastResult",
+        )
+        return "GENERATED IMAGE DOWNLOAD NAHI HUI, SHARE ROKA: " +
+            "original photo generated ki jagah nahi bhejni. Gemini " +
+            "mein image ban jaye to download button dabao, phir " +
+            "share_latest_image dobara. Last: $lastResult"
+    }
+
+    /**
+     * WhatsApp share preview par send code khud dabata hai jab exact
+     * number jid se chat khuli ho (jid hi recipient proof hai, screen
+     * par number dikhna zaroori nahi). Number na ho to "Message
+     * yourself" self-chat chunta hai. Ek hi tap, dobara nahi.
+     */
+    private fun finishWhatsAppShare(exactNumber: String): String {
+        if (exactNumber.isBlank()) {
+            val deadline = System.currentTimeMillis() + 6000
+            var picked = false
+            while (System.currentTimeMillis() < deadline && !picked) {
+                val snap = runCatching { captureSnapshotFresh() }
+                    .getOrDefault(emptyList())
+                val self = snap.firstOrNull { el ->
+                    val l = el.label.trim().lowercase()
+                    l.contains("message yourself") || l.endsWith("(you)")
+                }
+                if (self != null) {
+                    GeminiLiveLog.log(
+                        "WhatsApp self-chat select: '${self.label}'",
+                    )
+                    performTap(self, false, "WhatsApp self chat")
+                    picked = true
+                    sleepCancellable(1200)
+                } else {
+                    sleepCancellable(500)
+                }
+            }
+            if (!picked) {
+                return "WHATSAPP PREVIEW KHULA: exact number nahi mila " +
+                    "aur self-chat bhi nahi dikhi, random contact ko " +
+                    "send nahi kiya. Sahi chat khud chuno phir tap_send."
+            }
+        }
+        val deadline = System.currentTimeMillis() + 8000
+        while (System.currentTimeMillis() < deadline && !isTaskCancelled()) {
+            val snap = runCatching { captureSnapshotFresh() }
+                .getOrDefault(emptyList())
+            val pick = GeminiLiveProtocol.pickSendCandidate(
+                snap.map {
+                    GeminiLiveProtocol.SendCandidate(
+                        index = it.index,
+                        label = it.label,
+                        viewId = it.node.nodeInfo.viewIdResourceName,
+                        rect = it.intRect(),
+                        clickable = it.node.nodeInfo.isClickable,
+                        editable = it.node.nodeInfo.isEditable,
+                    )
+                },
+                null,
+            )
+            if (pick != null) {
+                val el = snap.first { it.index == pick.index }
+                val before = screenHash()
+                val rect = effectiveRect(el)
+                cursor?.moveToAndPulse(rect.centerX(), rect.centerY())
+                var ok = runCatching {
+                    el.node.nodeInfo.performAction(
+                        AccessibilityNodeInfo.ACTION_CLICK,
+                    )
+                }.getOrDefault(false)
+                if (!ok) {
+                    ok = dispatchGestureAwait(
+                        rect.centerX(), rect.centerY(),
+                        rect.centerX(), rect.centerY(),
+                        GeminiLiveProtocol.TAP_DURATION_MS,
+                    )
+                }
+                val changed = waitForScreenChange(before, 1500)
+                GeminiLiveLog.log(
+                    "WhatsApp generated send: ok=$ok changed=$changed " +
+                        "number=...${exactNumber.takeLast(4)}",
+                )
+                return if (ok && changed) {
+                    "GENERATED IMAGE WHATSAPP PAR BHEJ DI (exact file " +
+                        "id=${generatedImage?.id}, send verify screen " +
+                        "badli). Done bolo."
+                } else if (ok) {
+                    "WhatsApp send tap ho gaya, screen verify karo, " +
+                        "dobara tap mat karo."
+                } else {
+                    "WhatsApp send tap fail, preview screen par hai, " +
+                        "tap_send ek dafa try karo."
+                }
+            }
+            sleepCancellable(500)
+        }
+        return "WHATSAPP PREVIEW KHULA lekin send button nahi mila, " +
+            "fresh screen dekh kar tap_send karo, dobara share mat karo."
     }
 
     private fun shareLatestImage(
@@ -9985,6 +10402,57 @@ class GeminiLiveService : Service() {
                 taskInstruction.ifBlank { lastUserInstruction }, text,
             )
         } else text
+        // Generated share deterministic: Gemini edit pending ho ya
+        // user generated mange, pehle download+verify, phir wahi
+        // file. Original captured photo is raste se kabhi nahi.
+        val instrAll = taskInstruction.ifBlank { lastUserInstruction }
+        // Attach ek dafa identity: wahi photo Gemini bhej chuki ho
+        // to dobara attach/photo nahi, generated download/share agla.
+        if (isAiApp && geminiEditSentAtMs > 0 &&
+            System.currentTimeMillis() - geminiEditSentAtMs < 1_800_000L &&
+            originalImageId != null &&
+            capturedImage?.id == originalImageId &&
+            !instrAll.lowercase().let {
+                it.contains("dobara") || it.contains("again") ||
+                    it.contains("nayi photo")
+            }
+        ) {
+            GeminiLiveLog.log(
+                "Attach identity loop breaker: photo id=" +
+                    "$originalImageId pehle Gemini ja chuki",
+            )
+            return "ATTACH HO CHUKA HAI: wahi photo Gemini bhej di " +
+                "thi, dobara attach/photo mat lo. Result ban jaye " +
+                "to download_current_image ya share_latest_image se " +
+                "generated bhejo."
+        }
+        val wantsGenerated = !isAiApp && !exactPhotoOnly &&
+            GeminiLiveProtocol.wantsGeneratedImage(instrAll, text)
+        val editPending = !isAiApp && !exactPhotoOnly &&
+            geminiEditSentAtMs > 0 &&
+            System.currentTimeMillis() - geminiEditSentAtMs < 1_800_000L &&
+            (instrAll.lowercase().let {
+                it.contains("whatsapp") || it.contains("bhej") ||
+                    it.contains("send") || it.contains("share") ||
+                    it.contains("download")
+            })
+        var forcedGenerated: Pair<Uri, String>? = null
+        if (wantsGenerated || editPending) {
+            ensureGeneratedDownloaded()?.let { return it }
+            val gen = generatedImage
+            if (gen == null || gen.id == originalImageId) {
+                return "SHARE ROKA: generated image verify nahi hui, " +
+                    "original photo nahi bhejni."
+            }
+            forcedGenerated = android.content.ContentUris
+                .withAppendedId(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, gen.id,
+                ) to gen.name
+            GeminiLiveLog.log(
+                "Share generated exact: ${gen.name} id=${gen.id} " +
+                    "originalId=$originalImageId app=$app",
+            )
+        }
         // attach_exact_image: asal captured photo hi jayegi,
         // baad ki downloaded file/screenshot uski jagah nahi.
         val useDownloaded = !exactPhotoOnly &&
@@ -10006,7 +10474,11 @@ class GeminiLiveService : Service() {
         val uri: Uri
         val name: String
         val mime: String
-        if (useDownloaded) {
+        if (forcedGenerated != null) {
+            uri = forcedGenerated.first
+            name = forcedGenerated.second
+            mime = "image/*"
+        } else if (useDownloaded) {
             uri = downloadedFileUri!!
             name = downloadedFileName
             mime = downloadedFileMime
@@ -10082,12 +10554,14 @@ class GeminiLiveService : Service() {
                     )
                 }
                 // WhatsApp exact number (incl. WhatsApp Business): jid se seedha usi chat mein.
+                var whatsappNumber = ""
                 if (resolvedPkg == "com.whatsapp" || resolvedPkg == "com.whatsapp.w4b") {
                     val number = to.ifBlank {
                         GeminiLiveProtocol.extractPhoneDigits(
                             taskInstruction,
                         ).firstOrNull() ?: ""
                     }
+                    whatsappNumber = number
                     GeminiLiveProtocol.whatsappJid(number)?.let { jid ->
                         send.putExtra("jid", jid)
                         GeminiLiveLog.log(
@@ -10119,6 +10593,15 @@ class GeminiLiveService : Service() {
                     "Tool share/attach direct: app=$app pkg=$resolvedPkg " +
                         "file=$name to=${to.take(24)} previewVisible=$attachedVisible",
                 )
+                // Generated WhatsApp: preview par send bhi code khud,
+                // model ke tap_send bharosay nahi (wahi original bhej
+                // deta tha / atak jata tha).
+                if (forcedGenerated != null &&
+                    (resolvedPkg == "com.whatsapp" ||
+                        resolvedPkg == "com.whatsapp.w4b")
+                ) {
+                    return finishWhatsAppShare(whatsappNumber)
+                }
                 if (attachedVisible ||
                     (resolvedPkg != "com.google.android.apps.bard" &&
                         resolvedPkg != "com.google.android.googlequicksearchbox" &&
@@ -10969,7 +11452,7 @@ class GeminiLiveService : Service() {
         lastAnswerText = text.trim()
         val shown = answerBox?.show(
             lastAnswerTitle, lastAnswerText,
-            15,
+            13,
         ) == true
         GeminiLiveLog.log(
             "Answer box dikhaya: shown=$shown title='$lastAnswerTitle' " +
@@ -11198,6 +11681,25 @@ class GeminiLiveService : Service() {
     }
     private fun copyVideoLink(): String {
         if (taskLink.isNotBlank()) return "LINK PEHLE SE COPY HAI: $taskLink dobara copy mat karo, agla step karo."
+        if (lastCopiedLink.isNotBlank() &&
+            System.currentTimeMillis() - lastCopiedLinkAtMs < 1_800_000L
+        ) {
+            val clip = runCatching {
+                getSystemService(ClipboardManager::class.java)
+                    ?.primaryClip?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)?.coerceToText(this)?.toString()
+                    .orEmpty()
+            }.getOrDefault("")
+            if (clip.contains(lastCopiedLink)) {
+                taskLink = lastCopiedLink
+                GeminiLiveLog.log(
+                    "Link copy identity: pehle wala link yaad hai, " +
+                        "dobara copy nahi",
+                )
+                return "LINK PEHLE SE COPY HAI (yaad se): $taskLink " +
+                    "dobara copy mat karo, agla step karo."
+            }
+        }
         // Share button, phir exact Copy link (Quick Share kabhi nahi), sheet scroll karke bhi.
         if (!tapLabelExact("Share")) return "Share button nahi mila, fresh screen dekho"
         repeat(4) {

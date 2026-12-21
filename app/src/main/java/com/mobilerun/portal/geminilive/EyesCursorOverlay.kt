@@ -38,7 +38,7 @@ class EyesCursorOverlay(private val context: Context) {
 
     /** View size; arrow tip sits at (tipOffsetX, tipOffsetY) inside the window. */
     private val viewWidthPx = dp(360f).toInt()
-    private val viewHeightPx = dp(124f).toInt()
+    private val viewHeightPx = dp(220f).toInt()
     private val tipOffsetX = dp(155f)
     private val tipOffsetY = dp(44f)
 
@@ -60,6 +60,19 @@ class EyesCursorOverlay(private val context: Context) {
     private var blinkRunnable: Runnable? = null
     @Volatile private var working = false
     @Volatile private var processingText: String? = null
+    @Volatile private var checklist: List<Pair<String, Boolean>> =
+        emptyList()
+
+    /** Cursor ke sath chhoti checklist: done tick, pending loading. */
+    fun setChecklist(items: List<Pair<String, Boolean>>) {
+        val clean = items.take(5)
+        if (checklist == clean) return
+        checklist = clean
+        mainHandler.post {
+            ensureWorkAnimator()
+            view?.invalidate()
+        }
+    }
 
     /** Cursor ke sath chhota processing/status badge; null = gayab. */
     fun setProcessingText(text: String?) {
@@ -80,7 +93,8 @@ class EyesCursorOverlay(private val context: Context) {
     @Volatile private var pendingLatch: CountDownLatch? = null
 
     private fun ensureWorkAnimator() {
-        val needAnim = (working || processingText != null) && view != null
+        val needAnim = (working || processingText != null ||
+            checklist.any { !it.second }) && view != null
         if (needAnim && workAnimator == null) {
             workAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
                 duration = 900
@@ -451,6 +465,22 @@ class EyesCursorOverlay(private val context: Context) {
             textSize = dp(12.5f)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
         }
+        private val checkText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = dp(11f)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        private val checkDonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(46, 230, 168)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2f)
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val checkPendingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(160, 255, 255, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1.6f)
+        }
         private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(0, 229, 255)
             style = Paint.Style.STROKE
@@ -562,6 +592,67 @@ class EyesCursorOverlay(private val context: Context) {
                     top + pillH / 2 - (pillText.descent() +
                         pillText.ascent()) / 2,
                     pillText,
+                )
+            }
+            drawChecklist(canvas)
+        }
+
+        private fun drawChecklist(canvas: Canvas) {
+            val items = checklist
+            if (items.isEmpty()) return
+            val rowH = dp(19f)
+            val cardW = dp(168f)
+            val cardH = rowH * items.size + dp(10f)
+            val dm = context.resources.displayMetrics
+            val rightX = tipOffsetX + dp(42f)
+            val left = if (tipX + dp(42f) + cardW > dm.widthPixels) {
+                (tipOffsetX - dp(10f) - cardW).coerceAtLeast(dp(2f))
+            } else rightX
+            var top = tipOffsetY + dp(38f)
+            if (tipY + dp(38f) + cardH > dm.heightPixels) {
+                top = (tipOffsetY - cardH - dp(6f)).coerceAtLeast(dp(2f))
+            }
+            val rect = android.graphics.RectF(
+                left, top, left + cardW, top + cardH,
+            )
+            canvas.drawRoundRect(rect, dp(12f), dp(12f), pillPaint)
+            canvas.drawRoundRect(rect, dp(12f), dp(12f), pillStroke)
+            val firstPending = items.indexOfFirst { !it.second }
+            items.forEachIndexed { i, (label, done) ->
+                val cy = top + dp(5f) + rowH * i + rowH / 2
+                val cx = left + dp(14f)
+                when {
+                    done -> {
+                        // Tick
+                        canvas.drawLine(
+                            cx - dp(4f), cy, cx - dp(1f), cy + dp(3.5f),
+                            checkDonePaint,
+                        )
+                        canvas.drawLine(
+                            cx - dp(1f), cy + dp(3.5f),
+                            cx + dp(5f), cy - dp(4f), checkDonePaint,
+                        )
+                    }
+                    i == firstPending -> {
+                        // Animated loading arc: ye step chal raha hai.
+                        val arc = android.graphics.RectF(
+                            cx - dp(5f), cy - dp(5f),
+                            cx + dp(5f), cy + dp(5f),
+                        )
+                        canvas.drawArc(
+                            arc, workAngle, 270f, false,
+                            checkDonePaint,
+                        )
+                    }
+                    else -> canvas.drawCircle(
+                        cx, cy, dp(4.5f), checkPendingPaint,
+                    )
+                }
+                checkText.alpha = if (done) 170 else 255
+                canvas.drawText(
+                    label, left + dp(26f),
+                    cy - (checkText.descent() + checkText.ascent()) / 2,
+                    checkText,
                 )
             }
         }

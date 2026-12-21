@@ -1087,7 +1087,13 @@ object GeminiLiveProtocol {
             "(Gallery/Camera/Files), photo lagay to composer ke upar " +
             "thumbnail + X, send teer button right. Thumbnail na dikhe " +
             "to send kabhi nahi. Result ban raha ho to wait, result " +
-            "image par tap/download icon se save verify. Nayi chat " +
+            "image par tap/download icon se save verify. Generated " +
+            "image WhatsApp/share karni ho to share_latest_image" +
+            "('whatsapp', exact number) EK call: code pehle Gemini " +
+            "se generated download+verify karta hai (nayi file, " +
+            "original se alag), phir wahi WhatsApp bhejta hai. " +
+            "Original photo generated ki jagah kabhi mat bhejo, " +
+            "gallery se khud select kabhi nahi. Nayi chat " +
             "upar pencil icon. Limit/login issue ho to gemini.google.com " +
             "browser mein wahi flow.",
         listOf("calculator", "hisaab", "calculate", "plus", "minus") to
@@ -2882,8 +2888,22 @@ object GeminiLiveProtocol {
     fun scoreDownloadCandidate(
         c: DownloadCandidate, screenW: Int, screenH: Int,
     ): Int? {
-        if (c.editable || !c.clickable) return null
+        if (c.editable) return null
         val hay = (c.label + " " + (c.viewId ?: "")).lowercase()
+        // Gemini generated image ka download icon aksar clickable
+        // node nahi hota (parent click leta hai): exact download
+        // label + icon size ho to gesture tap ke liye candidate hai.
+        // Bara text (response prose mein "download") candidate nahi.
+        if (!c.clickable) {
+            val exact = c.label.trim().lowercase() in setOf(
+                "download", "download image", "save image",
+                "save photo", "download full size",
+            ) || hay.contains("download_image") ||
+                hay.contains("downloadimage")
+            val iconSized = c.rect.width in 30..320 &&
+                c.rect.height in 30..320
+            if (!exact || !iconSized) return null
+        }
         val excluded = listOf(
             "share", "copy", "like", "dislike", "regenerate", "edit",
             "send", "attach", "mic", "voice", "delete",
@@ -6875,6 +6895,195 @@ object GeminiLiveProtocol {
         return null
     }
 
+    // ---- v1.4.8: generated image + search submit state ----
+    /** User generated/edited/result wali image mang raha hai, original nahi. */
+    fun wantsGeneratedImage(task: String, text: String = ""): Boolean {
+        val t = (task + " " + text).lowercase()
+        val generatedWords = listOf(
+            "generated", "generate ki", "generate hui", "bani hui",
+            "banayi hui", "edited", "edit ki hui", "edit wali",
+            "result wali", "result image", "new image", "nayi image",
+            "nayi photo", "gemini wali", "gemini ki banayi",
+            "created image", "image created", "jo banaya", "jo bani",
+        )
+        if (generatedWords.any { t.contains(it) }) return true
+        // "download karke WhatsApp bhej do" edit ke baad: download+send
+        // ek sath ho to matlab generated file hai, original nahi.
+        val downloadWord = t.contains("download") || t.contains("save kar")
+        val sendWord = listOf("whatsapp", "bhej", "send", "share")
+            .any { t.contains(it) }
+        return downloadWord && sendWord &&
+            listOf("image", "photo", "tasveer", "pic").any { t.contains(it) }
+    }
+
+    enum class GeneratedShareAction {
+        NORMAL, DOWNLOAD_FIRST, SHARE_GENERATED, BLOCK_ORIGINAL,
+    }
+
+    /**
+     * Generated mangi ho ya Gemini edit bheja ja chuka ho (pending) to
+     * original captured photo share karna hamesha galat hai. Pehle
+     * generated download+verify, phir wahi exact file.
+     */
+    fun generatedShareAction(
+        wantsGenerated: Boolean,
+        editPending: Boolean,
+        generatedId: Long?,
+        originalId: Long?,
+        candidateId: Long?,
+    ): GeneratedShareAction {
+        if (!wantsGenerated && !editPending) {
+            return GeneratedShareAction.NORMAL
+        }
+        if (generatedId != null && generatedId != originalId) {
+            return GeneratedShareAction.SHARE_GENERATED
+        }
+        if (candidateId != null && originalId != null &&
+            candidateId == originalId
+        ) {
+            return GeneratedShareAction.BLOCK_ORIGINAL
+        }
+        return GeneratedShareAction.DOWNLOAD_FIRST
+    }
+
+    /** Download hui image asal generated hai: nayi id, original se alag. */
+    fun isGeneratedDownload(
+        recordId: Long?, originalId: Long?, beforeId: Long?,
+    ): Boolean = recordId != null && recordId != originalId &&
+        recordId != beforeId
+
+    /**
+     * Search submit ke baad wahi query dobara type/paste karna har app
+     * mein roka (pehle sirf YouTube play task par tha, is liye aam
+     * search mein 5s baad dobara type ho jata tha). Mukhtalif query
+     * (user correction/refine) jaiz hai.
+     */
+    fun sameQueryRetypeBlock(
+        text: String, lastQuery: String, elapsedMs: Long,
+    ): String? {
+        if (lastQuery.isBlank() || elapsedMs !in 0..30_000L) return null
+        val a = text.trim().lowercase().replace(Regex("\\s+"), " ")
+        val b = lastQuery.trim().lowercase().replace(Regex("\\s+"), " ")
+        if (a.isEmpty() || a != b) return null
+        return "DOBARA SEARCH ROKA: '$lastQuery' search submit ho chuki " +
+            "hai, wahi dobara type mat karo. Results screen par hain, " +
+            "best result tap karo ya fresh list dekho."
+    }
+
+    /**
+     * Results screen par field khali hota hai, is liye purana duplicate
+     * check (blank = not duplicate) fail ho kar dobara enter lag jata
+     * tha. Submit ke 12s ke andar blank/same enter = duplicate.
+     */
+    fun duplicateSearchSubmit(
+        lastText: String, currentText: String?, elapsedMs: Long,
+    ): Boolean {
+        if (lastText.isBlank() || elapsedMs !in 0..12_000L) return false
+        val cur = currentText?.trim().orEmpty()
+        return cur.isEmpty() || cur.equals(lastText.trim(), ignoreCase = true)
+    }
+
+
+    /**
+     * Cursor ke sath chhoti checklist: task se steps, checkpoints se
+     * done/pending. Max 5, chhote naam, user ko pata chale kya ho
+     * gaya kya baqi hai.
+     */
+    fun taskChecklist(
+        task: String, checkpoints: List<String>,
+    ): List<Pair<String, Boolean>> {
+        val t = task.lowercase()
+        val done = checkpoints.joinToString(" ").lowercase()
+        fun step(label: String, vararg doneWords: String) =
+            label to doneWords.any { done.contains(it) }
+        val steps = mutableListOf<Pair<String, Boolean>>()
+        if (listOf("photo", "selfie", "tasveer", "picture")
+                .any { t.contains(it) } &&
+            listOf("lo", "le", "take", "kheench", "capture")
+                .any { t.contains(it) }
+        ) steps += step("Photo", "photo le", "photo ho")
+        if (t.contains("gemini") || t.contains("edit")) {
+            steps += step("Gemini attach", "attach", "gemini")
+            steps += step("Prompt send", "prompt", "send ho", "gemini")
+        }
+        if (wantsGeneratedImage(task) || t.contains("generated")) {
+            steps += step("Generated download", "generated", "image download")
+        }
+        if (t.contains("copy") && t.contains("link")) {
+            steps += step("Link copy", "link copy", "copy ho")
+        }
+        if (t.contains("download")) {
+            if (steps.none { it.first == "Link copy" } &&
+                (t.contains("video") || t.contains("link"))
+            ) steps += step("Link copy", "link copy", "copy ho")
+            steps += step("Site par paste", "link paste", "paste ho")
+            steps += step("Video download", "download complete", "download ho")
+        }
+        if (t.contains("whatsapp")) {
+            steps += step("WhatsApp send", "whatsapp", "message send")
+        }
+        if (t.contains("search") || t.contains("dhundo")) {
+            steps += step("Search", "search submit", "search ho")
+        }
+        if (t.contains("play") || t.contains("chalao")) {
+            steps += step("Play", "play ho", "playing")
+        }
+        if (t.contains("quiz")) {
+            steps += step("Quiz solve", "quiz")
+        }
+        return steps.distinctBy { it.first }.take(5)
+    }
+
+    /**
+     * Ek-dafa identity wale kaam: wahi photo/link/attach/download/
+     * share dobara kabhi nahi, user khud dobara bole to jaiz.
+     * Loop breaker identity par hai, sirf tool naam par nahi.
+     */
+    fun onceOnlyIdentityBlock(
+        toolName: String, sameSignatureSuccess: Int, task: String,
+    ): String? {
+        if (sameSignatureSuccess < 1) return null
+        if (toolName !in setOf(
+                "take_photo", "copy_video_link", "attach_exact_image",
+                "download_current_image", "share_latest_image",
+                "download_video",
+            )
+        ) return null
+        val t = task.lowercase()
+        if (listOf("dobara", "again", "phir se", "nayi photo",
+                "new photo", "ek aur")
+                .any { t.contains(it) }
+        ) return null
+        return "YE HO CHUKA HAI (identity loop breaker): $toolName " +
+            "wahi cheez ke liye ek dafa ho chuka hai, dobara nahi " +
+            "karna. Agla step karo ya done verify karo."
+    }
+
+    /**
+     * Downloading page ke ANDAR wala input, top URL bar kabhi nahi.
+     * Focused URL bar bhi page input ke samne haar jata hai. Page
+     * input na mile to null: URL bar mein paste karne se behtar
+     * scroll karke page input dhundna hai.
+     */
+    fun pickPageInput(candidates: List<InputCandidate>): InputCandidate? {
+        val page = candidates.filter {
+            it.editable && it.visible && it.enabled &&
+                !isBrowserUrlBar(it.label, it.viewId)
+        }
+        if (page.isEmpty()) return null
+        return page.maxWithOrNull(
+            compareBy<InputCandidate> {
+                val l = it.label.lowercase()
+                when {
+                    l.contains("paste") || l.contains("link") ||
+                        l.contains("url") || l.contains("video") -> 2
+                    isSearchField(it.label, it.viewId) -> 1
+                    else -> 0
+                }
+            }.thenBy { it.rect.right - it.rect.left },
+        )
+    }
+
     // ---- Decisions API (gemini-decision-2, 1.2.7) ----
     // Button chunna probability se: screen image + goal + options.
     // Verified limits Zohaib AI Studio: RPM 200, TPM 50K, RPD 10K.
@@ -8243,12 +8452,21 @@ object GeminiLiveProtocol {
     }
 
     /** Search submit ke foran baad URL/search bar tap = wahi purana chakkar. */
-    fun isUrlOrSearchBarTap(label: String, viewId: String?): Boolean {
-        val l = label.lowercase()
+    fun isUrlOrSearchBarTap(
+        label: String, viewId: String?, lastQuery: String = "",
+    ): Boolean {
+        val l = label.trim().lowercase()
         val v = viewId?.lowercase() ?: ""
-        return v.contains("url") || v.contains("omnibox") ||
+        if (v.contains("url") || v.contains("omnibox") ||
             v.contains("search_box") || v.contains("searchbox") ||
+            v.contains("search_bar") || v.contains("searchbar") ||
+            v.endsWith(":id/search") ||
             l.contains("search or type") || l.contains("address bar")
+        ) return true
+        // Results screen par search bar query hi dikhata hai: wahi
+        // label tap karna URL/search bar par dobara click hai.
+        val q = lastQuery.trim().lowercase()
+        return q.isNotEmpty() && l == q
     }
 
     /** Ek task mein kitni photos mangi gayi (default 1). */
