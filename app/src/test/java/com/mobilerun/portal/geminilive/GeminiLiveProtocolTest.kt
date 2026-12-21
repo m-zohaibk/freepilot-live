@@ -5729,14 +5729,14 @@ class GeminiLiveProtocolTest {
             GeminiLiveProtocol.downloadPageState(
                 emptyList(), err, "clipto.com", "clipto.com"))
         val next = GeminiLiveProtocol.nextDownloaderSite(
-            "mp4", setOf("cobalt.tools"))
-        assertTrue(next != null && !next.contains("cobalt"))
+            "mp4", setOf("noadsdl.com"))
+        assertTrue(next != null && next.contains("yout.com"))
         assertTrue(GeminiLiveProtocol.downloaderSites("mp3")
-            .first().contains("savefrom"))
+            .first().contains("noadsdl"))
         assertTrue(GeminiLiveProtocol.nextDownloaderSite(
             "mp4",
-            setOf("cobalt.tools", "en.savefrom.net",
-                "en.loader.to", "clipconverter.cc")) == null)
+            setOf("noadsdl.com", "yout.com", "en.loader.to",
+                "clipconverter.cc", "en.savefrom.net")) == null)
     }
 
     @Test fun quickShareKabhiCopyNahi() {
@@ -5744,7 +5744,14 @@ class GeminiLiveProtocolTest {
         assertTrue(GeminiLiveProtocol.isQuickShareLabel("Nearby Share"))
         assertTrue(!GeminiLiveProtocol.isQuickShareLabel("Copy link"))
         assertTrue(GeminiLiveProtocol.downloaderSites("mp4")
-            .first().contains("cobalt"))
+            .first().contains("noadsdl"))
+        assertTrue(GeminiLiveProtocol.downloaderSites("mp4")
+            .none { it.contains("cobalt") })
+        assertTrue(GeminiLiveProtocol.downloaderSites("mp4")
+            .last().contains("savefrom"))
+        assertTrue(GeminiLiveProtocol.downloaderSites("mp4")
+            .any { it.contains("yout.com") })
+
         assertTrue(GeminiLiveProtocol.downloaderSites("mp4")
             .none { it.contains("clipto") || it.contains("vidssave") })
     }

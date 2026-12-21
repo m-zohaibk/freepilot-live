@@ -1800,8 +1800,8 @@ class GeminiLiveService : Service() {
                                         "khud karo, user ko karne ko " +
                                         "mat bolo. Download hai to " +
                                         "link copy, ad-block browser (Brave/Firefox pehle, warna Chrome) " +
-                                        "mein clean site kholo (cobalt.tools, en.savefrom.net, " +
-                                        "en.loader.to/4, clipconverter.cc; " +
+                                        "mein clean site kholo (noadsdl.com, yout.com, " +
+                                        "en.loader.to/4, clipconverter.cc, en.savefrom.net; " +
                                         "fail/ads par next site), link paste, quality, " +
                                         "download, wait_for_download verify. Abhi agla tool call " +
                                         "karo, bolo mat.",

@@ -31,8 +31,8 @@ object GeminiLiveProtocol {
         "tools se ho sakta hai us se inkaar MANA hai ('cannot download', " +
         "'tum kar do' kabhi nahi). Video/song save bola jaye to khud karo: " +
         "YouTube link copy, ad-block browser (Brave/Firefox pehle, warna Chrome) " +
-        "mein clean downloader kholo (cobalt.tools, en.savefrom.net, " +
-        "en.loader.to/4, clipconverter.cc; fail/block/" +
+        "mein clean downloader kholo (noadsdl.com, yout.com, " +
+        "en.loader.to/4, clipconverter.cc, en.savefrom.net; fail/block/" +
         "ads par foran next site ya Google search result lo). Link paste, submit, " +
         "Preparing wait, exact Download tap, wait_for_download verify tab DONE. " +
         "[AI RECOMMEND] hints parho, lekin user ne jo nahi kaha (extra share/" +
@@ -154,7 +154,7 @@ object GeminiLiveProtocol {
         "PLANNING: Compound task steps sequentially, har step verify, beech mein confirm nahi. Screen steps bole to saare parh kar checklist se perform+verify. Correction first priority: user beech mein bolay to foran ruko, naya tareeqa apnao, purana repeat mana. Rok do+naya kaam: purana band, naya shuru.\n" +
         "TOOLS: Dedicated tool pehle: send=tap_send direct (confirm kabhi nahi), photo=take_photo, flip=flip_camera, search type=type_text submit=true sirf query (poori instruction kabhi nahi), screenshot, flashlight, dismiss_popup, wait_for_download, open_app (matching app khud, YouTube Gold/AGInsta; Instagram!=Threads), open_url website ke liye, set_slider percent, scroll_horizontal chips, ask_user confusion par.\n" +
         "TYPING/PASTE/SEND: Field label/purpose parho, purana clear, exact text, read-back verify. Message Rambler-clean (filler hatao, punctuation, matlab wahi), search exact query. Browser URL bar mein valid URL type ho to GO/Enter submit karo; accepted Enter ke baad wait/inspect, dobara dispatch nahi. Paste page box mein, URL bar kabhi nahi; permission Allow tap. Send se pehle field/attachment/recipient verify lazmi, exact number/contact hi, random kabhi nahi. Gemini photo edit: exact photo attach, phir composer mein ~10 lines detailed prompt (subject exact same, requested edit, realistic light, clean edges) alag se type aur read-back verify; EXTRA_TEXT ko typed/verified mat samjho; prompt khali/composer missing ho to failure batao. Screenshot paste mana. Share asal FILE, link mana.\n" +
-        "PLAY/DOWNLOAD: Play hukum=search ke foran baad best non-ad result tap+playing verify, search par rukna/random/URL tap mana, ad/sponsored/shorts kabhi nahi, play/pause ek tap verify. Download khud karo inkaar mana: sahi platform site (YT: cobalt.tools, en.savefrom.net, en.loader.to/4, clipconverter.cc fallback; Insta/TikTok/Facebook saver kabhi nahi), link paste page box, submit ek dafa, Preparing bounded, Download Now ate hi tap, ad aye to ek back/close tab phir USI button dobara, fresh site nahi, wait_for_download verify tab done.\n" +
+        "PLAY/DOWNLOAD: Play hukum=search ke foran baad best non-ad result tap+playing verify, search par rukna/random/URL tap mana, ad/sponsored/shorts kabhi nahi, play/pause ek tap verify. Download khud karo inkaar mana: sahi platform site (YT: noadsdl.com, yout.com, en.loader.to/4, clipconverter.cc, en.savefrom.net fallback; Insta/TikTok/Facebook saver kabhi nahi), link paste page box, submit ek dafa, Preparing bounded, Download Now ate hi tap, ad aye to ek back/close tab phir USI button dobara, fresh site nahi, wait_for_download verify tab done.\n" +
         "APPS: 'open this'=app list, 'open website'=browser, ad-block browser pehle magar user Chrome bole to Chrome hi. App naam phonetic samjho (icon=Eyecon). Apni FreePilot app task screen nahi, wahan tap/done kabhi nahi. Keyboard khulne se buttons hilte hain fresh list lo. User keyboard mange switch_keyboard foran.\n" +
         "SAFETY/DONE: Delete/pay/buy/transfer/install confirm. OTP screen par Gmail/SMS se naya code bharo, save/share nahi. Done sirf verify par, adhoora done mana, done ek dafa phir khamoshi. Narration sirf end par.\n" +
         "SCREEN: Draw bola to draw_text (calculator kabhi nahi), GIF=show_gif asal animated, jawab show_answer box. Font readable fit. Live kabhi sleep nahi.\n"
@@ -982,8 +982,8 @@ object GeminiLiveProtocol {
             "1) Purani fixed memory par mat atko; fresh kaam tezi se shuru karo. " +
             "2) Video/song save: YouTube link copy karo (Share -> Copy link ya " +
             "address bar), phir ad-block browser (Brave/Firefox pehle, warna Chrome) " +
-            "mein clean downloader kholo: cobalt.tools, en.savefrom.net, " +
-            "en.loader.to/4, ya clipconverter.cc. Agar koi " +
+            "mein clean downloader kholo: noadsdl.com, yout.com, " +
+            "en.loader.to/4, clipconverter.cc, ya en.savefrom.net. Agar koi " +
             "site open na ho, YouTube allow na kare, ya zyada ads/redirects hon to foran " +
             "next site ya Google search se agla clean result kholo. " +
             "3) Keyboard shift dhyan: URL box tap par keyboard khule to fresh list lo " +
@@ -1922,7 +1922,7 @@ object GeminiLiveProtocol {
                 )
                 tips += "Ye website available nahi hai: refresh/reload KABHI mat karo, wahi error ayega. Foran dusri downloader site kholo ($next) aur link wahan page ke andar paste karo."
             } else if (host != null && (isAdHost(host) || siteFailures >= 2)) {
-                tips += "Current site ($host) par ad trap/fail hua: close_ad_tab() ya next clean downloader kholo (cobalt.tools, en.savefrom.net, en.loader.to/4, clipconverter.cc)."
+                tips += "Current site ($host) par ad trap/fail hua: close_ad_tab() ya next clean downloader kholo (noadsdl.com, yout.com, en.loader.to/4, clipconverter.cc, en.savefrom.net)."
             } else if (isPreparingText(combinedTexts)) {
                 tips += "Page Preparing/Converting mein hai: 2-3s bounded wait/wait_for_load karo, submit ya 'Download another' dobara mat dabao."
             } else {
@@ -4791,7 +4791,7 @@ object GeminiLiveProtocol {
                 "youtube", "youtu.be", "ytmp3", "yt1s", "savefrom",
                 "ssyoutube", "cnvmp3", "loader.to", "dirpy", "y2meta",
                 "y2mate", "flvto", "notube", "cobalt", "cobalt.tools",
-                "ezmp3", "y2down", "ymp4", "savefrom", "loader.to", "clipconverter",
+                "ezmp3", "y2down", "ymp4", "savefrom", "loader.to", "clipconverter", "yout.com", "noadsdl",
                 "yt-downloader", "ytdownloader", "youtube downloader", "youtube saver",
             ).any { t.contains(it) } || token("yt", "youtu") -> "youtube"
             listOf(
@@ -6953,18 +6953,21 @@ object GeminiLiveProtocol {
     /** Verified downloader sites, format ke hisaab se pehli pasand
      *  pehle. Ek unavailable ho to agli, refresh kabhi nahi. */
     fun downloaderSites(format: String): List<String> {
-        // 2026-12-21 research: purani chaaron sites band/error thin.
-        // cobalt (open-source, ad-free), SaveFrom, Loader.to aur
-        // ClipConverter working mile.
-        val mp4 = listOf(
-            "https://cobalt.tools",
-            "https://en.savefrom.net",
+        // Online evidence 2026-12-21: cobalt public instance par
+        // YouTube supported nahi (Dec 20 2026 check, audiofetcher).
+        // Low-ads order: NoAdsDL zero pop-ups (June 2026 test,
+        // noadsdl disclosure: unhi ki site), Yout + ClipConverter
+        // Oct 2026 retest working (socialatoz), Loader banner ads
+        // magar 0 pop-ups. SaveFrom ads/redirects zyada (Wondershare
+        // review), is liye sab se akhir fallback. Ek unavailable
+        // ho to agli site, refresh kabhi nahi.
+        return listOf(
+            "https://noadsdl.com",
+            "https://yout.com",
             "https://en.loader.to/4",
             "https://www.clipconverter.cc",
+            "https://en.savefrom.net",
         )
-        return if (format.lowercase().contains("mp3")) {
-            listOf(mp4[1], mp4[0], mp4[2], mp4[3])
-        } else mp4
     }
 
     fun nextDownloaderSite(
