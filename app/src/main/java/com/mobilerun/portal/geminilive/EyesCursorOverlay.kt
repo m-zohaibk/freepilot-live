@@ -54,6 +54,7 @@ class EyesCursorOverlay(private val context: Context) {
     private var rippleRadius = 0f
     private var rippleAlpha = 0
 
+    @Volatile
     private var view: CursorView? = null
     private var params: WindowManager.LayoutParams? = null
     private var cursorScale: Float = 1f
@@ -332,7 +333,25 @@ class EyesCursorOverlay(private val context: Context) {
                     applyPosition()
                 }
             }
+            var released = false
+            fun releaseOnce() {
+                if (!released) {
+                    released = true
+                    latch.countDown()
+                }
+            }
+            if (view == null) {
+                releaseOnce()
+                return@post
+            }
             anim.addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: android.animation.Animator) {
+                    lookDx = 0f
+                    lookDy = 0f
+                    rippleRadius = 0f
+                    rippleAlpha = 0
+                    releaseOnce()
+                }
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     tipX = x2.toFloat()
                     tipY = y2.toFloat()
@@ -341,12 +360,12 @@ class EyesCursorOverlay(private val context: Context) {
                     rippleRadius = 0f
                     rippleAlpha = 0
                     applyPosition()
-                    latch.countDown()
+                    releaseOnce()
                 }
             })
             anim.start()
         }
-        latch.await(2, TimeUnit.SECONDS)
+        latch.await(swipeMs + 500L, TimeUnit.MILLISECONDS)
     }
 
     private inner class CursorView(ctx: Context) : View(ctx) {
