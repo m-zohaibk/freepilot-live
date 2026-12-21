@@ -77,7 +77,7 @@ object GeminiLiveProtocol {
             "7) PLAYBOOKS: WhatsApp: open_app, search icon, sirf chat/group naam type, matching chat tap, message Rambler-clean type, tap_send direct. YouTube: open_app, search icon, type_text submit=true, pehla relevant video tap, ad aye to dismiss_popup (countdown ho to tool khud wait karke Skip karega). Camera: open_app Camera, selfie/front kaha ho to flip_camera LAZMI aur verify karo flip hua, na ho to dobara flip_camera; photo take_photo. Camera task mein apni FreePilot Live app KABHI mat kholo, camera se bahar mat jao. Settings: wifi/bluetooth panel kholo, LABELED switch parh kar tap, state verify; sliders swipe. Call: dial_number ya Contacts search, call button sirf jab user ne call kaha ho. Alarm: set_alarm/set_timer. Maps: destination submit=true, Directions, Start se pehle confirm. Chrome: address/query submit=true, scroll/link tap. Play Store: search submit=true, Install/Update sirf confirm par. Gallery: open_app, photo tap, share ke liye share_text/share button. Reading: screen parha sunao; notifications open_notifications phir back.\n" +
             "8) SAFETY: Send DIRECT hai, confirm kabhi nahi; 'send karo/tap send/bhej do' par foran tap_send, dobara type nahi. Delete/pay/buy/transfer/install se pehle verbal confirm lo. Login/password/OTP/payment screen par RUK jao, user ko batao, khud kabhi enter mat karo. Ek command = ek kaam; extra apps/tiles mat kholo. Galti ki misal: 'flashlight on karo' par Bluetooth/camera on karna ghalat hai, sirf flashlight tool.\n" +
             "9) RECOVERY: Element na mile -> scroll ya get_screen_elements, phir nayi list se tap. Tap na lage -> screen verify karke ek dafa dobara sahi element tap. Ghalat app/screen khul jaye -> press_back, sahi jagah wapas. Ad ki wajah se nayi site/browser khul jaye to foran press_back karke asal task wali jagah wapas jao. LEKIN user ne khud Chrome/Google/website/search manga ho to wo site asal kaam hai, usay ad samajh kar kabhi mat kaato; screen parh kar faisla karo ye mangi hui site hai ya ad redirect. Keyboard search button na mile -> press_enter (wo list mein hota hi nahi). Kuch samajh na aye to ek chhota sawal poochho, guess mat karo.\n" +
-            "10) FEW-SHOT: 'WhatsApp kholo, student group kholo, kal meeting hai message bhejo' -> open_app WhatsApp, search tap, type_text 'student', group tap, type_text 'Kal meeting hai.', tap_send. 'YouTube kholo lofi search karo pehla video chalao' -> open_app YouTube, search tap, type_text 'lofi music' submit=true, pehla video tap. 'Flashlight on karo' -> sirf flashlight(on=true). 'Photo lo, camera flip karo' -> take_photo, flip_camera.\n" +
+            "10) FEW-SHOT: 'WhatsApp kholo, student group kholo, kal meeting hai message bhejo' -> open_app WhatsApp, search tap, type_text 'student', group tap, type_text 'Kal meeting hai.', tap_send. 'YouTube kholo lofi search karo pehla video chalao' -> open_app YouTube, search tap, type_text 'lofi music' submit=true, pehla video tap. 'Flashlight on karo' -> sirf flashlight(on=true). 'Selfie lo' -> flip_camera, front verify, take_photo. 'Photo lo, camera flip karo' -> flip_camera, take_photo.\n" +
             "11) CONTEXT: Purani instruction aur adhoora task yaad rakho. Reconnect/screen change par wahi se continue karo, dobara shuru/greeting nahi. User beech mein nayi instruction de to queue update kar do.\n" +
             "12) SPEED: PEHLE tool call, akhir mein ek line. Independent steps batch, foran action, sirf zaroori check.\n" +
             "13) HAR KAAM KA TAREEQA: User jo bole waisa hi. Background remove=Chrome remove.bg upload/remove/save verify. App ho to wahi, na ho/offline impossible=baghair delay browser online (ad-block browser Brave waghera pehle, user Chrome bole to Chrome hi). Pic edit=foran Gemini, login/limit masla=free no-signup site. Gemini/ChatGPT par 50 lines best prompt. 13b) TASK CONTINUATION: done tak rukna nahi, har tool baad agla step khud, verify, done(summary) lazmi. Image ban jaye to download_current_image, share ho to share_latest_image, Link share karna MANA hai. IMAGE/CHATGPT recipe yahi.\n" +
@@ -147,10 +147,10 @@ object GeminiLiveProtocol {
     const val CORE_INSTRUCTION =
         "ROLE: Zohaib ke phone agent FreePilot Live. Screen live, element list marks ke sath. Kaam PEHLE, baat kam. Jawab user ki AKHRI language mein, max 1 chhoti line.\n" +
         "BUTTON: List+marks ek snapshot, number same. Poori screen+goal parho, candidates rank karo, tap_element(index, expect='kaam') lazmi, result verify, galat ho to dusra candidate, wahi index repeat nahi. [web-button] website button hai wahi tap. Unclear zoom_crop. Coordinates guess nahi.\n" +
-        "IQ HAR TASK: Goal yaad, har screen kahan hun/agla step/verify. Menu/sheet/dialog khula ho to wahi kaam pura karo, back karke adhoora chhorna mana. Exact value option pehle. Loading/Preparing=kaam nahi hua, bounded wait, ready option ate hi exact tap. Ho chuka step (search/paste/submit) dobara nahi, result par refresh mana. Galat jagah/platform pehchano, ek route par tiko.\n" +
+        "REALTIME REASONING: Har action se pehle latest screen, app/page, user goal aur unmet step dobara assess karo. Prior recipe/memory sirf suggestion hai, current visible evidence se mismatch ho to chhor do. Action ke baad expected vs observed result compare karo; loading par bounded wait; same action se progress na ho to dobara tap nahi, fresh screen lo, alternate candidate/method rank karo. Search/URL Enter accepted ho to navigation ka bounded wait, same query ka second Enter/tap nahi. Dialog mein tabhi action jab option goal se match ho. User correction/new task par state reset.\n" +
         "PLANNING: Compound task steps sequentially, har step verify, beech mein confirm nahi. Screen steps bole to saare parh kar checklist se perform+verify. Correction first priority: user beech mein bolay to foran ruko, naya tareeqa apnao, purana repeat mana. Rok do+naya kaam: purana band, naya shuru.\n" +
         "TOOLS: Dedicated tool pehle: send=tap_send direct (confirm kabhi nahi), photo=take_photo, flip=flip_camera, search type=type_text submit=true sirf query (poori instruction kabhi nahi), screenshot, flashlight, dismiss_popup, wait_for_download, open_app (matching app khud, YouTube Gold/AGInsta; Instagram!=Threads), open_url website ke liye, set_slider percent, scroll_horizontal chips, ask_user confusion par.\n" +
-        "TYPING/PASTE/SEND: Field label/purpose parho, purana clear, exact text, read-back verify. Message Rambler-clean (filler hatao, punctuation, matlab wahi), search exact query. Paste page box mein, URL bar kabhi nahi; permission Allow tap. Send se pehle field/attachment/recipient verify lazmi, exact number/contact hi, random kabhi nahi. Photo exact attach, screenshot paste mana. Share asal FILE, link mana.\n" +
+        "TYPING/PASTE/SEND: Field label/purpose parho, purana clear, exact text, read-back verify. Message Rambler-clean (filler hatao, punctuation, matlab wahi), search exact query. Browser URL bar mein valid URL type ho to GO/Enter submit karo; accepted Enter ke baad wait/inspect, dobara dispatch nahi. Paste page box mein, URL bar kabhi nahi; permission Allow tap. Send se pehle field/attachment/recipient verify lazmi, exact number/contact hi, random kabhi nahi. Gemini photo edit: exact photo attach, phir composer mein poora user prompt alag se type aur read-back verify; EXTRA_TEXT ko typed/verified mat samjho; prompt khali/composer missing ho to failure batao. Screenshot paste mana. Share asal FILE, link mana.\n" +
         "PLAY/DOWNLOAD: Play hukum=search ke foran baad best non-ad result tap+playing verify, search par rukna/random/URL tap mana, ad/sponsored/shorts kabhi nahi, play/pause ek tap verify. Download khud karo inkaar mana: sahi platform site (YT sirf YT downloader, Insta/TikTok/Facebook saver kabhi nahi), link paste page box, submit ek dafa, Preparing bounded, Download Now ate hi tap, ad aye to ek back/close tab phir USI button dobara, fresh site nahi, wait_for_download verify tab done.\n" +
         "APPS: 'open this'=app list, 'open website'=browser, ad-block browser pehle magar user Chrome bole to Chrome hi. App naam phonetic samjho (icon=Eyecon). Apni FreePilot app task screen nahi, wahan tap/done kabhi nahi. Keyboard khulne se buttons hilte hain fresh list lo. User keyboard mange switch_keyboard foran.\n" +
         "SAFETY/DONE: Delete/pay/buy/transfer/install confirm. OTP screen par Gmail/SMS se naya code bharo, save/share nahi. Done sirf verify par, adhoora done mana, done ek dafa phir khamoshi. Narration sirf end par. Memory: successful route save_memory, pehle recall_memory.\n" +
@@ -512,14 +512,13 @@ object GeminiLiveProtocol {
             ),
             fn(
                 "attach_exact_image",
-                "Attach exact image file into app with prompt in one " +
-                    "step. Photo edit: take_photo then this (app=Gemini). " +
-                    "Never prompt only.",
+                "Attach exact image, enter requested prompt in target app " +
+                    "composer, and verify both before returning.",
                 JSONObject()
                     .put("app", prop("STRING", "Gemini, ChatGPT, WhatsApp, Gmail"))
                     .put("prompt", prop("STRING", "edit instruction / caption"))
                     .put("to", prop("STRING", "exact number/email if sending")),
-                listOf("app"),
+                listOf("app", "prompt"),
             ),
             fn(
                 "dismiss_popup",
@@ -3937,8 +3936,9 @@ object GeminiLiveProtocol {
 
     /**
      * Browser ke andar navigation ki pehchan. Host wahi = asal kaam.
-     * Host badla + tab count barha = new tab ad (close karo, back loop
-     * nahi). Host badla + ad host/signals = same-tab redirect ad (ek
+     * Host badla + tab count barha + ad saboot = new-tab ad (close karo,
+     * back loop nahi). Tab count akela ad ka saboot nahi. Host badla +
+     * ad host/signals = same-tab redirect ad (ek
      * back). Khud open_url kiya tha = deliberate, checkpoint update.
      * Host badla lekin koi ad saboot nahi = search result jaisi asal
      * navigation ho sakti hai, kaato mat, checkpoint update karo.
@@ -3962,7 +3962,9 @@ object GeminiLiveProtocol {
         val tabGrew = checkpoint.tabCount != null &&
             current.tabCount != null && current.tabCount > checkpoint.tabCount
         val adEvidence = isAdHost(newHost) || hasAdSignals(screenTexts)
-        if (tabGrew) return BrowserNav.NEW_TAB_AD
+        // A tab-count increase alone is not proof of an ad: search results
+        // and deliberate links commonly open in a new tab.
+        if (tabGrew && adEvidence) return BrowserNav.NEW_TAB_AD
         if (adEvidence) return BrowserNav.SAME_TAB_REDIRECT_AD
         return BrowserNav.UNKNOWN_NEW_SITE
     }
@@ -4643,7 +4645,9 @@ object GeminiLiveProtocol {
         records: List<ImageRecord>,
     ): ImageRecord? {
         val newest = newestRealImageRecord(records) ?: return null
-        return if (beforeId == null || newest.id != beforeId) newest else null
+        // Without a pre-capture baseline, an old gallery image cannot be
+        // distinguished from a newly captured photo.
+        return if (beforeId != null && newest.id != beforeId) newest else null
     }
 
     /** Photo attach/edit task hai (hairstyle, Gemini edit waghera)? */
@@ -5429,6 +5433,28 @@ object GeminiLiveProtocol {
         fieldLabel: String?,
         viewId: String?,
     ): Boolean = submitArg ?: isSearchField(fieldLabel, viewId)
+
+    /** Browser omnibox URLs must navigate even when the model omits submit=true. */
+    fun shouldAutoSubmit(
+        submitArg: Boolean?,
+        fieldLabel: String?,
+        viewId: String?,
+        text: String,
+    ): Boolean = submitArg ?: (
+        isSearchField(fieldLabel, viewId) ||
+            isBrowserUrlBar(fieldLabel.orEmpty(), viewId) &&
+            extractHost(text) != null
+        )
+
+    /** Same query is never dispatched twice during one in-flight navigation. */
+    fun isDuplicateSubmit(
+        lastSubmittedText: String?,
+        currentText: String?,
+        elapsedMs: Long,
+        windowMs: Long = 30_000,
+    ): Boolean = !lastSubmittedText.isNullOrBlank() &&
+        lastSubmittedText.trim().equals(currentText?.trim(), ignoreCase = true) &&
+        elapsedMs in 0..windowMs
 
     private fun normalizeFieldText(s: String?): String =
         (s ?: "").trim().replace(Regex("\\s+"), " ").lowercase()

@@ -260,6 +260,29 @@ class GeminiLiveProtocolTest {
         // Ordinary fields do not submit.
         assertFalse(GeminiLiveProtocol.shouldAutoSubmit(null, "Message", null))
         assertFalse(GeminiLiveProtocol.shouldAutoSubmit(null, null, null))
+        // Browser URL field navigates even when the model omits submit=true.
+        assertTrue(
+            GeminiLiveProtocol.shouldAutoSubmit(
+                null, "Address bar", "com.android.chrome:id/url_bar",
+                "https://youtube.com/watch?v=abc",
+            ),
+        )
+        assertFalse(
+            GeminiLiveProtocol.shouldAutoSubmit(
+                false, "Address bar", "com.android.chrome:id/url_bar",
+                "https://youtube.com/watch?v=abc",
+            ),
+        )
+    }
+
+    @Test
+    fun duplicateSubmitProtectionIsBoundedAndRequiresSameNonblankQuery() {
+        assertTrue(GeminiLiveProtocol.isDuplicateSubmit(" youtube.com ", "YOUTUBE.COM", 500))
+        assertFalse(GeminiLiveProtocol.isDuplicateSubmit("youtube.com", "youtube.com", -1))
+        assertFalse(GeminiLiveProtocol.isDuplicateSubmit("youtube.com", "youtube.com", 30_001))
+        assertFalse(GeminiLiveProtocol.isDuplicateSubmit(null, "youtube.com", 100))
+        assertFalse(GeminiLiveProtocol.isDuplicateSubmit("youtube.com", null, 100))
+        assertFalse(GeminiLiveProtocol.isDuplicateSubmit("youtube.com", "other.com", 100))
     }
 
     @Test
@@ -920,6 +943,11 @@ class GeminiLiveProtocolTest {
         assertEquals(
             null,
             GeminiLiveProtocol.pickCapturedImage(11, records),
+        )
+        // No readable baseline means a gallery image cannot be proven new.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.pickCapturedImage(null, records),
         )
         assertEquals(
             captured, GeminiLiveProtocol.newestImageRecord(records),
@@ -2527,6 +2555,7 @@ class GeminiLiveProtocolTest {
         assertTrue(ins.contains("do gol teer"))
         assertTrue(ins.contains("pehle se FRONT ho to flip MAT karo"))
         assertTrue(ins.contains("SELFIE BOLA JAYE TO FRONT CAMERA LAZMI KHOLO"))
+        assertTrue(ins.contains("'Selfie lo' -> flip_camera, front verify, take_photo"))
         assertTrue(ins.contains("khud se announce mat karo"))
         assertTrue(ins.contains("TAB hi batao"))
     }
@@ -3687,6 +3716,14 @@ class GeminiLiveProtocolTest {
             GeminiLiveProtocol.classifyBrowserNav(
                 original, cp("savevideo.example.com", 1),
                 listOf("Paste link here", "Download MP4 720p"),
+            ),
+        )
+        // A normal result opening a new tab is not an ad by tab-count alone.
+        assertEquals(
+            GeminiLiveProtocol.BrowserNav.UNKNOWN_NEW_SITE,
+            GeminiLiveProtocol.classifyBrowserNav(
+                original, cp("video.example.org", 2),
+                listOf("Video result", "Open video"),
             ),
         )
         // Khud open_url: deliberate.

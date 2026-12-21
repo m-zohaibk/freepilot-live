@@ -262,6 +262,8 @@ class GeminiLiveService : Service() {
     @Volatile private var playSearchSubmittedAtMs = 0L
     @Volatile private var playSearchQuery = ""
     @Volatile private var playSearchDoneForTask = ""
+    @Volatile private var lastEnterText = ""
+    @Volatile private var lastEnterAtMs = 0L
     // App the current task belongs to; a browser redirect away from it
     // (ad click) auto-recovers with press_back. Null = unknown, no recovery.
     @Volatile private var expectedPackage: String? = null
@@ -1456,6 +1458,8 @@ class GeminiLiveService : Service() {
                             siteWorkflows = emptyMap()
                             taskLink = ""
                             successfulActionsThisTask = 0
+                            lastEnterText = ""
+                            lastEnterAtMs = 0L
                             awaitingUserAnswer = false
                             adRecoveriesThisTask = 0
                             adState = GeminiLiveProtocol.AdRedirectState()
@@ -1506,6 +1510,8 @@ class GeminiLiveService : Service() {
                             }
                             if (taskInstruction != userSpeechBuffer) {
                                 successfulActionsThisTask = 0
+                                lastEnterText = ""
+                                lastEnterAtMs = 0L
                             awaitingUserAnswer = false
                                 checkpoints = emptyList()
                                 siteWorkflows = emptyMap()
@@ -5449,12 +5455,18 @@ class GeminiLiveService : Service() {
             return "type verify fail: field mein ab '${actual ?: ""}' hai, " +
                 "chahiye tha '$text'. Clear karke dobara type karo."
         }
+        val isAddressBar = GeminiLiveProtocol.isBrowserUrlBar(
+            fieldLabel, node.viewIdResourceName,
+        )
         val autoSubmit = GeminiLiveProtocol.shouldAutoSubmit(
-            submitArg, fieldLabel, node.viewIdResourceName,
+            submitArg, fieldLabel, node.viewIdResourceName, text,
         )
         if (!autoSubmit) return "typed, field mein ab hai: '${actual ?: text}'"
         Thread.sleep(150)
-        val submitResult = pressEnter("search")
+        val submitResult = pressEnter(
+            if (isAddressBar) "go" else "search",
+            expectedText = actual ?: text,
+        )
         GeminiLiveLog.log("Search auto-submit: $submitResult")
         // Play hukum ho to deterministic: results aate hi best
         // result khud tap + playing verify, model wait nahi.
@@ -5943,7 +5955,10 @@ class GeminiLiveService : Service() {
      * Order: Portal IME editor action (if selected) -> ACTION_IME_ENTER
      * (API 30+, performs the field's default IME action on any keyboard).
      */
-    private fun pressEnter(actionName: String): String {
+    private fun pressEnter(
+        actionName: String,
+        expectedText: String? = null,
+    ): String {
         val actionId = when (actionName.lowercase()) {
             "go" -> EditorInfo.IME_ACTION_GO
             "done" -> EditorInfo.IME_ACTION_DONE
@@ -5951,15 +5966,32 @@ class GeminiLiveService : Service() {
             "next" -> EditorInfo.IME_ACTION_NEXT
             else -> EditorInfo.IME_ACTION_SEARCH
         }
+        val service = MobilerunAccessibilityService.getInstance()
+        val focusedBefore = runCatching {
+            service?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        }.getOrNull()
+        val textToSubmit = expectedText?.takeIf { it.isNotBlank() }
+            ?: focusedBefore?.let { effectiveFieldText(it) }
+                ?.takeIf { it.isNotBlank() }
+        val now = System.currentTimeMillis()
+        if (GeminiLiveProtocol.isDuplicateSubmit(
+                lastEnterText, textToSubmit, now - lastEnterAtMs,
+            )
+        ) {
+            GeminiLiveLog.log(
+                "Press enter duplicate blocked for same query; " +
+                    "existing navigation ko wait/verify karo",
+            )
+            return "SUBMIT ALREADY DISPATCHED for this exact field text; " +
+                "wait for navigation/results and inspect the current screen. " +
+                "Do not press Enter or tap Search again."
+        }
         val before = screenHash()
         var method: String? = null
         // Pehle ACTION_IME_ENTER: user ke apne keyboard (Gboard waghera)
         // par bhi chalta hai, app keyboard lazmi nahi.
         if (Build.VERSION.SDK_INT >= 30) {
-            val focused = runCatching {
-                MobilerunAccessibilityService.getInstance()
-                    ?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            }.getOrNull()
+            val focused = focusedBefore
             if (focused != null && runCatching {
                     focused.performAction(
                         AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id,
@@ -5989,12 +6021,24 @@ class GeminiLiveService : Service() {
                 method = "search-button-tap"
             }
         }
-        val changed = waitForScreenChange(before, 300)
+        val changed = if (method != null) {
+            lastEnterText = textToSubmit.orEmpty()
+            lastEnterAtMs = System.currentTimeMillis()
+            waitForScreenChange(before, 1800)
+        } else false
         GeminiLiveLog.log(
-            "Press enter ($actionName) method=${method ?: "fail"} screenChanged=$changed",
+            "Press enter ($actionName) method=${method ?: "fail"} " +
+                "screenChanged=$changed",
         )
         return if (method != null) {
-            "enter pressed via $method (screenChanged=$changed)"
+            if (changed) {
+                "SUBMIT DISPATCHED via $method; screen changed. " +
+                    "Inspect fresh results before any next tap."
+            } else {
+                "SUBMIT DISPATCHED via $method, but page transition is " +
+                    "not yet verified. Wait for navigation/results; do not " +
+                    "press Enter or tap Search again."
+            }
         } else {
             "enter fail: focused field nahi mila ya keyboard action support nahi"
         }
@@ -6802,15 +6846,15 @@ class GeminiLiveService : Service() {
     private fun pollPhotoVerified(
         beforeHash: Int, beforeTs: Long?, timeoutMs: Long,
     ): Boolean {
+        // Preview changes, shutter animation and permission dialogs are not
+        // evidence that a camera image was saved.
+        if (beforeTs == null) return false
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            if (screenHash() != beforeHash ||
-                (latestImageTimestamp() ?: 0) > (beforeTs ?: 0)
-            ) return true
+            if ((latestImageTimestamp() ?: 0) > beforeTs) return true
             Thread.sleep(100)
         }
-        return screenHash() != beforeHash ||
-            (latestImageTimestamp() ?: 0) > (beforeTs ?: 0)
+        return (latestImageTimestamp() ?: 0) > beforeTs
     }
 
     private fun currentPackage(): String? = runCatching {
@@ -8239,6 +8283,19 @@ class GeminiLiveService : Service() {
         app: String = "", to: String = "", text: String = "",
         exactPhotoOnly: Boolean = false,
     ): String {
+        val isGeminiAttach = exactPhotoOnly &&
+            app.trim().equals("gemini", ignoreCase = true)
+        if (isGeminiAttach && text.isBlank()) {
+            return "ATTACH FAIL: Gemini image-edit prompt khali hai; " +
+                "image share nahi ki. User ka exact edit prompt chahiye."
+        }
+        if (exactPhotoOnly &&
+            (capturedImage == null || capturedImageAtMs < taskStartedMs)
+        ) {
+            return "ATTACH FAIL: is task mein nayi camera photo verify " +
+                "nahi hui. Purani gallery image attach nahi ki; pehle " +
+                "take_photo ko successfully verify karo."
+        }
         // attach_exact_image: asal captured photo hi jayegi,
         // baad ki downloaded file/screenshot uski jagah nahi.
         val useDownloaded = !exactPhotoOnly &&
@@ -8261,7 +8318,13 @@ class GeminiLiveService : Service() {
             mime = "image/*"
         }
         val pkg = GeminiLiveProtocol.shareTargetPackage(app)
+        if (exactPhotoOnly && pkg == null) {
+            return "ATTACH FAIL: '$app' is not a supported direct image " +
+                "attachment target. No chooser opened, so the image " +
+                "cannot go to the wrong app."
+        }
         return try {
+            var promptEntryResult = ""
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
@@ -8299,11 +8362,50 @@ class GeminiLiveService : Service() {
                 startActivity(
                     send.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
+                if (isGeminiAttach) {
+                    // Gemini may ignore EXTRA_TEXT on image shares. Wait for
+                    // its composer, then type and verify the exact prompt.
+                    val readyDeadline = System.currentTimeMillis() + 10_000
+                    var composerReady = false
+                    while (System.currentTimeMillis() < readyDeadline &&
+                        running.get()
+                    ) {
+                        if (GeminiLiveProtocol.samePackage(
+                                currentPackage(), pkg,
+                            )
+                        ) {
+                            val service =
+                                MobilerunAccessibilityService.getInstance()
+                            composerReady = service?.let {
+                                focusedEditable(it) != null ||
+                                    captureSnapshot().any { element ->
+                                        element.node.nodeInfo.isEditable
+                                    }
+                            } == true
+                            if (composerReady) break
+                        }
+                        Thread.sleep(250)
+                    }
+                    if (!composerReady) {
+                        return "IMAGE SHARE STARTED, PROMPT NOT ENTERED: " +
+                            "Gemini composer nahi mila. Image/prompt ko " +
+                            "sent ya attached confirmed mat samjho; Gemini " +
+                            "screen par composer verify karke dobara koshish karo."
+                    }
+                    promptEntryResult = typeText(
+                        text = text, submitArg = false, clear = true,
+                    )
+                    if (!promptEntryResult.startsWith("typed,")) {
+                        return "IMAGE SHARE STARTED, PROMPT VERIFY FAIL: " +
+                            promptEntryResult + ". Gemini mein prompt read-back " +
+                            "verify hone tak send mat karo."
+                    }
+                }
                 GeminiLiveLog.log(
                     "Tool share/attach direct: app=$app pkg=$pkg " +
                         "file=$name to=${to.take(24)}",
                 )
-                "EXACT FILE $app MEIN ATTACH HO GAYI (file: $name" +
+                "EXACT FILE $app MEIN SHARE HO GAYI (file: $name" +
                     (if (to.isNotBlank()) ", to: $to" else "") +
                     (if (text.isNotBlank()) {
                         ", prompt/caption sath hai"
@@ -8313,10 +8415,15 @@ class GeminiLiveService : Service() {
                     "). Screen par file attach dikhna verify karo, " +
                     "recipient wahi hai jo user ne bola tha, phir " +
                     "tap_send karo. Sirf prompt paste mat karo, image " +
-                    "attach lazmi hai. Result/download aye to " +
+                    "attach lazmi hai. $promptEntryResult Result/download aye to " +
                     "download_current_image ya wait_for_download se " +
                     "verify karo, link share mat karo."
             } else {
+                if (exactPhotoOnly) {
+                    return "ATTACH FAIL: $app is not installed or cannot " +
+                        "receive an image directly. No chooser opened; " +
+                        "open/install the intended app and retry."
+                }
                 startActivity(
                     Intent.createChooser(send, "Image share karo")
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -8758,8 +8865,34 @@ class GeminiLiveService : Service() {
 
     private fun takePhoto(): String {
         val snapshot = captureSnapshot()
+        val instruction = taskInstruction.ifBlank { lastUserInstruction }
+            .lowercase()
+        val wantsSelfie = instruction.contains("selfie") ||
+            instruction.contains("front camera") ||
+            instruction.contains("front-facing")
+        if (wantsSelfie) {
+            val facing = GeminiLiveProtocol.cameraState(summaries(snapshot))
+            if (facing.facing == GeminiLiveProtocol.CameraFacing.BACK) {
+                val flipResult = flipCamera()
+                Thread.sleep(900)
+                val afterFlip = GeminiLiveProtocol.cameraState(
+                    summaries(captureSnapshot()),
+                )
+                if (afterFlip.facing != GeminiLiveProtocol.CameraFacing.FRONT) {
+                    return "SELFIE ROK DI: front camera verify nahi hua " +
+                        "(${afterFlip.facing}); photo nahi kheenchhi. " +
+                        flipResult
+                }
+            } else if (facing.facing != GeminiLiveProtocol.CameraFacing.FRONT) {
+                return "SELFIE ROK DI: camera ka front/back state " +
+                    "verify nahi ho raha, is liye galat back-camera " +
+                    "photo nahi kheenchhi. Flip button ko verify karke " +
+                    "dobara bolo."
+            }
+        }
+        val cameraSnapshot = captureSnapshot()
         val pick = GeminiLiveProtocol.pickShutter(
-            cameraCandidates(snapshot), screenW, screenH,
+            cameraCandidates(cameraSnapshot), screenW, screenH,
         )
         val beforeHash = screenHash()
         val beforeTs = latestImageTimestamp()
@@ -8767,7 +8900,7 @@ class GeminiLiveService : Service() {
         var method = "fallback-coordinate"
         var tapped = false
         if (pick != null) {
-            val element = snapshot.first { it.index == pick.index }
+            val element = cameraSnapshot.first { it.index == pick.index }
             val rect = effectiveRect(element)
             GeminiLiveLog.log(
                 "Tool take_photo: shutter candidate index ${pick.index} " +
@@ -8782,7 +8915,7 @@ class GeminiLiveService : Service() {
             GeminiLiveLog.log("Tool take_photo: shutter candidate nahi mila")
         }
         var verified = pollPhotoVerified(beforeHash, beforeTs, 900)
-        if (!verified) {
+        if (!verified && pick == null) {
             // Fallback: bottom-center shutter zone.
             val fx = screenW / 2
             val fy = (screenH * 0.885).toInt()
@@ -8810,6 +8943,7 @@ class GeminiLiveService : Service() {
             }
             captured?.let { rememberCapturedImage(it, "take_photo") }
         }
+        verified = verified && captured != null
         GeminiLiveLog.log(
             "Tool take_photo: method=$method tapped=$tapped " +
                 "verified=$verified file=${captured?.name ?: "-"} " +
@@ -8860,15 +8994,18 @@ class GeminiLiveService : Service() {
             val element = snapshot.firstOrNull { it.index == pick.index }
                 ?: continue
             val rect = effectiveRect(element)
-            val beforeHash = screenHash()
             cursor?.moveToAndPulse(rect.centerX(), rect.centerY())
             val nodeOk = runCatching {
                 element.node.nodeInfo.performAction(
                     AccessibilityNodeInfo.ACTION_CLICK,
                 )
             }.getOrDefault(false)
-            var changed = waitForScreenChange(beforeHash, 500) ||
-                flipLabelChanged(snapshot)
+            var changed = false
+            val settleUntil = System.currentTimeMillis() + 1_500
+            while (System.currentTimeMillis() < settleUntil && !changed) {
+                changed = flipLabelChanged(snapshot)
+                if (!changed) Thread.sleep(120)
+            }
             attempts.add(
                 "index${pick.index}'${pick.label}' node(ok=$nodeOk," +
                     "changed=$changed)",
@@ -8878,12 +9015,24 @@ class GeminiLiveService : Service() {
                     "'${pick.label}' viewId=${pick.viewId ?: "-"} " +
                     "bounds=${pick.rect} method=node changed=$changed",
             )
+            if (!changed && nodeOk) {
+                return "FLIP verify nahi hua: camera button ne click " +
+                    "accept kiya, is liye double-tap nahi karunga. " +
+                    "Front/back label verify karo aur zarurat par " +
+                    "dobara bolo."
+            }
             if (!changed) {
                 val tapped = gestureTapAt(
                     rect.centerX(), rect.centerY(), "Flip camera",
                     GeminiLiveProtocol.CAMERA_TAP_DURATION_MS,
                 )
-                changed = waitForScreenChange(beforeHash, 500)
+                val gestureSettleUntil = System.currentTimeMillis() + 1_500
+                while (System.currentTimeMillis() < gestureSettleUntil &&
+                    !changed
+                ) {
+                    changed = flipLabelChanged(snapshot)
+                    if (!changed) Thread.sleep(120)
+                }
                 attempts.add(
                     "index${pick.index} gesture(done=$tapped," +
                         "changed=$changed)",
