@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.jetbrains.kotlin.android)
@@ -92,4 +94,32 @@ dependencies {
     testImplementation(libs.mockk)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
+}
+
+// HD character art is stored as base64 text in art/ (so it can be pushed
+// through text-only tooling) and decoded into real image resources at build.
+val generatedArtRes = layout.buildDirectory.dir("generated/freepilotArtRes")
+val decodeCharacterArt by tasks.registering {
+    val artDir = file("art")
+    inputs.dir(artDir)
+    outputs.dir(generatedArtRes)
+    doLast {
+        val outDir = generatedArtRes.get().asFile.resolve("drawable-nodpi")
+        outDir.mkdirs()
+        artDir.listFiles { f -> f.name.endsWith(".b64.txt") }?.forEach { src ->
+            val target = outDir.resolve(src.name.removeSuffix(".b64.txt"))
+            target.writeBytes(Base64.getMimeDecoder().decode(src.readText()))
+        }
+    }
+}
+android.sourceSets.getByName("main") {
+    res.srcDir(generatedArtRes)
+}
+tasks.configureEach {
+    if (name.startsWith("merge") && name.endsWith("Resources") ||
+        name.startsWith("process") && name.endsWith("Resources") ||
+        name == "preBuild"
+    ) {
+        dependsOn(decodeCharacterArt)
+    }
 }

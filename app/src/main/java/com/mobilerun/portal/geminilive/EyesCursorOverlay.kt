@@ -539,72 +539,26 @@ class EyesCursorOverlay(private val context: Context) {
             canvas.restore()
             canvas.drawPath(arrow, arrowFill)
             canvas.drawPath(arrow, arrowStroke)
-            // Cute face above the cursor (eyes ki jagah poora face).
-            val fx = dp(46f); val fy = dp(15f); val fr = dp(13f)
+            // HD character art above the cursor (image resource, not code-drawn).
+            val fx = dp(46f); val fy = dp(15f); val fr = dp(15f)
             canvas.drawCircle(fx, fy + dp(1.5f), fr, arrowShadow)
-            val petId = CharacterStudio.selectedId(context)
-            val pet = CharacterStudio.petFor(petId)
-            val facePaint = android.graphics.Paint(
-                android.graphics.Paint.ANTI_ALIAS_FLAG,
-            ).apply { color = pet.color }
-            // Ears / antenna per character.
-            when (pet.ear) {
-                "cat", "panda" -> {
-                    canvas.drawCircle(fx - dp(9f), fy - dp(10f), dp(5f), facePaint)
-                    canvas.drawCircle(fx + dp(9f), fy - dp(10f), dp(5f), facePaint)
-                }
-                "bunny" -> {
-                    canvas.drawOval(android.graphics.RectF(fx-dp(11f),fy-dp(24f),fx-dp(4f),fy-dp(8f)), facePaint)
-                    canvas.drawOval(android.graphics.RectF(fx+dp(4f),fy-dp(24f),fx+dp(11f),fy-dp(8f)), facePaint)
-                }
-                "frog", "owl" -> {
-                    canvas.drawCircle(fx - dp(8f), fy - dp(11f), dp(4.5f), facePaint)
-                    canvas.drawCircle(fx + dp(8f), fy - dp(11f), dp(4.5f), facePaint)
-                }
-                "bee" -> {
-                    val wing = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-                        .apply { color = android.graphics.Color.argb(170, 180, 240, 255) }
-                    canvas.drawOval(android.graphics.RectF(fx-dp(20f),fy-dp(12f),fx-dp(8f),fy), wing)
-                    canvas.drawOval(android.graphics.RectF(fx+dp(8f),fy-dp(12f),fx+dp(20f),fy), wing)
-                }
-                else -> {
-                    canvas.drawLine(fx, fy - fr, fx, fy - fr - dp(7f), facePaint.apply{strokeWidth=dp(2.5f)})
-                    canvas.drawCircle(fx, fy - fr - dp(9f), dp(3.5f), facePaint)
-                }
-            }
-            val customBmp = if (petId == "custom") CharacterStudio.customBitmap(context) else null
-            if (customBmp != null) {
+            val petBmp = CharacterStudio.selectedBitmap(context)
+            if (petBmp != null) {
                 val clip = android.graphics.Path().apply {
                     addCircle(fx, fy, fr, android.graphics.Path.Direction.CW)
                 }
                 canvas.save(); canvas.clipPath(clip)
-                canvas.drawBitmap(customBmp, null,
+                canvas.drawBitmap(petBmp, null,
                     android.graphics.RectF(fx-fr, fy-fr, fx+fr, fy+fr), null)
                 canvas.restore()
-            } else {
-                canvas.drawCircle(fx, fy, fr, facePaint)
+                // Neon ring around the pet.
+                val ring = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.rgb(255, 122, 26)
+                    style = android.graphics.Paint.Style.STROKE
+                    strokeWidth = dp(1.6f)
+                }
+                canvas.drawCircle(fx, fy, fr, ring)
             }
-            val cheekPaint = android.graphics.Paint(
-                android.graphics.Paint.ANTI_ALIAS_FLAG,
-            ).apply { color = android.graphics.Color.argb(150, 255, 138, 128) }
-            canvas.drawCircle(fx - dp(7f), fy + dp(3.5f), dp(3f), cheekPaint)
-            canvas.drawCircle(fx + dp(7f), fy + dp(3.5f), dp(3f), cheekPaint)
-            if (petId != "custom") drawEye(canvas, fx - dp(4.5f), fy - dp(1.5f))
-            if (petId != "custom") drawEye(canvas, fx + dp(4.5f), fy - dp(1.5f))
-            val smilePaint = android.graphics.Paint(
-                android.graphics.Paint.ANTI_ALIAS_FLAG,
-            ).apply {
-                color = android.graphics.Color.rgb(10, 32, 39)
-                style = android.graphics.Paint.Style.STROKE
-                strokeWidth = dp(1.8f)
-                strokeCap = android.graphics.Paint.Cap.ROUND
-            }
-            canvas.drawArc(
-                android.graphics.RectF(
-                    fx - dp(4.5f), fy + dp(1f),
-                    fx + dp(4.5f), fy + dp(8f),
-                ), 20f, 140f, false, smilePaint,
-            )
             canvas.restore()
             canvas.restore()
 

@@ -30,6 +30,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import com.mobilerun.portal.R
 import kotlin.concurrent.thread
 
 /**
@@ -42,17 +43,36 @@ object CharacterStudio {
     const val CUSTOM_FILE = "custom_character.png"
     private const val REQ_PICK = 4719
 
-    data class Pet(val id: String, val name: String, val color: Int, val ear: String, val tagline: String)
-
-    val PETS = listOf(
-        Pet("pilot", "Pilot Bot", 0xfff06423 .toInt(), "antenna", "Warm orange robot"),
-        Pet("cat", "Cat Bot", 0xffffd6a5 .toInt(), "cat", "Cream cat companion"),
-        Pet("frog", "Frog Bot", 0xff78dcaa .toInt(), "frog", "Mint frog friend"),
-        Pet("owl", "Owl Bot", 0xff78b4ff .toInt(), "owl", "Blue owl helper"),
-        Pet("bunny", "Bunny Bot", 0xffffaacd .toInt(), "bunny", "Pink bunny buddy"),
-        Pet("bee", "Bee Bot", 0xffffcd3c .toInt(), "bee", "Yellow bee worker"),
-        Pet("panda", "Panda Bot", 0xfff5f5f5 .toInt(), "panda", "Ink panda pal"),
+    data class Pet(
+        val id: String, val name: String, val color: Int, val ear: String,
+        val tagline: String, val artRes: Int,
     )
+
+    // HD character art lives in res/drawable-nodpi (generated images, not code-drawn).
+    val PETS = listOf(
+        Pet("pilot", "Pilot Bot", 0xfff06423 .toInt(), "antenna", "Warm orange robot", R.drawable.char_pilot),
+        Pet("cat", "Cat Bot", 0xffffd6a5 .toInt(), "cat", "Cream cat companion", R.drawable.char_cat),
+        Pet("frog", "Frog Bot", 0xff78dcaa .toInt(), "frog", "Mint frog friend", R.drawable.char_frog),
+        Pet("owl", "Owl Bot", 0xff78b4ff .toInt(), "owl", "Blue owl helper", R.drawable.char_owl),
+        Pet("bunny", "Bunny Bot", 0xffffaacd .toInt(), "bunny", "Pink bunny buddy", R.drawable.char_bunny),
+        Pet("bee", "Bee Bot", 0xffffcd3c .toInt(), "bee", "Yellow bee worker", R.drawable.char_bee),
+        Pet("panda", "Panda Bot", 0xfff5f5f5 .toInt(), "panda", "Ink panda pal", R.drawable.char_panda),
+    )
+
+    private val artCache = HashMap<Int, Bitmap?>()
+
+    /** Decoded HD character bitmap for cursor / onboarding, cached. */
+    fun artBitmap(context: Context, resId: Int): Bitmap? =
+        artCache.getOrPut(resId) {
+            runCatching { BitmapFactory.decodeResource(context.resources, resId) }.getOrNull()
+        }
+
+    /** Bitmap for the currently selected character (custom picture wins). */
+    fun selectedBitmap(context: Context): Bitmap? {
+        val id = selectedId(context)
+        if (id == "custom") customBitmap(context)?.let { return it }
+        return artBitmap(context, petFor(id).artRes)
+    }
 
     // Creator branding is stored in several independent places. If one copy
     // is changed, the others restore it automatically.
@@ -96,6 +116,7 @@ object CharacterStudio {
         // Insert studio card into the main scrolling column when possible.
         val column = findColumn(scroll) ?: return
         column.addView(buildCard(activity, apiKeyProvider), 2.coerceAtMost(column.childCount))
+        attachSettingsExtras(activity)
         val prefs = activity.getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_ONBOARDED, false)) {
             Handler(Looper.getMainLooper()).postDelayed({ showOnboarding(activity) }, 450)
@@ -132,6 +153,12 @@ object CharacterStudio {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = 28 }
         }
+        card.addView(ImageView(ctx).apply {
+            setImageResource(R.drawable.fp_logo_art)
+            layoutParams = LinearLayout.LayoutParams(150, 150).apply { gravity = Gravity.CENTER }
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "FreePilot Live logo"
+        })
         card.addView(text(ctx, "Choose your pilot", 20f, 0xff191919 .toInt(), true))
         card.addView(text(ctx, "Pick a cute cursor pet, or upload your own picture.", 13f, 0xff5a5a5a .toInt()))
         val status = text(ctx, "", 13f, 0xfff06423 .toInt(), true)
@@ -145,7 +172,7 @@ object CharacterStudio {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
                 setPadding(14, 14, 14, 14)
                 background = rounded(pet.color, 36f)
-                layoutParams = LinearLayout.LayoutParams(190, 230).apply { marginEnd = 18 }
+                layoutParams = LinearLayout.LayoutParams(205, 305).apply { marginEnd = 18 }
                 isClickable = true
                 setOnClickListener {
                     ctx.getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE)
@@ -156,7 +183,12 @@ object CharacterStudio {
                     Toast.makeText(ctx, "${pet.name} selected", Toast.LENGTH_SHORT).show()
                 }
             }
-            cell.addView(text(ctx, faceGlyph(pet.ear), 30f, 0xff191919 .toInt(), true).apply { gravity = Gravity.CENTER })
+            cell.addView(ImageView(ctx).apply {
+                setImageResource(pet.artRes)
+                layoutParams = LinearLayout.LayoutParams(150, 150)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = pet.name
+            })
             cell.addView(text(ctx, pet.name, 13f, 0xff191919 .toInt(), true).apply { gravity = Gravity.CENTER })
             cell.addView(text(ctx, pet.tagline, 10f, 0xff464646 .toInt()).apply { gravity = Gravity.CENTER })
             row.addView(cell)
@@ -166,12 +198,12 @@ object CharacterStudio {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
             setPadding(14, 14, 14, 14)
             background = rounded(0xff191919 .toInt(), 36f)
-            layoutParams = LinearLayout.LayoutParams(210, 230)
+            layoutParams = LinearLayout.LayoutParams(215, 305)
             isClickable = true
             setOnClickListener { pickPhoto(activity, apiKeyProvider, status) }
         }
         val customImg = ImageView(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(110, 110)
+            layoutParams = LinearLayout.LayoutParams(150, 150)
             scaleType = ImageView.ScaleType.CENTER_CROP
             customBitmap(ctx)?.let { setImageBitmap(it) }
         }
@@ -187,26 +219,26 @@ object CharacterStudio {
         })
         refreshStatus()
         card.addView(status.apply { setPadding(0, 16, 0, 0) })
-        card.addView(text(ctx, "Try saying", 16f, 0xff191919 .toInt(), true).apply { setPadding(0, 24, 0, 8) })
-        listOf(
-            "Play my favorite song on YouTube",
-            "Take a selfie and change my clothes in Gemini",
-            "Download this video and send it to my WhatsApp",
-            "Solve this quiz for me",
-            "Search this name and open the best result",
-        ).forEachIndexed { i, example ->
-            val chip = text(ctx, "  $example", 13f, 0xff191919 .toInt()).apply {
-                background = rounded(Color.WHITE, 40f)
-                setPadding(24, 16, 24, 16)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { bottomMargin = 12 }
-                alpha = 0f; translationX = -60f
-                animate().alpha(1f).translationX(0f).setStartDelay(150L * i).setDuration(420).start()
-            }
-            card.addView(chip)
+        return card
+    }
+
+
+    /** Privacy, guide and credit live in Settings, keeping Home clean. */
+    private fun attachSettingsExtras(activity: Activity) {
+        val section = activity.findViewById<ViewGroup>(R.id.section_settings) ?: return
+        if (section.findViewWithTag<View>("fp_settings_extras") != null) return
+        val ctx = activity
+        val wrap = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "fp_settings_extras"
+            setPadding(36, 24, 36, 24)
+            background = rounded(0xfffff8f0 .toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = 24 }
         }
-        card.addView(Button(ctx).apply {
+        val settings = wrap
+        settings.addView(Button(ctx).apply {
             text = "Privacy policy"
             setOnClickListener {
                 AlertDialog.Builder(activity).setTitle("Privacy policy")
@@ -214,19 +246,14 @@ object CharacterStudio {
                     .setPositiveButton("OK", null).show()
             }
         })
-        card.addView(Button(ctx).apply {
+        settings.addView(Button(ctx).apply {
             text = "How to get started"
             setOnClickListener { showOnboarding(activity) }
         })
-        card.addView(text(ctx, brand(), 11f, 0xfff06423 .toInt(), true).apply {
+        settings.addView(text(ctx, brand(), 11f, 0xfff06423 .toInt(), true).apply {
             gravity = Gravity.CENTER; setPadding(0, 14, 0, 0)
         })
-        return card
-    }
-
-    private fun faceGlyph(ear: String): String = when (ear) {
-        "cat" -> "◕‿◕"; "frog" -> "◉‿◉"; "owl" -> "◉.◉"; "bunny" -> "•‿•"
-        "bee" -> "◕.◕"; "panda" -> "●‿●"; else -> "◕‿◕"
+        section.addView(wrap)
     }
 
     private var pendingKeyProvider: (() -> String)? = null
@@ -271,15 +298,18 @@ object CharacterStudio {
 
     fun showOnboarding(activity: Activity) {
         val pages = listOf(
-            Triple("Welcome to FreePilot Live", "Your cute pilot listens, sees the screen, and does the task for you. ${brand()}.", "◕‿◕"),
-            Triple("Get your free API key", "Open Google AI Studio, sign in, tap Get API key, create a key, and paste it in the app. Your key stays on your phone.", "⚿"),
-            Triple("Allow permissions", "Turn on Accessibility, Display over other apps, Microphone and Photos so your pilot can see, tap and attach exact pictures.", "✓"),
-            Triple("Choose your character", "Pick one of seven pets, or upload your own picture to use directly as the cursor character. No API generation, no bill.", "★"),
-            Triple("Privacy and your data", "Your screen and microphone are sent only to Google Gemini using your own API key, nowhere else. On the free tier Google may use data to improve its products, so never use banking or OTP screens. Your key, settings and uploaded picture stay stored locally on your phone.", "🔒"),
-            Triple("Just speak", "Tap Start Live and say a task, for example: Play a song on YouTube. Watch the cursor checklist as each step finishes.", "▶"),
+            Triple("Welcome to FreePilot Live", "Your cute pilot listens, sees the screen, and does the task for you. ${brand()}.", R.drawable.fp_logo_art),
+            Triple("Get your free API key", "Open Google AI Studio, sign in, tap Get API key, create a key, and paste it in the app. Your key stays on your phone.", R.drawable.char_pilot),
+            Triple("Allow permissions", "Turn on Accessibility, Display over other apps, Microphone and Photos so your pilot can see, tap and attach exact pictures.", R.drawable.char_cat),
+            Triple("Choose your character", "Pick one of seven pets, or upload your own picture to use directly as the cursor character. No API generation, no bill.", R.drawable.char_bunny),
+            Triple("Privacy and your data", "Your screen and microphone are sent only to Google Gemini using your own API key, nowhere else. On the free tier Google may use data to improve its products, so never use banking or OTP screens. Your key, settings and uploaded picture stay stored locally on your phone.", R.drawable.char_panda),
+            Triple("Just speak", "Tap Start Live and say a task, for example: Play a song on YouTube. Watch the cursor checklist as each step finishes.", R.drawable.char_bee),
         )
         var index = 0
-        val glyph = text(activity, "", 64f, 0xfff06423 .toInt(), true).apply { gravity = Gravity.CENTER }
+        val glyph = ImageView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(340, 340).apply { gravity = Gravity.CENTER }
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
         val title = text(activity, "", 24f, 0xff191919 .toInt(), true).apply { gravity = Gravity.CENTER }
         val body = text(activity, "", 15f, 0xff505050 .toInt()).apply { gravity = Gravity.CENTER; setPadding(20, 16, 20, 0) }
         val dots = text(activity, "", 16f, 0xfff06423 .toInt(), true).apply { gravity = Gravity.CENTER; setPadding(0, 18, 0, 0) }
@@ -291,11 +321,11 @@ object CharacterStudio {
         }
         fun render() {
             val (t, b, g) = pages[index]
-            glyph.text = g; title.text = t; body.text = b
+            glyph.setImageResource(g); title.text = t; body.text = b
             dots.text = pages.indices.joinToString(" ") { if (it == index) "●" else "○" }
             layout.alpha = 0f; layout.translationY = 50f
             layout.animate().alpha(1f).translationY(0f).setDuration(380).start()
-            glyph.animate().rotationBy(360f).setDuration(600).start()
+            glyph.scaleX = 0.85f; glyph.scaleY = 0.85f; glyph.animate().scaleX(1f).scaleY(1f).setDuration(420).start()
         }
         render()
         val dialog = AlertDialog.Builder(activity).setView(layout)
