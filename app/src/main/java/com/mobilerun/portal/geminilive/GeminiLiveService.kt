@@ -274,6 +274,8 @@ class GeminiLiveService : Service() {
     @Volatile private var playSearchDoneForTask = ""
     @Volatile private var lastEnterText = ""
     @Volatile private var lastEnterAtMs = 0L
+    @Volatile private var photoTaskKey = ""
+    @Volatile private var photoCountThisTask = 0
     // App the current task belongs to; a browser redirect away from it
     // (ad click) auto-recovers with press_back. Null = unknown, no recovery.
     @Volatile private var expectedPackage: String? = null
@@ -3314,7 +3316,7 @@ class GeminiLiveService : Service() {
         var candidates: List<GeminiLiveProtocol.ElementSummary> = emptyList()
         var enterRetried = false
         val startedAt = System.currentTimeMillis()
-        val deadline = startedAt + 6000
+        val deadline = startedAt + 10000
         while (System.currentTimeMillis() < deadline && !isTaskCancelled()) {
             lastActivityMs = System.currentTimeMillis()
             val snap = captureSnapshotFresh()
@@ -3933,6 +3935,14 @@ class GeminiLiveService : Service() {
         if (!toolRunning.compareAndSet(false, true)) {
             return "ek tool pehle se chal raha hai, thora intezar karo"
         }
+        updateProcessingText(
+            name,
+            args.optString("name").ifBlank {
+                args.optString("label").ifBlank {
+                    args.optString("text")
+                }
+            },
+        )
         val service = MobilerunAccessibilityService.getInstance()
         var toolResult = ""
         val result = try {
@@ -4308,6 +4318,18 @@ class GeminiLiveService : Service() {
                         )
                         return decision.message
                     }
+                    GeminiLiveProtocol.SiteAction.WAIT_COUNTDOWN -> {
+                        val secs = decision.downloadIndex
+                            .coerceIn(1, 15)
+                        GeminiLiveLog.log(
+                            "Countdown wait: ${secs}s, koi tap nahi, " +
+                                "phir asal download button khud",
+                        )
+                        cursor?.setProcessingText("Video downloading...")
+                        sleepCancellable((secs + 1) * 1000L)
+                        return decision.message + " " +
+                            waitForDownload(90, "")
+                    }
                     GeminiLiveProtocol.SiteAction.NONE -> Unit
                 }
                 if (name == "tap_element" || name == "tap_by_label") {
@@ -4320,6 +4342,37 @@ class GeminiLiveService : Service() {
                         GeminiLiveLog.log("Galat button roka: $block")
                         return block
                     }
+                }
+            }
+            // Search submit ke foran baad URL/search bar par tap
+            // wahi second mein purana chakkar hai: roko, results
+            // ka wait / deterministic play khud hoga.
+            if (name in setOf("tap_element", "tap_by_label", "tap")) {
+                val tappedEl = snapOnce.firstOrNull {
+                    it.index == args.optInt("index", -1)
+                } ?: snapOnce.firstOrNull {
+                    it.label.equals(
+                        args.optString("label"), ignoreCase = true,
+                    )
+                }
+                val sinceEnter = System.currentTimeMillis() - lastEnterAtMs
+                if (tappedEl != null && lastEnterAtMs > 0 &&
+                    sinceEnter in 0..12000 &&
+                    (tappedEl.node.nodeInfo.isEditable ||
+                        GeminiLiveProtocol.isUrlOrSearchBarTap(
+                            tappedEl.label,
+                            tappedEl.node.nodeInfo.viewIdResourceName,
+                        ))
+                ) {
+                    GeminiLiveLog.log(
+                        "URL bar tap roka: search submit ke " +
+                            "${sinceEnter}ms baad '${tappedEl.label}'",
+                    )
+                    val playStep = deterministicPlayAfterSearch("", false)
+                    return "URL/SEARCH BAR TAP ROKA: search ho " +
+                        "chuki hai, dobara URL par tap mat karo. " +
+                        "Results ka wait karo, best result tap karo." +
+                        playStep
                 }
             }
             toolResult = when (name) {
@@ -6092,7 +6145,24 @@ class GeminiLiveService : Service() {
         val autoSubmit = GeminiLiveProtocol.shouldAutoSubmit(
             submitArg, fieldLabel, node.viewIdResourceName,
         )
-        if (!autoSubmit) return "typed, field mein ab hai: '${actual ?: text}'"
+        if (!autoSubmit) {
+            // Calculator mein expression paste/type ho to = khud
+            // dabao, warna hal nahi hota.
+            if (GeminiLiveProtocol.isCalculatorPackage(currentPackage()) &&
+                GeminiLiveProtocol.isMathExpressionText(text) &&
+                !text.trim().endsWith("=")
+            ) {
+                val eq = tapLabelExact("=") ||
+                    tapLabelExact("Equals") || tapLabelExact("equal")
+                GeminiLiveLog.log("Calculator equals khud dabaya: $eq")
+                sleepCancellable(500)
+                val resultText = allScreenLabels().take(6)
+                    .joinToString(" | ")
+                return "typed ('${actual ?: text}') + equals " +
+                    "dabaya=$eq. Screen: $resultText. Jawab bata do."
+            }
+            return "typed, field mein ab hai: '${actual ?: text}'"
+        }
         Thread.sleep(150)
         val submitAction = if (GeminiLiveProtocol.isBrowserUrlBar(
                 fieldLabel, node.viewIdResourceName,
@@ -9369,6 +9439,15 @@ class GeminiLiveService : Service() {
         app: String = "", to: String = "", text: String = "",
         exactPhotoOnly: Boolean = false,
     ): String {
+        val isAiApp = app.lowercase().let {
+            it.contains("gemini") || it.contains("chatgpt") ||
+                it.contains("bard")
+        }
+        val promptText = if (isAiApp) {
+            GeminiLiveProtocol.geminiEditPromptFor(
+                taskInstruction.ifBlank { lastUserInstruction }, text,
+            )
+        } else text
         // attach_exact_image: asal captured photo hi jayegi,
         // baad ki downloaded file/screenshot uski jagah nahi.
         val useDownloaded = !exactPhotoOnly &&
@@ -9459,7 +9538,7 @@ class GeminiLiveService : Service() {
                 type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
                 clipData = ClipData.newRawUri("FreePilot file", uri)
-                if (text.isNotBlank()) putExtra(Intent.EXTRA_TEXT, text)
+                if (promptText.isNotBlank()) putExtra(Intent.EXTRA_TEXT, promptText)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             val resolvedPkg = pkgCandidates.firstOrNull { cand ->
@@ -9517,9 +9596,20 @@ class GeminiLiveService : Service() {
                         resolvedPkg != "com.google.android.googlequicksearchbox" &&
                         resolvedPkg != "com.openai.chatgpt")
                 ) {
+                    if (isAiApp && promptText.isNotBlank()) {
+                        // Attach ho gaya, prompt bhoolna mana: code
+                        // khud prompt type karke send karega.
+                        val typed = typeText(promptText, false, true)
+                        sleepCancellable(600)
+                        val sent = tapSend()
+                        return "ATTACH+PROMPT+SEND KHUD KIYA: file=$name " +
+                            "preview verify, prompt type=$typed, " +
+                            "send=$sent. Result ka wait karo, phir " +
+                            "download_current_image se verify karo."
+                    }
                     "EXACT FILE $app MEIN ATTACH HO GAYI (file: $name" +
                         (if (to.isNotBlank()) ", to: $to" else "") +
-                        (if (text.isNotBlank()) {
+                        (if (promptText.isNotBlank()) {
                             ", prompt/caption sath hai"
                         } else {
                             ""
@@ -9544,9 +9634,12 @@ class GeminiLiveService : Service() {
                             snap2 = captureSnapshotFresh()
                         }
                         val attached2 = GeminiLiveProtocol.hasAttachmentIndicator(snap2.map{it.label})
-                        val promptRes = if (text.isNotBlank()) typeText(text,false,true) else ""
-                        "ATTACH KHUD KIYA: preview=$attached2 promptType=$promptRes. " +
-                        if (attached2) "Ab tap_send karo." else "Preview ab bhi nahi, send mat karo, fresh screen dekho."
+                        val promptRes = if (promptText.isNotBlank()) typeText(promptText,false,true) else ""
+                        val sent2 = if (attached2 && isAiApp) {
+                            sleepCancellable(500); tapSend()
+                        } else ""
+                        "ATTACH KHUD KIYA: preview=$attached2 promptType=$promptRes send=$sent2. " +
+                        if (attached2) "Result ka wait karo." else "Preview ab bhi nahi, send mat karo, fresh screen dekho."
                     }
                 }
             } else if (pkg == "com.google.android.apps.bard") {
@@ -10035,6 +10128,21 @@ class GeminiLiveService : Service() {
     }
 
     private fun takePhoto(): String {
+        val taskKey = taskInstruction.ifBlank { lastUserInstruction }
+        if (photoTaskKey != taskKey) {
+            photoTaskKey = taskKey
+            photoCountThisTask = 0
+        }
+        val wanted = GeminiLiveProtocol.requestedPhotoCount(taskKey)
+        if (photoCountThisTask >= wanted) {
+            GeminiLiveLog.log(
+                "TakePhoto repeat roka: is task mein " +
+                    "$photoCountThisTask/$wanted photo ho chuki",
+            )
+            return "PHOTO HO CHUKI HAI: is task mein $wanted " +
+                "photo le li gayi hai, dobara shutter mat dabao. " +
+                "Agla step karo (attach/edit/send jo bola tha)."
+        }
         syncSessionCameraPkg()
         var snapshot = captureSnapshot()
         val activeInstr = taskInstruction.ifBlank { lastUserInstruction }
@@ -10101,6 +10209,7 @@ class GeminiLiveService : Service() {
         // wahi file jaye, gallery se koi aur select na ho.
         var captured: GeminiLiveProtocol.ImageRecord? = null
         if (verified) {
+            photoCountThisTask++
             lastPhotoTakenAtMs = System.currentTimeMillis()
             val mediaPerm = if (Build.VERSION.SDK_INT >= 33) {
                 android.Manifest.permission.READ_MEDIA_IMAGES
@@ -10595,21 +10704,12 @@ class GeminiLiveService : Service() {
         pasteIntoField(taskLink)
         // submit once
         listOf("Convert","Download","Start","Get").firstOrNull{ tapLabelExact(it) }
-        sleepCancellable(3000)
-        // Download button, ad aye to ek back phir wahi
-        repeat(3) {
-            if (tapLabelExact("Download Now") || tapLabelExact("Download")) {
-                sleepCancellable(1500)
-                if (GeminiLiveProtocol.isBrowserPackage(currentPackage())) {
-                    // ad page ho sakta hai: ek back, wahi button
-                    pressBackQuiet(); sleepCancellable(800)
-                    tapLabelExact("Download Now") || tapLabelExact("Download")
-                }
-                return waitForDownload(60,"")
-            }
-            sleepCancellable(2000)
-        }
-        return "Download button nahi mila, screen dekho, YouTube offline mat karo"
+        // Countdown/Preparing wait + exact ready button + ad par
+        // ek back phir wahi + file verify: sab waitForDownload
+        // deterministic karta hai. "Download another video" ya
+        // app-download trap kabhi tap nahi hoga.
+        cursor?.setProcessingText("Video downloading...")
+        return waitForDownload(120, "")
     }
     private fun solveQuiz(question: String, options: String): String {
         val snap = captureSnapshotFresh()

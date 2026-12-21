@@ -2066,8 +2066,18 @@ object GeminiLiveProtocol {
                 if (secs >= 120) score += 5
             }
             e to score
-        }.filter { it.second >= 20 }
-            .sortedWith(compareByDescending<Pair<ElementSummary, Int>> {
+        }.let { scored ->
+            val strong = scored.filter { it.second >= 20 }
+            // ASR spelling farq par ek word match bhi kaafi hai,
+            // warna song search par atka rehta hai. Suggestion
+            // row (label == query) result nahi hai.
+            strong.ifEmpty {
+                scored.filter {
+                    it.second >= 10 &&
+                        !it.first.label.trim().equals(phrase, true)
+                }
+            }
+        }.sortedWith(compareByDescending<Pair<ElementSummary, Int>> {
                 it.second
             }.thenBy { it.first.rect?.top ?: it.first.index }
                 .thenBy { it.first.index })
@@ -3653,11 +3663,17 @@ object GeminiLiveProtocol {
         val task = taskInstruction.lowercase()
         val arg = toolArg.trim()
         val byTool = when (toolName) {
-            "download_current_image", "wait_for_download" ->
+            "download_video", "download_current_image",
+            "wait_for_download" ->
                 if ("video" in task) "Video downloading..."
                 else if ("song" in task || "music" in task) {
                     "Song downloading..."
                 } else "Downloading..."
+            "copy_video_link" -> "Link copying..."
+            "attach_exact_image" -> "Image attaching..."
+            "solve_quiz" -> "Quiz solving..."
+            "calculate" -> "Calculating..."
+            "press_enter", "ime_action" -> "Searching..."
             "tap_send", "share_latest_image", "share_text",
             "share_answer" ->
                 if ("whatsapp" in task) "Sending on WhatsApp..."
@@ -4482,7 +4498,20 @@ object GeminiLiveProtocol {
         "your file is being prepared", "link is being generated",
     )
 
+    /** Y2Mate jaisi countdown: "Download available in 3 seconds". */
+    fun downloadCountdownSeconds(texts: List<String>): Int? {
+        val joined = texts.joinToString(" ").lowercase()
+        val rx = Regex(
+            "(?:download (?:available|ready) in|available in|" +
+                "ready in|link (?:ready|available) in|wait)" +
+                "\\s*(\\d{1,2})\\s*(?:s|sec|seconds?)\\b",
+        )
+        return rx.find(joined)?.groupValues?.get(1)?.toIntOrNull()
+            ?.takeIf { it in 1..60 }
+    }
+
     fun isPreparingText(texts: List<String>): Boolean {
+        if (downloadCountdownSeconds(texts) != null) return true
         val joined = texts.joinToString(" ").lowercase()
         return PREPARING_WORDS.any { joined.contains(it) }
     }
@@ -4493,6 +4522,9 @@ object GeminiLiveProtocol {
         "sign up", "allow notifications", "subscribe",
         "download app", "download apk", "download installer",
         "download extension", "download browser", "chrome extension",
+        "another", "get the app", "download on", "google play",
+        "app store", "apk", "for android", "for ios", "install app",
+        "free app", "download more", "convert another", "new download",
     )
 
     private val QUALITY_CONTEXT_RX =
@@ -4506,6 +4538,13 @@ object GeminiLiveProtocol {
         screenTexts: List<String> = emptyList(),
         afterPreparing: Boolean = false,
     ): ElementSummary? {
+        // Countdown chal raha ho to koi button ready nahi: asal
+        // button seconds baad aye ga, "Download another video"
+        // jaisa samne wala button tap karna download skip hai.
+        if (downloadCountdownSeconds(
+                screenTexts + elements.map { it.label },
+            ) != null
+        ) return null
         val pageHasAdSignals = hasAdSignals(screenTexts)
         fun score(e: ElementSummary): Int {
             if (!e.enabled) return -100
@@ -7324,6 +7363,19 @@ object GeminiLiveProtocol {
         ) {
             return null
         }
+        val countdown = downloadCountdownSeconds(
+            screenTexts + elements.map { it.label },
+        )
+        if (countdown != null) {
+            val l = tappedLabel.lowercase().trim()
+            if (listOf("close", "skip", "back", "dismiss", "cancel")
+                    .any { l == it || l.startsWith("$it ") }
+            ) return null
+            return "COUNTDOWN WAIT: download $countdown second mein " +
+                "available hoga, asal button abhi aya nahi. " +
+                "'$tappedLabel' tap mat karo, wait_for_download " +
+                "karo, button ate hi code khud exact tap karega."
+        }
         val btn = pickReadyDownloadButton(
             elements, screenTexts, afterPreparing = readyCues,
         ) ?: return null
@@ -7418,7 +7470,7 @@ object GeminiLiveProtocol {
 
     enum class SiteAction {
         NONE, PASTE_FIRST, PASTE_AGAIN, TAP_DOWNLOAD_INSTEAD,
-        BLOCK_SUBMIT_AGAIN,
+        BLOCK_SUBMIT_AGAIN, WAIT_COUNTDOWN,
     }
 
     data class SiteDecision(
@@ -7467,6 +7519,23 @@ object GeminiLiveProtocol {
             return SiteDecision(SiteAction.NONE)
         }
         val st = state ?: SiteWorkflow(host)
+        val countdown = downloadCountdownSeconds(
+            screenTexts + elements.map { it.label },
+        )
+        if (countdown != null && toolName in setOf(
+                "tap_by_label", "tap_element", "tap", "scroll",
+                "scroll_horizontal", "press_enter", "ime_action",
+            )
+        ) {
+            return SiteDecision(
+                SiteAction.WAIT_COUNTDOWN,
+                "COUNTDOWN: download $countdown second mein " +
+                    "available hoga. Koi button tap mat karo, " +
+                    "code wait karke asal download button khud " +
+                    "tap karega.",
+                countdown, "",
+            )
+        }
         val readyCues = hasReadyDownloadCues(screenTexts, elements)
         val postSubmitOrResult = st.submitted || st.resultSeen || readyCues ||
             (st.pasted && fieldHasLink) || !hasInputField
@@ -7832,6 +7901,62 @@ object GeminiLiveProtocol {
             .replace(Regex("[^a-z0-9]+"), "-").trim('-').take(30)
             .ifBlank { "jawab" }
         return "freepilot-$slug-$nowMs.txt"
+    }
+
+    /** Gemini edit prompt task se khud banao, model bhoolay to bhi. */
+    fun geminiEditPromptFor(task: String, provided: String = ""): String {
+        if (provided.isNotBlank()) return provided.trim()
+        val t = task.trim()
+        val change = when {
+            listOf("cloth", "kapre", "kapray", "outfit", "dress")
+                .any { t.lowercase().contains(it) } ->
+                "change only the clothes to a stylish, premium outfit"
+            listOf("background", "bg").any { t.lowercase().contains(it) } ->
+                "change only the background to a beautiful, natural scene"
+            listOf("hair", "baal").any { t.lowercase().contains(it) } ->
+                "change only the hairstyle to a neat, stylish look"
+            else -> "apply exactly this edit: $t"
+        }
+        return "Edit the attached photo: $change. Keep the same " +
+            "person, same face, same identity, same pose and same " +
+            "skin tone. Do not change the face. Make the result " +
+            "photorealistic, high quality, natural lighting, " +
+            "sharp details. Only the requested change, nothing else."
+    }
+
+    fun isMathExpressionText(text: String): Boolean {
+        val t = text.trim()
+        return t.length >= 3 && t.any { it.isDigit() } &&
+            t.any { it in "+-*/x×÷=()" } &&
+            t.all { it.isDigit() || it in "+-*/x×÷=().,% " }
+    }
+
+    fun isCalculatorPackage(pkg: String?): Boolean {
+        val p = pkg?.lowercase() ?: return false
+        return p.contains("calculator") || p.contains(".calc")
+    }
+
+    /** Search submit ke foran baad URL/search bar tap = wahi purana chakkar. */
+    fun isUrlOrSearchBarTap(label: String, viewId: String?): Boolean {
+        val l = label.lowercase()
+        val v = viewId?.lowercase() ?: ""
+        return v.contains("url") || v.contains("omnibox") ||
+            v.contains("search_box") || v.contains("searchbox") ||
+            l.contains("search or type") || l.contains("address bar")
+    }
+
+    /** Ek task mein kitni photos mangi gayi (default 1). */
+    fun requestedPhotoCount(task: String): Int {
+        val t = task.lowercase()
+        val digit = Regex("(\\d+)\\s*(?:photo|picture|selfie|tasveer)")
+            .find(t)?.groupValues?.get(1)?.toIntOrNull()
+        if (digit != null) return digit.coerceIn(1, 10)
+        return when {
+            listOf("teen", "three", "3 ").any { t.contains(it) } -> 3
+            listOf("do photo", "two photo", "2 photo", "dono")
+                .any { t.contains(it) } -> 2
+            else -> 1
+        }
     }
 
     // ---- Calculator (pure, unit tested) ----

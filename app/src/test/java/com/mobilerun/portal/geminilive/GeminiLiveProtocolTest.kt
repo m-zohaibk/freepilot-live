@@ -5193,4 +5193,49 @@ class GeminiLiveProtocolTest {
         val decl = GeminiLiveProtocol.functionDeclarations().toString()
         assertTrue(decl.contains("copy_video_link") && decl.contains("download_video") && decl.contains("solve_quiz"))
     }
+
+    @org.junit.Test fun v143PhoneReports() {
+        val els = listOf(
+            el(1, "Download another video", 500, 1900),
+            el(2, "Download", 500, 1500),
+            el(3, "Download our app", 500, 1200),
+            el(4, "Get the app on Google Play", 500, 1000),
+        )
+        val countdownTexts = listOf(
+            "Your download is ready!",
+            "Download available in 3 seconds.",
+            "Serena - Safari MP4 360p",
+        )
+        assertEquals(3, GeminiLiveProtocol.downloadCountdownSeconds(countdownTexts))
+        assertTrue(GeminiLiveProtocol.isPreparingText(countdownTexts))
+        // Countdown par koi button ready nahi, another-video trap hai.
+        assertTrue(GeminiLiveProtocol.pickReadyDownloadButton(els, countdownTexts, true) == null)
+        val ready = GeminiLiveProtocol.pickReadyDownloadButton(
+            els, listOf("Your download is ready MP4 360p"), true,
+        )
+        assertEquals("Download", ready?.label)
+        assertTrue(GeminiLiveProtocol.wrongDownloadTapBlock(
+            "video download karo", 1, "Download another video", els, countdownTexts,
+        )?.contains("COUNTDOWN") == true)
+        val decision = GeminiLiveProtocol.siteWorkflowDecision(
+            "video download karo", "tap_element", 1,
+            "Download another video", "y2mate.is", null, els,
+            countdownTexts, fieldHasLink = false,
+            hasInputField = false, taskLinkKnown = true,
+        )
+        assertEquals(GeminiLiveProtocol.SiteAction.WAIT_COUNTDOWN, decision.action)
+        // Gemini prompt khud, calculator, photo count, cursor text.
+        assertTrue(GeminiLiveProtocol.geminiEditPromptFor(
+            "selfie lo phir Gemini mein clothes change karo",
+        ).contains("same face"))
+        assertTrue(GeminiLiveProtocol.isMathExpressionText("12+34*5"))
+        assertTrue(GeminiLiveProtocol.isCalculatorPackage("com.google.android.calculator"))
+        assertEquals(1, GeminiLiveProtocol.requestedPhotoCount("selfie lo"))
+        assertEquals(3, GeminiLiveProtocol.requestedPhotoCount("teen photo lo"))
+        assertEquals("Video downloading...",
+            GeminiLiveProtocol.processingTextFor("video download", "download_video"))
+        assertEquals("Image attaching...",
+            GeminiLiveProtocol.processingTextFor("gemini edit", "attach_exact_image"))
+        assertTrue(GeminiLiveProtocol.isUrlOrSearchBarTap("Search or type URL", null))
+    }
 }
