@@ -67,7 +67,7 @@ class AnswerOverlay(private val context: Context) {
                             0.86f).toInt()
                         background = GradientDrawable(
                             GradientDrawable.Orientation.TL_BR,
-                            intArrayOf(0xE61B1140.toInt(), 0xE60B2A4A.toInt()),
+                            intArrayOf(0xF0101922.toInt(), 0xF00D2223.toInt()),
                         ).apply {
                             cornerRadius = 20 * density
                             setStroke(

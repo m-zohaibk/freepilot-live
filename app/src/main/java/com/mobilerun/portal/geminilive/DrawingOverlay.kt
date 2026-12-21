@@ -54,13 +54,13 @@ class DrawingOverlay(private val context: Context) {
     }
 
     private fun ensureWindow() {
-        mainHandler.post {
+        val task = Runnable {
             // Stale detached view (system ne window hata diya ho)
             // par rukna hi display band honay ki wajah tha: dobara banao.
             if (view != null && view?.isAttachedToWindow == true) {
                 windowShown = true
                 view?.invalidate()
-                return@post
+                return@Runnable
             }
             view = null
             windowShown = false
@@ -85,6 +85,19 @@ class DrawingOverlay(private val context: Context) {
             runCatching { windowManager.addView(v, p) }
                 .onSuccess { view = v; windowShown = true }
                 .onFailure { windowShown = false }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run()
+        } else {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            mainHandler.post {
+                try {
+                    task.run()
+                } finally {
+                    latch.countDown()
+                }
+            }
+            latch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
         }
     }
 

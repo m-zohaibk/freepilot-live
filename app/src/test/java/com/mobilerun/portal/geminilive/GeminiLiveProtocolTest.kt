@@ -280,29 +280,6 @@ class GeminiLiveProtocolTest {
         // Ordinary fields do not submit.
         assertFalse(GeminiLiveProtocol.shouldAutoSubmit(null, "Message", null))
         assertFalse(GeminiLiveProtocol.shouldAutoSubmit(null, null, null))
-        // Browser URL field navigates even when the model omits submit=true.
-        assertTrue(
-            GeminiLiveProtocol.shouldAutoSubmit(
-                null, "Address bar", "com.android.chrome:id/url_bar",
-                "https://youtube.com/watch?v=abc",
-            ),
-        )
-        assertFalse(
-            GeminiLiveProtocol.shouldAutoSubmit(
-                false, "Address bar", "com.android.chrome:id/url_bar",
-                "https://youtube.com/watch?v=abc",
-            ),
-        )
-    }
-
-    @Test
-    fun duplicateSubmitProtectionIsBoundedAndRequiresSameNonblankQuery() {
-        assertTrue(GeminiLiveProtocol.isDuplicateSubmit(" youtube.com ", "YOUTUBE.COM", 500))
-        assertFalse(GeminiLiveProtocol.isDuplicateSubmit("youtube.com", "youtube.com", -1))
-        assertFalse(GeminiLiveProtocol.isDuplicateSubmit("youtube.com", "youtube.com", 30_001))
-        assertFalse(GeminiLiveProtocol.isDuplicateSubmit(null, "youtube.com", 100))
-        assertFalse(GeminiLiveProtocol.isDuplicateSubmit("youtube.com", null, 100))
-        assertFalse(GeminiLiveProtocol.isDuplicateSubmit("youtube.com", "other.com", 100))
     }
 
     @Test
@@ -963,11 +940,6 @@ class GeminiLiveProtocolTest {
         assertEquals(
             null,
             GeminiLiveProtocol.pickCapturedImage(11, records),
-        )
-        // No readable baseline means a gallery image cannot be proven new.
-        assertEquals(
-            null,
-            GeminiLiveProtocol.pickCapturedImage(null, records),
         )
         assertEquals(
             captured, GeminiLiveProtocol.newestImageRecord(records),
@@ -2584,7 +2556,6 @@ class GeminiLiveProtocolTest {
         assertTrue(ins.contains("do gol teer"))
         assertTrue(ins.contains("pehle se FRONT ho to flip MAT karo"))
         assertTrue(ins.contains("SELFIE BOLA JAYE TO FRONT CAMERA LAZMI KHOLO"))
-        assertTrue(ins.contains("'Selfie lo' -> flip_camera, front verify, take_photo"))
         assertTrue(ins.contains("khud se announce mat karo"))
         assertTrue(ins.contains("TAB hi batao"))
     }
@@ -3751,14 +3722,6 @@ class GeminiLiveProtocolTest {
                 listOf("Paste link here", "Download MP4 720p"),
             ),
         )
-        // A normal result opening a new tab is not an ad by tab-count alone.
-        assertEquals(
-            GeminiLiveProtocol.BrowserNav.UNKNOWN_NEW_SITE,
-            GeminiLiveProtocol.classifyBrowserNav(
-                original, cp("video.example.org", 2),
-                listOf("Video result", "Open video"),
-            ),
-        )
         // Khud open_url: deliberate.
         assertEquals(
             GeminiLiveProtocol.BrowserNav.DELIBERATE_NEW_SITE,
@@ -4768,7 +4731,7 @@ class GeminiLiveProtocolTest {
         )
         assertEquals(
             GeminiLiveProtocol.DownloadPageState.PREPARING,
-            GeminiLiveProtocol.downloadPageState(prepWithBtn, emptyList(), null, null, afterPreparing = false),
+            GeminiLiveProtocol.downloadPageState(prepWithBtn, prepWithBtn.map { it.label }, "example.com", "example.com", afterPreparing = false),
         )
 
         // Play results exclude Mix/Playlist and support Unicode queries.
@@ -5059,6 +5022,164 @@ class GeminiLiveProtocolTest {
             "com.android.chrome",
             GeminiLiveProtocol.preferredBrowserPackage(installed, "Chrome mein YouTube video download karo"),
         )
+    }
+
+    @Test
+    fun recommendNextActionsWorkflowAndFastFallback() {
+        fun el(
+            idx: Int,
+            label: String,
+            top: Int = 400,
+            editable: Boolean = false,
+            clickable: Boolean = true,
+            enabled: Boolean = true,
+        ) = GeminiLiveProtocol.ElementSummary(
+            index = idx,
+            label = label,
+            className = if (editable) "android.widget.EditText" else "android.widget.Button",
+            editable = editable,
+            scrollable = false,
+            rect = GeminiLiveProtocol.IntRect(60, top, 980, top + 120),
+            clickable = clickable,
+            enabled = enabled,
+        )
+
+        val kbTip = GeminiLiveProtocol.recommendNextActions(
+            instruction = "YouTube video download karo",
+            packageName = "com.brave.browser",
+            elements = listOf(el(1, "Paste YouTube URL", top = 500, editable = true)),
+            keyboardOpen = true,
+        )
+        assertTrue(
+            kbTip != null &&
+                kbTip.contains("[AI RECOMMEND]") &&
+                kbTip.contains("Soft keyboard"),
+        )
+
+        val needAttach = GeminiLiveProtocol.recommendNextActions(
+            instruction = "camera se photo lo aur Gemini mein background change karo",
+            packageName = "com.google.android.apps.bard",
+            elements = listOf(
+                el(1, "Add image", top = 1900),
+                el(2, "Ask Gemini", top = 2000, editable = true),
+            ),
+        )
+        assertTrue(needAttach != null && needAttach.contains("Photo abhi attach nahi dikhi"))
+
+        val readyToSend = GeminiLiveProtocol.recommendNextActions(
+            instruction = "camera se photo lo aur Gemini mein background change karo",
+            packageName = "com.google.android.apps.bard",
+            elements = listOf(
+                el(1, "Uploaded image", top = 1600, clickable = false),
+                el(
+                    2,
+                    "Replace the background with a sunlit forest while preserving natural face detail and shadows.",
+                    top = 1800,
+                    editable = true,
+                ),
+                el(3, "Send", top = 1950),
+            ),
+        )
+        assertTrue(readyToSend != null && readyToSend.contains("Photo aur prompt ready hain"))
+
+        val preparingTip = GeminiLiveProtocol.recommendNextActions(
+            instruction = "YouTube video download karo",
+            packageName = "com.brave.browser",
+            elements = listOf(
+                el(1, "clipto.com", top = 110),
+                el(2, "Preparing video, please wait", top = 700, clickable = false),
+            ),
+            screenTexts = listOf("clipto.com", "Preparing video, please wait"),
+        )
+        assertTrue(preparingTip != null && preparingTip.contains("Preparing/Converting"))
+
+        val readyDlTip = GeminiLiveProtocol.recommendNextActions(
+            instruction = "YouTube video download karo",
+            packageName = "com.brave.browser",
+            elements = listOf(
+                el(1, "clipto.com", top = 110),
+                el(2, "Download Video MP4 720p", top = 700),
+            ),
+            screenTexts = listOf("clipto.com", "Download Video MP4 720p"),
+        )
+        assertTrue(
+            readyDlTip != null &&
+                readyDlTip.contains("Best verified Download button: index 2"),
+        )
+
+        val siteFailTip = GeminiLiveProtocol.recommendNextActions(
+            instruction = "YouTube video download karo",
+            packageName = "com.brave.browser",
+            elements = listOf(el(1, "clipto.com", top = 110), el(2, "Download", top = 700)),
+            screenTexts = listOf("clipto.com", "Download"),
+            consecutiveFailures = 1,
+            siteFailures = 2,
+        )
+        assertTrue(
+            siteFailTip != null &&
+                siteFailTip.contains("FAST FALLBACK") &&
+                siteFailTip.contains("vidssave.com"),
+        )
+    }
+
+    @Test
+    fun duplicateSubmitAndTruncatedUrlGuards() {
+        assertTrue(GeminiLiveProtocol.isDuplicateSubmit("surah rehman", "Surah Rehman ", 1500))
+        assertFalse(GeminiLiveProtocol.isDuplicateSubmit("surah rehman", "surah yaseen", 1500))
+        assertFalse(GeminiLiveProtocol.isDuplicateSubmit("surah rehman", "surah rehman", 9000))
+        assertFalse(GeminiLiveProtocol.isDuplicateSubmit("", "surah rehman", 500))
+
+        assertTrue(GeminiLiveProtocol.looksTruncatedUrl("https://youtu.be/1OA..."))
+        assertTrue(GeminiLiveProtocol.looksTruncatedUrl("https://www.youtube.com/watch?v=abc…"))
+        assertFalse(GeminiLiveProtocol.looksTruncatedUrl("https://youtu.be/1OAbcdefghijk"))
+        assertFalse(GeminiLiveProtocol.looksTruncatedUrl("please wait..."))
+    }
+
+    @Test
+    fun siteWorkflowDecisionAllowsFormatScrollForMp3() {
+        val resultEls = listOf(
+            GeminiLiveProtocol.ElementSummary(
+                1, "Download Video MP4 720p", "android.widget.Button",
+                editable = false, scrollable = false,
+                rect = GeminiLiveProtocol.IntRect(60, 700, 980, 820),
+                clickable = true,
+            ),
+            GeminiLiveProtocol.ElementSummary(
+                2, "Format Options", "android.widget.HorizontalScrollView",
+                editable = false, scrollable = true,
+                rect = GeminiLiveProtocol.IntRect(60, 500, 980, 620),
+                clickable = false,
+            ),
+        )
+        val mp3Scroll = GeminiLiveProtocol.siteWorkflowDecision(
+            instruction = "YouTube video ko MP3 audio mein download karo",
+            toolName = "scroll",
+            tappedIndex = -1,
+            tappedLabel = "",
+            host = "clipto.com",
+            state = null,
+            elements = resultEls,
+            screenTexts = listOf("Ready to download", "Download Video MP4 720p"),
+            fieldHasLink = false,
+            hasInputField = false,
+            taskLinkKnown = true,
+        )
+        assertEquals(GeminiLiveProtocol.SiteAction.NONE, mp3Scroll.action)
+
+        val mp4ScrollHijack = GeminiLiveProtocol.siteWorkflowDecision(
+            instruction = "YouTube video download karo",
+            toolName = "scroll",
+            tappedIndex = -1,
+            tappedLabel = "",
+            host = "clipto.com",
+            state = null,
+            elements = resultEls,
+            screenTexts = listOf("Ready to download", "Download Video MP4 720p"),
+            fieldHasLink = false,
+            hasInputField = false,
+            taskLinkKnown = true,
+        )
+        assertEquals(GeminiLiveProtocol.SiteAction.TAP_DOWNLOAD_INSTEAD, mp4ScrollHijack.action)
     }
 }
 

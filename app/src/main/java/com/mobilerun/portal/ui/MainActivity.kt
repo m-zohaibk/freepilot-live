@@ -2009,7 +2009,14 @@ class MainActivity : AppCompatActivity(), ConfigManager.ConfigChangeListener {
     }
 
     private fun isAccessibilityServiceEnabled(): Boolean {
-        return MobilerunAccessibilityService.getInstance() != null
+        if (MobilerunAccessibilityService.getInstance() != null) return true
+        val setting = android.provider.Settings.Secure.getString(
+            contentResolver,
+            android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        )
+        return com.mobilerun.portal.geminilive.GeminiLiveProtocol.isAccessibilityServiceEnabled(
+            setting, packageName, MobilerunAccessibilityService::class.java.name,
+        )
     }
 
     private fun updateAccessibilityStatusIndicator() {

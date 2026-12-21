@@ -20,6 +20,7 @@ internal object AccessibilityRootResolver {
         val id: Int,
         val layer: Int,
         val type: Int,
+        val focusedOrActive: Boolean,
     )
 
     fun resolve(service: MobilerunAccessibilityService): List<RootCandidate> {
@@ -57,7 +58,9 @@ internal object AccessibilityRootResolver {
                 .asSequence()
                 .filter { descriptor ->
                     if (activeRoot != null) {
-                        descriptor.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                        (descriptor.type == AccessibilityWindowInfo.TYPE_APPLICATION ||
+                            (descriptor.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
+                                descriptor.focusedOrActive)) &&
                             descriptor.layer > activeLayer
                     } else {
                         descriptor.type == AccessibilityWindowInfo.TYPE_APPLICATION ||
@@ -143,6 +146,8 @@ internal object AccessibilityRootResolver {
             id = window.id,
             layer = window.layer,
             type = window.type,
+            focusedOrActive = runCatching { window.isFocused }.getOrDefault(false) ||
+                runCatching { window.isActive }.getOrDefault(false),
         )
     } catch (e: RuntimeException) {
         logFailure("Unable to inspect accessibility window", e)

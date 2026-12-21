@@ -176,23 +176,36 @@ class GeminiLiveActivity : AppCompatActivity() {
                     GeminiLiveProtocol.frameModeKey(mode),
                 ).apply()
         }
+        fun notifyRunningConfig() {
+            if (GeminiLiveLog.running) {
+                runCatching {
+                    startService(
+                        Intent(this, GeminiLiveService::class.java)
+                            .setAction(GeminiLiveService.ACTION_UPDATE_CONFIG),
+                    )
+                }
+            }
+        }
         showBoxesBox.isChecked =
             prefs.getBoolean(GeminiLiveService.KEY_SHOW_BOXES, false)
         showBoxesBox.setOnCheckedChangeListener { _, checked ->
             getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE).edit()
                 .putBoolean(GeminiLiveService.KEY_SHOW_BOXES, checked).apply()
+            notifyRunningConfig()
         }
         echoGateBox.isChecked =
             prefs.getBoolean(GeminiLiveService.KEY_ECHO_GATE, true)
         echoGateBox.setOnCheckedChangeListener { _, checked ->
             getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE).edit()
                 .putBoolean(GeminiLiveService.KEY_ECHO_GATE, checked).apply()
+            notifyRunningConfig()
         }
         showCursorBox.isChecked =
             prefs.getBoolean(GeminiLiveService.KEY_SHOW_CURSOR, true)
         showCursorBox.setOnCheckedChangeListener { _, checked ->
             getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE).edit()
                 .putBoolean(GeminiLiveService.KEY_SHOW_CURSOR, checked).apply()
+            notifyRunningConfig()
         }
         // Silent mode DEFAULT ON: bolna band, sirf text.
         silentModeBox.isChecked =
@@ -200,6 +213,7 @@ class GeminiLiveActivity : AppCompatActivity() {
         silentModeBox.setOnCheckedChangeListener { _, checked ->
             getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE).edit()
                 .putBoolean(GeminiLiveService.KEY_SILENT_MODE, checked).apply()
+            notifyRunningConfig()
         }
         // Language setting: bot input/display usi language mein.
         val languageGroup =
@@ -230,6 +244,7 @@ class GeminiLiveActivity : AppCompatActivity() {
                 .putString(GeminiLiveService.KEY_LANGUAGE, lang)
                 .apply()
             GeminiLiveLog.log("Language setting: $lang")
+            notifyRunningConfig()
         }
         // API key show/hide + saved state.
         val keyState = findViewById<TextView>(R.id.gemini_live_key_state)
@@ -325,7 +340,17 @@ class GeminiLiveActivity : AppCompatActivity() {
         // Bottom nav: koi dead button nahi, sab asal sections par le jate hain.
         // Bar ScrollView ke upar hai; bringToFront taake koi layer block
         // na kare.
-        findViewById<android.view.View>(R.id.bottom_nav)?.bringToFront()
+        findViewById<android.view.View>(R.id.bottom_nav)?.let { nav ->
+            nav.bringToFront()
+            val basePadBottom = nav.paddingBottom
+            androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(nav) { v, insets ->
+                val bars = insets.getInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.systemBars(),
+                )
+                v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, basePadBottom + bars.bottom)
+                insets
+            }
+        }
         val navTabs = listOf(
             Triple(
                 R.id.nav_home, R.id.nav_label_home,

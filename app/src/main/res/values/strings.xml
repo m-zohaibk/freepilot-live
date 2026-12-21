@@ -210,7 +210,7 @@
 
     <!-- Permission Dialog -->
     <string name="permission_required_title">Permission Required</string>
-    <string name="install_permission_message">To install apps, Mobilerun Portal needs permission to install from unknown sources.</string>
+    <string name="install_permission_message">To install apps, FreePilot Live needs permission to install from unknown sources.</string>
     <string name="install_permission_steps">1. Tap \"Open Settings\" below\n2. Enable \"Allow from this source\"\n3. Return and try again</string>
     <string name="open_settings">Open Settings</string>
     <string name="cancel">Cancel</string>
@@ -337,7 +337,7 @@
     <string name="update_up_to_date">You’re up to date (v%1$s)</string>
     <string name="update_check_failed">Update check failed: %1$s</string>
     <string name="update_install_permission_title">Install permission required</string>
-    <string name="update_install_permission_message">Mobilerun Portal needs permission to install APK updates. Enable “Allow from this source,” then return and try again.</string>
+    <string name="update_install_permission_message">FreePilot Live needs permission to install APK updates. Enable “Allow from this source,” then return and try again.</string>
     <string name="update_open_install_settings">Open install settings</string>
 
     <!-- File Access Warning -->
@@ -654,7 +654,7 @@
     <string name="update_package_unverified">Downloaded APK package could not be verified</string>
     <string name="update_package_mismatch">Downloaded APK package mismatch: expected %1$s, got %2$s</string>
     <string name="settings_notification_permission_granted">Notification permission granted</string>
-    <string name="settings_grant_notification_access">Please grant Notification Access to Mobilerun Portal</string>
+    <string name="settings_grant_notification_access">Please grant Notification Access to FreePilot Live</string>
     <string name="settings_open_settings_failed">Error opening settings</string>
     <string name="settings_invalid_port">Invalid port</string>
     <string name="main_install_success">App installed successfully</string>
