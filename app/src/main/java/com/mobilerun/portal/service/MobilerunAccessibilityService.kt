@@ -892,7 +892,7 @@ class MobilerunAccessibilityService : AccessibilityService(), ConfigManager.Conf
         )
         val isEditable = focusedNode?.isEditable ?: false
         val keyboardVisible = detectKeyboardVisibility()
-        val currentPackage = rootInActiveWindow?.packageName?.toString()
+        val currentPackage = rootInActiveWindow?.packageName?.toString() ?: currentPackageName.takeIf{it.isNotBlank()} ?: windows?.firstOrNull{it.isFocused && it.type==AccessibilityWindowInfo.TYPE_APPLICATION}?.root?.packageName?.toString()
         val appName = getAppName(currentPackage)
 
         return PhoneState(

@@ -5181,5 +5181,16 @@ class GeminiLiveProtocolTest {
         )
         assertEquals(GeminiLiveProtocol.SiteAction.TAP_DOWNLOAD_INSTEAD, mp4ScrollHijack.action)
     }
-}
 
+    @org.junit.Test fun v142RootFixes() {
+        assertTrue(GeminiLiveProtocol.shouldSkipLive1(1000, 2000))
+        assertTrue(!GeminiLiveProtocol.shouldSkipLive1(0, 2000))
+        assertEquals(1, GeminiLiveProtocol.copyLinkIndex(listOf("Quick Share","Copy link")))
+        assertTrue(GeminiLiveProtocol.pressBackBlock("Play song on YouTube", listOf("Search")) != null)
+        assertTrue(GeminiLiveProtocol.pressBackBlock("Play song", listOf("Skip ad")) == null)
+        assertTrue(GeminiLiveProtocol.retypeBlock("play x","https://youtu.be/x","com.gold.android.youtube",true) != null)
+        assertTrue(GeminiLiveProtocol.commandPlaceViolation("video download karo","com.gold.android.youtube","Download") != null)
+        val decl = GeminiLiveProtocol.functionDeclarations().toString()
+        assertTrue(decl.contains("copy_video_link") && decl.contains("download_video") && decl.contains("solve_quiz"))
+    }
+}

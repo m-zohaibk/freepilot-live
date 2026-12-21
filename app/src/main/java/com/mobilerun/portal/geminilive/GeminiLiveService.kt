@@ -126,6 +126,7 @@ class GeminiLiveService : Service() {
         const val KEY_RESUMPTION_HANDLE = "gemini_live_resumption_handle"
         const val KEY_RESUMPTION_AT = "gemini_live_resumption_at"
         const val KEY_MODEL_MIGRATED = "gemini_live_model_migrated_v1"
+        const val KEY_LIVE1_TIMEOUT_AT = "live1_setup_timeout_at"
         const val KEY_FRAME_MODE = "gemini_live_frame_mode"
         const val KEY_CURSOR_SCALE = "gemini_live_cursor_scale"
         const val KEY_LEARNED_MEMORY = "gemini_live_learned_memory"
@@ -514,6 +515,11 @@ class GeminiLiveService : Service() {
         apiKey = prefs.getString(KEY_API_KEY, "")?.trim().orEmpty()
         model = prefs.getString(KEY_MODEL, GeminiLiveProtocol.DEFAULT_MODEL)
             ?.trim().ifNullOrEmpty { GeminiLiveProtocol.DEFAULT_MODEL }
+        if (model == "gemini-live-1" && GeminiLiveProtocol.shouldSkipLive1(
+                prefs.getLong(KEY_LIVE1_TIMEOUT_AT, 0L), System.currentTimeMillis())) {
+            model = "gemini-4-live"
+            GeminiLiveLog.log("Live1 pichli dafa setup timeout (quota hang), seedha 4-live se shuru, 5s zaya nahi")
+        }
         if (apiKey.isEmpty()) {
             GeminiLiveLog.log("Gemini API key nahi mili. Pehle key save karo.")
             stopSelf()
@@ -914,10 +920,12 @@ class GeminiLiveService : Service() {
                 setupDone.get() || userStopped
             ) return@Runnable
             GeminiLiveLog.log(
-                "Setup timeout: 5s mein setupComplete nahi aya " +
+                "Setup timeout: 3s mein setupComplete nahi aya " +
                     "(stage $setupStage, model $model, last server " +
                     "message: $lastServerMessageType)",
             )
+            if (model == "gemini-live-1") getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putLong(KEY_LIVE1_TIMEOUT_AT, System.currentTimeMillis()).apply()
             socketGeneration.incrementAndGet()
             runCatching { webSocket?.cancel() }
             webSocket = null
@@ -930,7 +938,7 @@ class GeminiLiveService : Service() {
             }
         }
         setupTimeoutRunnable = runnable
-        mainHandler.postDelayed(runnable, 5000)
+        mainHandler.postDelayed(runnable, 3000)
     }
 
     /**
@@ -4370,9 +4378,11 @@ class GeminiLiveService : Service() {
                     val y = GeminiLiveProtocol.relativeToPixel(args.optInt("y"), screenH)
                     val before = screenHash()
                     cursor?.moveToAndPulse(x, y)
-                    val ok = dispatchGestureAwait(
-                        x, y, x, y, GeminiLiveProtocol.TAP_DURATION_MS,
-                    )
+                    val nodeAt = captureSnapshotFresh().filter { val r=it.intRect(); x in r.left..r.right && y in r.top..r.bottom }
+                        .minByOrNull { val r=it.intRect(); (r.right-r.left)*(r.bottom-r.top) }
+                    var ok = nodeAt?.let { runCatching { it.node.nodeInfo.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false) } ?: false
+                    if (!ok) ok = dispatchGestureAwait(x, y, x, y, GeminiLiveProtocol.TAP_DURATION_MS)
+                    if (!ok) { Thread.sleep(250); ok = dispatchGestureAwait(x, y.coerceAtMost(screenH-140), x, y.coerceAtMost(screenH-140), 160) }
                     val changed = waitForScreenChange(before, 300)
                     GeminiLiveLog.log(
                         "Tap coord (${args.optInt("x")},${args.optInt("y")}) -> " +
@@ -4381,7 +4391,8 @@ class GeminiLiveService : Service() {
                     )
                     if (ok) "tapped" else "tap failed (gesture cancelled)"
                 }
-                "type_text" -> typeText(
+                "type_text" -> GeminiLiveProtocol.retypeBlock(taskInstruction, args.optString("text"), currentPackage(), playSearchSubmittedAtMs>0)
+                    ?: typeText(
                     args.optString("text"),
                     if (args.has("submit")) args.optBoolean("submit") else null,
                     if (args.has("clear")) args.optBoolean("clear") else true,
@@ -4429,8 +4440,8 @@ class GeminiLiveService : Service() {
                         if (ok) "swiped" else "swipe failed"
                     }
                 }
-                "press_back" ->
-                    if (GestureController.performGlobalAction(
+                "press_back" -> GeminiLiveProtocol.pressBackBlock(taskInstruction, captureSnapshotFresh().map{it.label})
+                    ?: if (GestureController.performGlobalAction(
                             AccessibilityService.GLOBAL_ACTION_BACK,
                         )
                     ) "back pressed" else "back failed"
@@ -4440,6 +4451,10 @@ class GeminiLiveService : Service() {
                         )
                     ) "home pressed" else "home failed"
                 "open_app" -> openApp(args.optString("name"))
+
+                "copy_video_link" -> copyVideoLink()
+                "download_video" -> downloadVideo(args.optString("format","mp4"))
+                "solve_quiz" -> solveQuiz(args.optString("question"), args.optString("options"))
                 "get_screen_elements" -> {
                     if (ownScreenSuppressed()) {
                         maybeReturnToTaskApp()
@@ -9516,11 +9531,23 @@ class GeminiLiveService : Service() {
                         "download_current_image ya wait_for_download se " +
                         "verify karo, link share mat karo."
                 } else {
-                    "$app KHUL GAYA (exact file: $name clipboard mein bhi ready + " +
-                        "picker unlocked). Screen par image preview nahi dikhi to " +
-                        "composer mein paste() karo ya '+' / 'Gallery' tap karke " +
-                        "upload_file('$name') se wahi exact photo attach karo, " +
-                        "phir prompt likh kar tap_send karo."
+                    run {
+                        // Preview nahi dikhi: khud paste, phir +/Gallery+picker, phir prompt type.
+                        pasteIntoField("")
+                        sleepCancellable(800)
+                        var snap2 = captureSnapshotFresh()
+                        if (!GeminiLiveProtocol.hasAttachmentIndicator(snap2.map{it.label})) {
+                            tapLabelExact("+") || tapLabelExact("Gallery") || tapLabelExact("Upload image") || tapLabelExact("Add image")
+                            sleepCancellable(900)
+                            uploadFile(name)
+                            sleepCancellable(900)
+                            snap2 = captureSnapshotFresh()
+                        }
+                        val attached2 = GeminiLiveProtocol.hasAttachmentIndicator(snap2.map{it.label})
+                        val promptRes = if (text.isNotBlank()) typeText(text,false,true) else ""
+                        "ATTACH KHUD KIYA: preview=$attached2 promptType=$promptRes. " +
+                        if (attached2) "Ab tap_send karo." else "Preview ab bhi nahi, send mat karo, fresh screen dekho."
+                    }
                 }
             } else if (pkg == "com.google.android.apps.bard") {
                 val webRes = openUrl("https://gemini.google.com/app")
@@ -10536,6 +10563,68 @@ class GeminiLiveService : Service() {
         }
     }
 
+
+    private fun tapLabelExact(label: String): Boolean {
+        val fresh = captureSnapshotFresh()
+        val t = GeminiLiveProtocol.resolveLabel(label, summaries(fresh)) ?: return false
+        return !GeminiLiveProtocol.isToolFailureOrBlock(tapElement(t.index,false,label))
+    }
+    private fun copyVideoLink(): String {
+        if (taskLink.isNotBlank()) return "LINK PEHLE SE COPY HAI: $taskLink dobara copy mat karo, agla step karo."
+        // Share button, phir exact Copy link (Quick Share kabhi nahi), sheet scroll karke bhi.
+        if (!tapLabelExact("Share")) return "Share button nahi mila, fresh screen dekho"
+        repeat(4) {
+            sleepCancellable(700)
+            val snap = captureSnapshotFresh()
+            val idx = GeminiLiveProtocol.copyLinkIndex(snap.map{it.label})
+            if (idx >= 0) {
+                tapElement(snap[idx].index,false,"copy link")
+                sleepCancellable(600)
+                val clip = clipboardGet()
+                return if (taskLink.isNotBlank()) "LINK COPY VERIFY: $taskLink agla step download/paste karo, dobara copy nahi"
+                       else "Copy tap hua lekin clipboard verify nahi: $clip"
+            }
+            scrollTool("down",-1,"chhota")
+        }
+        return "Copy link sheet mein nahi mila, Quick Share mat dabao, sheet scroll karke exact Copy link dhundo"
+    }
+    private fun downloadVideo(format: String): String {
+        if (taskLink.isBlank()) { val r=copyVideoLink(); if (taskLink.isBlank()) return r }
+        val site = if (format.lowercase().contains("mp3")) "https://vidssave.com" else "https://clipto.com/media-downloader/youtube-downloader"
+        openUrl(site); sleepCancellable(1500)
+        pasteIntoField(taskLink)
+        // submit once
+        listOf("Convert","Download","Start","Get").firstOrNull{ tapLabelExact(it) }
+        sleepCancellable(3000)
+        // Download button, ad aye to ek back phir wahi
+        repeat(3) {
+            if (tapLabelExact("Download Now") || tapLabelExact("Download")) {
+                sleepCancellable(1500)
+                if (GeminiLiveProtocol.isBrowserPackage(currentPackage())) {
+                    // ad page ho sakta hai: ek back, wahi button
+                    pressBackQuiet(); sleepCancellable(800)
+                    tapLabelExact("Download Now") || tapLabelExact("Download")
+                }
+                return waitForDownload(60,"")
+            }
+            sleepCancellable(2000)
+        }
+        return "Download button nahi mila, screen dekho, YouTube offline mat karo"
+    }
+    private fun solveQuiz(question: String, options: String): String {
+        val snap = captureSnapshotFresh()
+        val opts = options.lines().map{it.trim()}.filter{it.isNotBlank()}
+        // Decisions API ko question+options goal bana kar do
+        val saved = taskInstruction
+        val pick = decisionPickButton(snap, "Quiz sahi jawab: $question Options: ${opts.joinToString(" | ")}")
+        if (pick == null) return "QUIZ: Decisions API se sahi option confirm nahi hua, guess mat karo. Question: $question Options: $options Fresh list:\n"+elementListText(snap)
+        val (el, p) = pick
+        performTap(el,false,"quiz option")
+        sleepCancellable(600)
+        val checked = tapLabelExact("Check Answer") || tapLabelExact("Submit") || tapLabelExact("Next")
+        return "QUIZ SOLVE: option '${el.label}' tap, probability ${"%.2f".format(p.probability)}, check/submit=$checked. Result verify karke agla question solve_quiz se karo."
+    }
+
     private fun openApp(name: String): String {
         if (name.isBlank()) return "app name khali hai"
         // 'open website'/domain bola ho to browser hi jayega.
@@ -10609,6 +10698,7 @@ class GeminiLiveService : Service() {
                 Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or
                 Intent.FLAG_ACTIVITY_NO_ANIMATION,
         )
+        expectedPackage = pkg
         runCatching { startActivity(intent) }.onFailure { e ->
             return "app \"$name\" launch fail: ${GeminiLiveProtocol.errorText(e)}"
         }
@@ -10641,7 +10731,7 @@ class GeminiLiveService : Service() {
         }
         return if (GeminiLiveProtocol.samePackage(foreground, pkg)) {
             expectedPackage = pkg
-            "opened ${app.label} (verify: $pkg foreground hai)"
+            "opened ${app.label} (verify: $pkg foreground hai). FRESH SCREEN:\n" + elementListText(captureSnapshotFresh())
         } else {
             "OPEN VERIFY NAHI HUA: ${app.label} ($pkg) manga tha, " +
                 "foreground ab $foreground hai. Ye app khuli NAHI hai, " +

@@ -318,6 +318,10 @@ object GeminiLiveProtocol {
                 JSONObject().put("name", prop("STRING", "App name, e.g. WhatsApp")),
                 listOf("name"),
             ),
+
+            fn("copy_video_link", "Share sheet se exact Copy link tap karke video link clipboard verify karo. Quick Share kabhi nahi.", JSONObject(), emptyList()),
+            fn("download_video", "Deterministic download: link copy, downloader site, paste, submit, Download button, ad par ek back phir wahi button, file verify. YouTube offline kabhi nahi.", JSONObject().put("format", prop("STRING","mp4 ya mp3")), emptyList()),
+            fn("solve_quiz", "Quiz: screen options mein se Decisions API se sahi option tap + Check Answer. Question aur options screen se parh kar do.", JSONObject().put("question", prop("STRING","Quiz question")).put("options", prop("STRING","Options, har line ek")), listOf("question","options")),
             fn(
                 "get_screen_elements",
                 "Get the current indexed list of on-screen elements.",
@@ -4792,11 +4796,12 @@ object GeminiLiveProtocol {
         val inYoutubeApp = currentPackage != null &&
             (samePackage(currentPackage, "com.google.android.youtube") ||
                 currentPackage.lowercase().contains("youtube"))
-        if (chromeOrdered && downloadOrdered && inYoutubeApp &&
+        val offlineOrdered = lower.contains("offline save") || lower.contains("offline download") || lower.contains("youtube par") && lower.contains("offline")
+        if (!offlineOrdered && downloadOrdered && inYoutubeApp &&
             (label.contains("download") || label.contains("offline") ||
                 label.contains("save"))
         ) {
-            return "GALAT JAGAH: user ne Chrome mein jaake download " +
+            return "GALAT JAGAH: download website se hoga, " +
                 "bola tha, YouTube offline saving MANA hai. Video ka " +
                 "link copy karo, Chrome kholo, download website par " +
                 "link paste karke wahan se download karo, file " +
@@ -6496,6 +6501,40 @@ object GeminiLiveProtocol {
     }
 
 
+
+    // ---- v1.4.2 root fixes (log evidence) ----
+    /** Live1 quota hang: recent timeout par dobara 5s zaya nahi. */
+    fun shouldSkipLive1(lastTimeoutMs: Long, nowMs: Long): Boolean =
+        lastTimeoutMs > 0 && nowMs - lastTimeoutMs in 0 until 6*60*60*1000L
+
+    fun isCopyLinkLabel(label: String): Boolean {
+        val l = label.trim().lowercase()
+        if (l.contains("quick share") || l.contains("nearby")) return false
+        return l == "copy link" || l == "copy url" || l.startsWith("copy link") ||
+            l.contains("copy link") || l == "copy" && false
+    }
+    fun copyLinkIndex(labels: List<String>): Int =
+        labels.indexOfFirst { isCopyLinkLabel(it) }
+
+    fun pressBackBlock(task: String, labels: List<String>): String? {
+        val t = task.lowercase()
+        val playTask = (t.contains("play") || t.contains("chalao") || t.contains("sunao")) &&
+            !t.contains("download")
+        if (!playTask) return null
+        val ad = labels.any { val l=it.lowercase(); l.contains("skip ad")||l.contains("sponsored")||l.contains("advertisement") }
+        if (ad) return null
+        return "BACK ROKA: play task mein back se video/search band ho jata hai. " +
+            "Search result tap karke playing verify karo, back mat dabao."
+    }
+
+    fun retypeBlock(task: String, text: String, pkg: String?, searchSubmitted: Boolean): String? {
+        val inYt = pkg?.lowercase()?.contains("youtube") == true
+        val isUrl = text.contains("youtu") || text.startsWith("http")
+        if (inYt && searchSubmitted && isUrl) return "DOBARA TYPE ROKA: YouTube search ho chuka hai, URL dobara type mat karo. Result tap karke play verify karo."
+        if (inYt && searchSubmitted && task.lowercase().contains("play")) return "DOBARA SEARCH ROKA: search submit ho chuka, result tap karo."
+        return null
+    }
+
     // ---- Decisions API (gemini-decision-2, 1.2.7) ----
     // Button chunna probability se: screen image + goal + options.
     // Verified limits Zohaib AI Studio: RPM 200, TPM 50K, RPD 10K.
@@ -7151,8 +7190,7 @@ object GeminiLiveProtocol {
         }
         if (searchDone && toolName in setOf("tap_by_label", "tap_element", "tap") &&
             args.contains("search") &&
-            !args.contains("download") &&
-            signatureSuccessCount >= 1
+            !args.contains("download")
         ) {
             return block(
                 "search",
@@ -7162,8 +7200,7 @@ object GeminiLiveProtocol {
         // Link paste/type ho gaya: sirf wahi exact signature dobara nahi.
         if (done.contains("link paste") &&
             toolName in setOf("paste", "type_text") &&
-            args.contains("http") &&
-            signatureSuccessCount >= 1
+            args.contains("http")
         ) {
             return block(
                 "link paste",
