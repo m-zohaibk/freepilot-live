@@ -94,7 +94,7 @@ class DrawingOverlay(private val context: Context) {
             val animated = synchronized(items) {
                 items.any { it is Item.Text && it.animation != "none" }
             }
-            if (animated && view != null) {
+            if (animated && view?.isAttachedToWindow == true) {
                 view?.invalidate()
                 mainHandler.postDelayed(this, 50)
             } else {
