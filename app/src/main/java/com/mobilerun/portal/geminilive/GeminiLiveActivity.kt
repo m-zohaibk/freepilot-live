@@ -88,6 +88,7 @@ class GeminiLiveActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_gemini_live)
+        CharacterStudio.verifyAndRestoreBranding(this)
         keyField = findViewById(R.id.gemini_api_key)
         modelField = findViewById(R.id.gemini_live_model)
         statusView = findViewById(R.id.gemini_live_status)
@@ -96,6 +97,7 @@ class GeminiLiveActivity : AppCompatActivity() {
         echoGateBox = findViewById(R.id.gemini_live_echo_gate)
         showCursorBox = findViewById(R.id.gemini_live_show_cursor)
         silentModeBox = findViewById(R.id.gemini_live_silent_mode)
+        CharacterStudio.attach(this) { keyField.text.toString().trim() }
 
         val prefs = getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE)
         keyField.setText(prefs.getString(GeminiLiveService.KEY_API_KEY, ""))
@@ -1015,6 +1017,7 @@ class GeminiLiveActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (CharacterStudio.handlePickResult(this, requestCode, resultCode, data)) return
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_IMPORT_MEMORY) {
             handleMemoryImport(requestCode, resultCode, data)

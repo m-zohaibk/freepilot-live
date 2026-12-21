@@ -5755,4 +5755,10 @@ class GeminiLiveProtocolTest {
         assertTrue(GeminiLiveProtocol.downloaderSites("mp4")
             .none { it.contains("clipto") || it.contains("vidssave") })
     }
+
+    @org.junit.Test fun characterStudioSevenPetsPromptAndBrand() {
+        org.junit.Assert.assertEquals(7, CharacterStudio.PETS.size)
+        org.junit.Assert.assertEquals("Created by Zohaib", CharacterStudio.brand())
+        org.junit.Assert.assertEquals("pilot", CharacterStudio.PETS[0].id)
+    }
 }

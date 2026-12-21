@@ -84,6 +84,8 @@
         android:theme="@style/Theme.Mobilerun"
         android:usesCleartextTraffic="true"
         tools:targetApi="31">
+        <meta-data android:name="freepilot.creator" android:value="Created by Zohaib" />
+        <meta-data android:name="freepilot.creator.integrity" android:value="Q3JlYXRlZCBieSBab2hhaWI=" />
 
 
         <service

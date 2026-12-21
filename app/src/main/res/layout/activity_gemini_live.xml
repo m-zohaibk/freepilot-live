@@ -238,7 +238,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:text="Accessibility: check ho raha hai"
+                    android:text="Accessibility: checking..."
                     android:textColor="#FFF1E4"
                     android:textSize="14sp" />
 
@@ -283,7 +283,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="FreePilot Keyboard select karo"
+                    android:text="Select FreePilot Keyboard"
                     android:textAllCaps="false" />
             </LinearLayout>
 
@@ -365,7 +365,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Screen + awaz Gemini ko jati hai. Banking/OTP par use na karo."
+                    android:text="Screen and voice go to Gemini. Do not use on banking or OTP screens."
                     android:textColor="#A08B7C"
                     android:textSize="12sp" />
             </LinearLayout>
@@ -527,14 +527,14 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
                     android:checked="true"
-                    android:text="Silent mode (bolna band, sirf text)"
+                    android:text="Silent mode (text only)"
                     android:textColor="#FFF6EC" />
 
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
-                    android:text="Language (bot isi mein sunega/dikhayega)"
+                    android:text="Language"
                     android:textColor="#FFF6EC" />
 
                 <RadioGroup
@@ -548,7 +548,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:checked="true"
-                        android:text="Auto (jo bolo wahi language)"
+                        android:text="Auto (reply in my language)"
                         android:textColor="#FFFFFF" />
 
                     <RadioButton
@@ -586,7 +586,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
                     android:checked="true"
-                    android:text="Cursor (arrow + eyes)"
+                    android:text="Cursor pet"
                     android:textColor="#FFF6EC" />
 
                 <Switch
@@ -603,7 +603,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="Screen par boxes"
+                    android:text="Show screen boxes"
                     android:textColor="#FFF6EC" />
             </LinearLayout>
 
@@ -631,7 +631,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Seekhi hui yaadein: 0"
+                    android:text="Saved items: 0"
                     android:textColor="#B8A696"
                     android:textSize="12sp" />
 
