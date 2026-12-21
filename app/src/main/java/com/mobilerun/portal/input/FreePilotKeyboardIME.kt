@@ -166,6 +166,12 @@ class FreePilotKeyboardIME : InputMethodService() {
 
     fun hasInputConnection(): Boolean = currentInputConnection != null
 
+    /** Agent ka kaam ho gaya, patti chhupa do taake results dikhen. */
+    fun hideSelf(): Boolean = runCatching {
+        requestHideSelf(0)
+        true
+    }.getOrDefault(false)
+
     /** Execute an IME editor action (search/go/done/send/next) directly on the active field. */
     fun performEditorAction(actionId: Int): Boolean {
         val ic = currentInputConnection ?: return false

@@ -4937,15 +4937,15 @@ class GeminiLiveProtocolTest {
             ),
         )
         // Captured camera MediaStore URI paste allowed, random image paste blocked.
-        assertEquals(
-            null,
+        // Gemini Android image paste nahi karta, captured bhi nahi.
+        assertTrue(
             GeminiLiveProtocol.pastePreVerifyBlock(
                 "Gemini mein photo edit karo", "", "Ask Gemini",
                 "composer_input", targetEditable = true,
                 screenLabels = listOf("Ask Gemini"),
                 clipboardIsImage = true, clipboardHasText = false,
                 hasCapturedPhoto = true, clipboardIsCapturedPhoto = true,
-            ),
+            ) != null,
         )
         assertTrue(
             GeminiLiveProtocol.hasAttachmentIndicator(listOf("Clear attachment", "attachment_preview")),
@@ -5547,6 +5547,53 @@ class GeminiLiveProtocolTest {
             "Capturing...",
             GeminiLiveProtocol.processingTextFor("photo lo", "take_photo"),
         )
+    }
+
+    @Test
+    fun attachPreviewAndShutterCooldownAndUrlTap() {
+        // Preview ya prompt ek bhi verify na ho to send band.
+        assertTrue(!GeminiLiveProtocol.attachSendAllowed(false, true))
+        assertTrue(!GeminiLiveProtocol.attachSendAllowed(true, false))
+        assertTrue(GeminiLiveProtocol.attachSendAllowed(true, true))
+        // Photo task mein attachment na ho to prompt akela send nahi,
+        // captured flag false ho tab bhi (permission wala case).
+        assertTrue(GeminiLiveProtocol.sendPreVerifyBlock(
+            "selfie lo Gemini mein clothes change karo",
+            listOf("Edit the attached photo: change clothes"),
+            listOf("Ask Gemini", "Send"), "Send",
+            hasCapturedPhoto = false,
+        ) != null)
+        // Attach source contains labels, Camera kabhi nahi.
+        assertEquals(1, GeminiLiveProtocol.pickAttachSourceIndex(
+            listOf("Camera", "Gallery - recent photos", "Files")))
+        assertEquals(-1, GeminiLiveProtocol.pickAttachSourceIndex(
+            listOf("Take photo", "Files", "Drive")))
+        // Shutter har raste par: coordinate point rect ke andar.
+        assertTrue(GeminiLiveProtocol.isShutterTapTarget("", null, true))
+        assertTrue(GeminiLiveProtocol.isShutterTapTarget(
+            "Capture", null, false))
+        assertTrue(!GeminiLiveProtocol.isShutterTapTarget(
+            "Flip camera", null, false))
+        assertTrue(!GeminiLiveProtocol.isShutterTapTarget(
+            "Gallery thumbnail", null, false))
+        // Cooldown: task reset (count 0) par bhi dusri photo band,
+        // dobara bolne par ijazat, 3 photo mangi hon to beech jaiz.
+        val now = 1_000_000L
+        assertTrue(GeminiLiveProtocol.shutterCooldownBlock(
+            "selfie lo Gemini edit", 0, 1, now - 5_000, now) != null)
+        assertTrue(GeminiLiveProtocol.shutterCooldownBlock(
+            "dobara photo lo Gemini edit", 0, 1, now - 5_000, now) == null)
+        assertTrue(GeminiLiveProtocol.shutterCooldownBlock(
+            "teen photo lo", 1, 3, now - 5_000, now) == null)
+        assertTrue(GeminiLiveProtocol.shutterCooldownBlock(
+            "teen photo lo", 3, 3, now - 5_000, now) != null)
+        assertTrue(GeminiLiveProtocol.shutterCooldownBlock(
+            "selfie lo", 0, 1, now - 200_000, now) == null)
+        // Knowledge: Gemini paste nahi, + Photos picker.
+        val kb = GeminiLiveProtocol.selectKnowledge(
+            "selfie lo Gemini mein clothes change karo")
+        assertTrue(kb.contains("PASTE nahi hoti"))
+        assertTrue(kb.contains("Gallery/Photos"))
     }
 
 }

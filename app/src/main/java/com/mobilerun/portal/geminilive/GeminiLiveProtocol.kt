@@ -1074,7 +1074,12 @@ object GeminiLiveProtocol {
             "baghair done kabhi nahi. Ek kaam ek dafa, ho jaye to agla step.",
         listOf("gemini", "bard", "ai edit", "edit my", "clothes",
             "kapre change", "selfie edit") to
-            "KB GEMINI APP EXACT FLOW: Photo edit = attach_exact_image" +
+            "KB GEMINI APP EXACT FLOW: Gemini Android app mein image " +
+            "PASTE nahi hoti, clipboard paste kabhi try mat karo. " +
+            "Photo hamesha composer ke + button se Gallery/Photos " +
+            "(Android Photo Picker) khol kar attach hoti hai, Camera " +
+            "option kabhi nahi jab photo pehle se li hui ho. Photo " +
+            "edit = attach_exact_image" +
             "('gemini') EK call, code khud exact photo attach, prompt " +
             "type, send aur verify karta hai. Model khud +/Gallery/" +
             "prompt/send alag alag kabhi na kare, atak jata hai. " +
@@ -1098,7 +1103,13 @@ object GeminiLiveProtocol {
         listOf("keyboard", "type", "likho", "typing") to
             "KB KEYBOARD: Field tap, fresh list, exact text type, " +
             "read-back verify, submit ek dafa. Search ke baad query/" +
-            "URL dobara type ya search bar tap kabhi nahi, result tap karo.",
+            "URL dobara type ya search bar tap kabhi nahi, result tap karo. " +
+            "Keyboard khulne se neeche ke buttons/results dhak jate " +
+            "hain aur jagah shift hoti hai: submit ke baad keyboard " +
+            "band karo, phir fresh list se result tap karo. FreePilot " +
+            "Keyboard chhoti patti hai, jagah shift nahi karti; user " +
+            "ka keyboard bara hai, us ke peeche wala button andazay " +
+            "se kabhi mat dabao.",
     )
 
     /** Task ke hisaab se relevant knowledge chunks (hit count se rank, max 3). */
@@ -5196,7 +5207,7 @@ object GeminiLiveProtocol {
             return null
         }
         if (!isPhotoAttachTask(instruction)) return null
-        if (toolName == "paste" && clipboardIsCapturedPhoto) return null
+        // Paste captured photo bhi mana: Gemini mein paste nahi hoti.
         val label = tappedLabel.lowercase()
         val exactStem = capturedPhotoName.substringBeforeLast('.').trim()
         if (toolName in setOf("tap_by_label", "tap_element", "tap")) {
@@ -5260,9 +5271,9 @@ object GeminiLiveProtocol {
                 "hi nahi (clipboard khali). Pehle asal text/photo " +
                 "tayyar karo, ainvi paste mana hai."
         }
-        if (clipboardIsImage && !clipboardIsCapturedPhoto &&
-            isPhotoAttachTask(instruction)
-        ) {
+        // Gemini Android mein image paste nahi hoti, captured photo
+        // bhi nahi: hamesha + -> Gallery/Photos picker se attach.
+        if (clipboardIsImage && isPhotoAttachTask(instruction)) {
             val opts = attachOptionsOnScreen(screenLabels)
             return "PASTE PRE-VERIFY ROKA: photo paste nahi hogi, " +
                 "attach karni hai. Screen options analyze: $opts. " +
@@ -5398,6 +5409,21 @@ object GeminiLiveProtocol {
             }
             if (i >= 0) return i
         }
+        // Gemini menu labels kabhi "Gallery" ke sath subtitle jod kar
+        // ate hain. Contains match, lekin Camera/Take photo kabhi nahi.
+        val contains = listOf(
+            "gallery", "google photos", "photo picker", "photos",
+            "upload image", "add image", "choose photo",
+            "select photo", "recent photos",
+        )
+        for (want in contains) {
+            val i = labels.indexOfFirst { l ->
+                val t = l.trim().lowercase()
+                !isCameraAttachOption(t) && t.contains(want) &&
+                    !t.contains("camera")
+            }
+            if (i >= 0) return i
+        }
         return -1
     }
 
@@ -5435,6 +5461,58 @@ object GeminiLiveProtocol {
             "attachment menu mein sirf Photos/Gallery, Camera kabhi nahi."
     }
 
+
+    /** Shutter tap pehchan har raste par: label/viewId ya point
+     *  shutter rect ke andar. Coordinate tap pehle guard se nikal
+     *  jata tha kyunke target parent node banta tha. */
+    fun isShutterTapTarget(
+        label: String, viewId: String?, pointInShutterRect: Boolean,
+    ): Boolean {
+        if (pointInShutterRect) return true
+        val hay = (label + " " + (viewId ?: "")).lowercase()
+        if (listOf(
+                "flip", "switch camera", "gallery", "thumbnail",
+                "front camera", "back camera", "selfie mode",
+            ).any { hay.contains(it) }
+        ) return false
+        return listOf(
+            "shutter", "take photo", "take picture", "capture photo",
+            "capture picture", "capture", "photo button",
+            "camera button", "shutter button",
+        ).any { hay.contains(it) }
+    }
+
+    /** Ek photo ke baad dobara shutter band, task reset ho jaye tab
+     *  bhi. User khud dobara/nayi/retake bole to ijazat. */
+    fun shutterCooldownBlock(
+        instruction: String, photosTaken: Int, photosWanted: Int,
+        lastShutterAtMs: Long, nowMs: Long,
+    ): String? {
+        if (lastShutterAtMs <= 0L) return null
+        val age = nowMs - lastShutterAtMs
+        if (age !in 0..120_000L) return null
+        val t = instruction.lowercase()
+        if (listOf(
+                "dobara photo", "nayi photo", "new photo",
+                "another photo", "ek aur photo", "retake",
+                "phir photo", "dusri photo",
+            ).any { t.contains(it) }
+        ) return null
+        val photoTask = isPhotoAttachTask(instruction) ||
+            t.contains("selfie") || t.contains("photo") ||
+            t.contains("camera") || t.contains("tasveer")
+        if (!photoTask) return null
+        if (photosTaken in 1 until photosWanted) return null
+        return "PHOTO HO CHUKI HAI: abhi photo li gayi hai, dobara " +
+            "shutter mat dabao. Agla step karo (Gemini mein + se " +
+            "Photos attach / edit / send jo bola tha)."
+    }
+
+    /** Attach send sirf tab jab preview AUR prompt dono verify hon. */
+    fun attachSendAllowed(
+        previewVerified: Boolean, promptVerified: Boolean,
+    ): Boolean = previewVerified && promptVerified
+
     fun isSendTapTarget(label: String, viewId: String?): Boolean {
         val l = label.trim().lowercase()
         val v = (viewId ?: "").lowercase()
@@ -5456,9 +5534,7 @@ object GeminiLiveProtocol {
         val content = fieldTexts.map { it.trim() }
             .filter { it.isNotEmpty() && !isComposerHintText(it) && !looksLikePlaceholderLabel(it) }
         val attached = hasAttachmentIndicator(screenLabels)
-        if (isPhotoAttachTask(instruction) && hasCapturedPhoto &&
-            !attached
-        ) {
+        if (isPhotoAttachTask(instruction) && !attached) {
             return "SEND PRE-VERIFY ROKA: asal photo attach verify " +
                 "nahi hui (screen par attachment nahi dikha). " +
                 "Pehle attach_exact_image ya '+'/Gallery (Photo Picker) se " +

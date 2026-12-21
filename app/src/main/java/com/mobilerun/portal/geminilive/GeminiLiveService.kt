@@ -289,6 +289,9 @@ class GeminiLiveService : Service() {
         GeminiLiveProtocol.ImageRecord? = null
     @Volatile private var capturedImageAtMs = 0L
     @Volatile private var lastPhotoTakenAtMs = 0L
+    // Shutter cooldown task reset se nahi mitta: reset par count 0
+    // ho kar dobara photo ho jati thi (multiple captures).
+    @Volatile private var lastShutterAtMs = 0L
     @Volatile private var exactAttachAttemptedAtMs = 0L
     @Volatile private var capturedImageClipboardUri: String = ""
     @Volatile private var recentDownloadNotifAtMs = 0L
@@ -2774,7 +2777,8 @@ class GeminiLiveService : Service() {
                     )) &&
                     it.overlayIndex > 0 && (isInteractive(it) ||
                     isSliderNode(it) || isWebActionLabelled(it) ||
-                    isCameraFlipLabelled(it) || isWebSignalLabelled(it))
+                    isCameraFlipLabelled(it) || isWebSignalLabelled(it) ||
+                    isVideoResultLabelled(it))
             }
             .sortedBy { it.overlayIndex }
             .map { SnapshotElement(it.overlayIndex, elementLabel(it), it) }
@@ -2812,6 +2816,27 @@ class GeminiLiveService : Service() {
             "turnstile", "not a robot", "verify you are human",
             "loading", "please wait",
         ).any { hay.contains(it) }
+    }
+
+    /** YouTube result title aksar clickable nahi hota, parent cell
+     *  hota hai. Title node snapshot mein na ho to deterministic
+     *  play ko result milta hi nahi aur list mein atak jata hai. */
+    private fun isVideoResultLabelled(el: ElementNode): Boolean {
+        val pkg = el.nodeInfo.packageName?.toString()?.lowercase()
+            ?: return false
+        if (!pkg.contains("youtube")) return false
+        if (el.nodeInfo.isEditable || el.nodeInfo.isScrollable) {
+            return false
+        }
+        val r = el.rect
+        if (r.width() < 280 || r.height() !in 36..520) return false
+        val label = elementLabel(el).trim()
+        if (label.length < 8) return false
+        val low = label.lowercase()
+        return listOf(
+            "search", "home", "shorts", "subscriptions", "library",
+            "history", "settings", "sign in",
+        ).none { low == it }
     }
 
     private fun isInteractive(el: ElementNode): Boolean {
@@ -3297,6 +3322,30 @@ class GeminiLiveService : Service() {
      * PLAY hukum deterministic: search submit ke baad results aate hi best non-ad result
      * khud tap, playing verify; na chale to play button ek dafa, phir dusra result.
      */
+    /** Search submit ke baad keyboard band: keyboard results ko
+     *  dhak deta hai, model phir URL/search bar par click karta hai.
+     *  FreePilot IME khud chhupe, user keyboard par ek back sirf
+     *  jab IME window asal mein khula ho. */
+    private fun hideKeyboardIfOpen(): Boolean {
+        val ime = FreePilotKeyboardIME.getInstance()
+        if (ime != null && FreePilotKeyboardIME.isSelected(this)) {
+            val ok = ime.hideSelf()
+            GeminiLiveLog.log("Keyboard band (FreePilot IME): $ok")
+            sleepCancellable(350)
+            return ok
+        }
+        if (!isSoftKeyboardOpen()) return false
+        val ok = GestureController.performGlobalAction(
+            AccessibilityService.GLOBAL_ACTION_BACK,
+        )
+        sleepCancellable(450)
+        val closed = !isSoftKeyboardOpen()
+        GeminiLiveLog.log(
+            "Keyboard band (back): ok=$ok closed=$closed",
+        )
+        return closed
+    }
+
     private fun deterministicPlayAfterSearch(
         typedText: String, searchSubmitted: Boolean = false,
     ): String {
@@ -3316,8 +3365,10 @@ class GeminiLiveService : Service() {
             "Deterministic play: query='$query' pkg=$pkg, " +
                 "results ka wait karke best result khud tap karunga",
         )
+        hideKeyboardIfOpen()
         var candidates: List<GeminiLiveProtocol.ElementSummary> = emptyList()
         var enterRetried = false
+        var scrolledForResults = false
         val startedAt = System.currentTimeMillis()
         val deadline = startedAt + 10000
         while (System.currentTimeMillis() < deadline && !isTaskCancelled()) {
@@ -3336,6 +3387,21 @@ class GeminiLiveService : Service() {
             if (candidates.isNotEmpty()) break
             // Results hain lekin sab try ho chuke: 6s wait bekaar.
             if (rawCandidates.isNotEmpty()) break
+            // Result keyboard/chips ke neeche dhaka ho sakta hai:
+            // ek chhota scroll, phir dobara dekho. List mein atka
+            // rehna aur URL tap karna yahin khatam.
+            if (!scrolledForResults &&
+                System.currentTimeMillis() - startedAt > 3000
+            ) {
+                scrolledForResults = true
+                hideKeyboardIfOpen()
+                GeminiLiveLog.log(
+                    "Deterministic play: result nahi mila, " +
+                        "ek chhota scroll karke dobara dekh raha hun",
+                )
+                runCatching { scrollTool("down", -1, "chhota") }
+                continue
+            }
             // Enter asal mein laga hi nahi tha (suggestions/search
             // field abhi samne hai): code khud ek dafa enter dabaye,
             // model ka URL tap + 5s wait wala chakkar khatam.
@@ -4016,16 +4082,28 @@ class GeminiLiveService : Service() {
                     val shutter = GeminiLiveProtocol.pickShutter(
                         cameraCandidates(snap), screenW, screenH,
                     )
-                    val targetText = ((target?.label ?: "") + " " +
-                        (target?.node?.nodeInfo?.viewIdResourceName ?: "") +
-                        " " + args.optString("label", "") + " " +
-                        args.optString("expect", "")).lowercase()
+                    val targetText = (target?.label ?: "") + " " +
+                        args.optString("label", "") + " " +
+                        args.optString("expect", "")
+                    val pointInShutter = if (name == "tap" &&
+                        shutter != null
+                    ) {
+                        val tx = GeminiLiveProtocol.relativeToPixel(
+                            args.optInt("x"), screenW,
+                        )
+                        val ty = GeminiLiveProtocol.relativeToPixel(
+                            args.optInt("y"), screenH,
+                        )
+                        val r = shutter.rect
+                        tx in r.left..r.right && ty in r.top..r.bottom
+                    } else false
                     val isShutter = (shutter != null &&
                         target != null && target.index == shutter.index) ||
-                        listOf(
-                            "shutter", "take photo", "take picture",
-                            "capture photo", "capture picture",
-                        ).any { targetText.contains(it) }
+                        GeminiLiveProtocol.isShutterTapTarget(
+                            targetText,
+                            target?.node?.nodeInfo?.viewIdResourceName,
+                            pointInShutter,
+                        )
                     if (isShutter) {
                         GeminiLiveLog.log(
                             "Shutter guard: $name -> take_photo deterministic",
@@ -4483,7 +4561,25 @@ class GeminiLiveService : Service() {
                     it.label.equals(
                         args.optString("label"), ignoreCase = true,
                     )
-                }
+                } ?: if (name == "tap") {
+                    // Coordinate (mouse) tap: point ke neeche sab se
+                    // chhota node. Pehle ye guard se nikal jata tha
+                    // aur URL par dobara click ho jata tha.
+                    val tx = GeminiLiveProtocol.relativeToPixel(
+                        args.optInt("x"), screenW,
+                    )
+                    val ty = GeminiLiveProtocol.relativeToPixel(
+                        args.optInt("y"), screenH,
+                    )
+                    snapOnce.filter {
+                        val r = it.intRect()
+                        tx in r.left..r.right && ty in r.top..r.bottom
+                    }.minByOrNull {
+                        val r = it.intRect()
+                        (r.right - r.left).toLong() *
+                            (r.bottom - r.top).toLong()
+                    }
+                } else null
                 val sinceEnter = System.currentTimeMillis() - lastEnterAtMs
                 if (tappedEl != null && lastEnterAtMs > 0 &&
                     sinceEnter in 0..12000 &&
@@ -6195,15 +6291,25 @@ class GeminiLiveService : Service() {
                 cursor?.moveToAndPulse(
                     element.node.rect.centerX(), element.node.rect.centerY(),
                 )
-                val clicked = runCatching {
-                    element.node.nodeInfo.performAction(
-                        AccessibilityNodeInfo.ACTION_CLICK,
-                    )
-                }.getOrDefault(false)
-                runCatching {
+                // Pehle sirf FOCUS: click se bara user keyboard khul
+                // kar jagah shift kar deta hai. Set-text/IME focus
+                // se hi likh deta hai, keyboard ki zaroorat nahi.
+                val focusedOk = runCatching {
                     element.node.nodeInfo.performAction(
                         AccessibilityNodeInfo.ACTION_FOCUS,
                     )
+                }.getOrDefault(false)
+                Thread.sleep(200)
+                val clicked = if (focusedEditable(service) != null ||
+                    focusedOk
+                ) {
+                    true
+                } else {
+                    runCatching {
+                        element.node.nodeInfo.performAction(
+                            AccessibilityNodeInfo.ACTION_CLICK,
+                        )
+                    }.getOrDefault(false)
                 }
                 if (!clicked) {
                     dispatchGestureAwait(
@@ -6876,8 +6982,10 @@ class GeminiLiveService : Service() {
                 "phir tap_element se send tap karo"
         }
         val element = snapshot.first { it.index == pick.index }
-        val photoFresh = capturedImage != null &&
-            System.currentTimeMillis() - capturedImageAtMs < 1_800_000L
+        val photoFresh = (capturedImage != null ||
+            lastPhotoTakenAtMs > 0L) &&
+            System.currentTimeMillis() -
+            maxOf(capturedImageAtMs, lastPhotoTakenAtMs) < 1_800_000L
         run {
             val fieldTexts = fieldPairs.map { it.first.text } + snapshot
                 .filter { it.node.nodeInfo.isEditable }
@@ -7460,40 +7568,17 @@ class GeminiLiveService : Service() {
             )
         }
         if (effectiveText.isEmpty() && isClipboardCapturedPhoto()) {
-            exactAttachAttemptedAtMs = System.currentTimeMillis()
-            runCatching { target.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
-            val actionOk = runCatching {
-                target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-            }.getOrDefault(false)
-            sleepCancellable(450)
-            fun previewLabelsNow(): List<String> = captureSnapshot().flatMap { el ->
-                val vid = el.node.nodeInfo.viewIdResourceName.orEmpty()
-                if (vid.isBlank()) listOf(el.label) else listOf(el.label, vid)
-            }
-            if (GeminiLiveProtocol.hasAttachmentIndicator(previewLabelsNow())) {
-                return "PHOTO PASTE HO GAYI: captured photo '${capturedImage?.name}' " +
-                    "box mein attach verify ho gayi. Ab prompt type karke tap_send karo."
-            }
-            // Fallback: try visible Paste button or long-press Paste menu for URI clip.
-            val pasteBtn = captureSnapshot().firstOrNull {
-                val l = it.label.trim().lowercase()
-                (l == "paste" || l.startsWith("paste ")) && it.node.nodeInfo.isClickable
-            }
-            if (pasteBtn != null) {
-                performTap(pasteBtn, false, "Photo paste button")
-                sleepCancellable(450)
-                if (GeminiLiveProtocol.hasAttachmentIndicator(previewLabelsNow())) {
-                    return "PHOTO PASTE HO GAYI (button): captured photo " +
-                        "'${capturedImage?.name}' attach verify ho gayi. Ab prompt likh kar tap_send karo."
-                }
-            }
+            // Gemini Android mein image paste nahi hoti. Paste try
+            // karna hi atakne ki wajah tha: seedha +/Gallery picker.
             GeminiLiveLog.log(
-                "Captured photo URI ACTION_PASTE ok=$actionOk preview not visible -> '+'/Gallery fallback unlocked",
+                "Photo paste roka: Gemini mein paste nahi hoti, " +
+                    "+/Gallery se attach hoga",
             )
-            return "IS BOX MEIN DIRECT IMAGE PASTE SUPPORT NAHI DIKHI " +
-                "(photo clipboard mein ready hai). Ab '+' / 'Upload image' / " +
-                "'Gallery' button tap karo (allowed hai) ya upload_file se " +
-                "'${capturedImage?.name ?: "exact"}' chuno, phir prompt + tap_send."
+            return "PHOTO PASTE NAHI HOTI: Gemini Android mein image " +
+                "paste nahi hoti, attach karni padti hai. " +
+                "attach_exact_image('gemini') call karo, code '+' se " +
+                "Gallery/Photos picker khol kar exact photo attach " +
+                "karega, thumbnail verify ke baad prompt+send."
         }
         val appendMode = GeminiLiveProtocol.wantsAppend(taskInstruction)
         if (effectiveText.isNotEmpty()) {
@@ -9689,6 +9774,36 @@ class GeminiLiveService : Service() {
      * photo. Camera option kabhi tap nahi hota. Menu pehle se khula
      * ho to seedha Photos, warna "+" phir menu ka wait phir Photos.
      */
+    /** Composer mein attachment thumbnail asal mein dikha? */
+    private fun attachmentPreviewNow(): Boolean {
+        val snap = runCatching { captureSnapshotFresh() }
+            .getOrDefault(emptyList())
+        val labels = snap.flatMap { el ->
+            val vid = el.node.nodeInfo.viewIdResourceName.orEmpty()
+            if (vid.isBlank()) listOf(el.label)
+            else listOf(el.label, vid)
+        }
+        return GeminiLiveProtocol.hasAttachmentIndicator(labels)
+    }
+
+    private fun waitAttachmentPreview(timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (attachmentPreviewNow()) return true
+            sleepCancellable(450)
+        }
+        return attachmentPreviewNow()
+    }
+
+    /**
+     * Gemini Android attach ka asal tareeqa: composer "+" ->
+     * Gallery/Photos (Android Photo Picker) -> sab se naya exact
+     * photo -> thumbnail preview verify. Image PASTE nahi hoti,
+     * clipboard route yahan hai hi nahi. Camera option kabhi nahi.
+     * Return true SIRF jab preview verify ho jaye. Pehle ye
+     * function Photos tap par hi true de deta tha, preview check
+     * hue baghair prompt send ho jata tha.
+     */
     private fun selectPhotosAndUpload(fileName: String): Boolean {
         fun labelsNow(): Pair<List<SnapshotElement>, List<String>> {
             val snap = runCatching { captureSnapshotFresh() }
@@ -9699,9 +9814,39 @@ class GeminiLiveService : Service() {
         if (!GeminiLiveProtocol.isAttachMenuOnScreen(labels) &&
             GeminiLiveProtocol.pickAttachSourceIndex(labels) < 0
         ) {
-            tapLabelExact("+") || tapLabelExact("Add image") ||
+            // "+" button label aksar khali/icon hota hai: label
+            // variants, phir composer ke left wala chhota button.
+            var opened = tapLabelExact("+") ||
+                tapLabelExact("Add image") ||
                 tapLabelExact("Upload image") ||
-                tapLabelExact("Attach")
+                tapLabelExact("Attach") ||
+                tapLabelExact("Add attachment") ||
+                tapLabelExact("Attach file")
+            if (!opened) {
+                val plus = snap.filter { el ->
+                    val r = el.intRect()
+                    val vid = (el.node.nodeInfo.viewIdResourceName
+                        ?: "").lowercase()
+                    el.node.nodeInfo.isClickable &&
+                        !el.node.nodeInfo.isEditable &&
+                        r.left < screenW / 4 &&
+                        r.top > screenH * 2 / 3 &&
+                        (r.right - r.left) in 40..220 &&
+                        (r.bottom - r.top) in 40..220 &&
+                        (vid.contains("attach") || vid.contains("add") ||
+                            vid.contains("plus") || el.label.isBlank() ||
+                            el.label == "+")
+                }.maxByOrNull { it.intRect().top }
+                if (plus != null) {
+                    GeminiLiveLog.log(
+                        "Attach + button index ${plus.index} " +
+                            "'${plus.label}' tap",
+                    )
+                    opened = !GeminiLiveProtocol.isToolFailureOrBlock(
+                        tapElement(plus.index, false, "attach +"),
+                    )
+                }
+            }
             val deadline = System.currentTimeMillis() + 4000
             while (System.currentTimeMillis() < deadline) {
                 sleepCancellable(400)
@@ -9710,6 +9855,8 @@ class GeminiLiveService : Service() {
                     GeminiLiveProtocol.pickAttachSourceIndex(labels) >= 0
                 ) break
             }
+            GeminiLiveLog.log("Attach menu khula=$opened labels=" +
+                labels.filter { it.isNotBlank() }.take(12))
         }
         val idx = GeminiLiveProtocol.pickAttachSourceIndex(labels)
         if (idx < 0) {
@@ -9727,6 +9874,12 @@ class GeminiLiveService : Service() {
         sleepCancellable(1200)
         val up = uploadFile(fileName.ifBlank { "photo" })
         GeminiLiveLog.log("Attach picker upload: $up")
+        if (GeminiLiveProtocol.isToolFailureOrBlock(up) ||
+            up.startsWith("FILE NAHI MILI") ||
+            up.startsWith("FILE SELECT FAIL")
+        ) {
+            return false
+        }
         sleepCancellable(800)
         // Picker mein Add/Done confirm ho to wahi, Camera kabhi nahi.
         val (snap2, labels2) = labelsNow()
@@ -9734,47 +9887,27 @@ class GeminiLiveService : Service() {
             it.trim().lowercase() in setOf("add", "done", "select", "open")
         }
         if (confirmIdx >= 0 &&
-            GeminiLiveProtocol.pickAttachSourceIndex(labels2) < 0
+            GeminiLiveProtocol.pickAttachSourceIndex(labels2) < 0 &&
+            !attachmentPreviewNow()
         ) {
             tapElement(snap2[confirmIdx].index, false, labels2[confirmIdx])
             sleepCancellable(800)
         }
-        return true
+        val preview = waitAttachmentPreview(6000)
+        GeminiLiveLog.log(
+            "Attach preview verify=$preview (upload=$up)",
+        )
+        return preview
     }
 
     private fun finishGeminiAttach(promptText: String, fileName: String): String {
-        fun previewNow(): Boolean {
-            val snap = runCatching { captureSnapshotFresh() }
-                .getOrDefault(emptyList())
-            val labels = snap.flatMap { el ->
-                val vid = el.node.nodeInfo.viewIdResourceName.orEmpty()
-                if (vid.isBlank()) listOf(el.label) else listOf(el.label, vid)
-            }
-            return GeminiLiveProtocol.hasAttachmentIndicator(labels)
-        }
-        var attached = previewNow()
-        val deadline = System.currentTimeMillis() + 6000
-        while (!attached && System.currentTimeMillis() < deadline) {
-            sleepCancellable(500)
-            attached = previewNow()
-        }
+        // Preview pehle: ACTION_SEND se attach hua ho to thumbnail
+        // dikhega. Na dikhe to +/Gallery picker deterministic.
+        // Paste route nahi hai: Gemini Android image paste nahi
+        // karta, attach karni padti hai.
+        var attached = waitAttachmentPreview(6000)
         if (!attached) {
-            pasteIntoField("")
-            sleepCancellable(900)
-            attached = previewNow()
-        }
-        if (!attached) {
-            // "+" menu khulta hai jisme Camera / Photos / Files hote
-            // hain. Pehle code menu khol kar seedha uploadFile chalata
-            // tha, Photos select hi nahi hota tha, model Camera daba
-            // deta tha aur Gemini-camera loop ban jata tha. Ab exact
-            // Photos/Gallery code khud tap karta hai, Camera kabhi nahi.
             attached = selectPhotosAndUpload(fileName)
-            val d2 = System.currentTimeMillis() + 5000
-            while (!attached && System.currentTimeMillis() < d2) {
-                sleepCancellable(500)
-                attached = previewNow()
-            }
         }
         if (!attached) {
             return "ATTACH FAIL: Gemini mein photo preview nahi aya, " +
@@ -9788,11 +9921,11 @@ class GeminiLiveService : Service() {
         }
         var typed = typeText(prompt, false, true)
         sleepCancellable(600)
-        val promptVisible = allElementTexts().any {
+        var promptVisible = allElementTexts().any {
             it.contains(prompt.take(24), ignoreCase = true)
         }
         if (!promptVisible) {
-            // Clipboard paste fallback, phir verify.
+            // Prompt TEXT paste jaiz hai, image paste nahi.
             runCatching {
                 val cm = getSystemService(ClipboardManager::class.java)
                 cm?.setPrimaryClip(ClipData.newPlainText("prompt", prompt))
@@ -9800,24 +9933,35 @@ class GeminiLiveService : Service() {
             pasteIntoField(prompt)
             sleepCancellable(600)
             typed += " +paste-fallback"
+            promptVisible = allElementTexts().any {
+                it.contains(prompt.take(24), ignoreCase = true)
+            }
         }
-        val promptReady = allElementTexts().any {
-            it.contains(prompt.take(24), ignoreCase = true)
-        }
-        if (!promptReady) {
-            GeminiLiveLog.log(
-                "Gemini finish: prompt verify nahi hua, send ROKA",
+        // Send se pehle dono dobara verify: preview + prompt.
+        attached = attachmentPreviewNow()
+        if (!GeminiLiveProtocol.attachSendAllowed(
+                attached, promptVisible,
             )
-            return "ATTACH HO GAYA lekin PROMPT VERIFY NAHI HUA: " +
-                "khaali prompt send nahi kiya. Prompt likh kar " +
-                "verify karo, phir tap_send. Photo dobara mat lo."
+        ) {
+            GeminiLiveLog.log(
+                "Gemini finish: send ROKA attached=$attached " +
+                    "promptVisible=$promptVisible",
+            )
+            return "SEND ROKA: attachment preview=$attached, " +
+                "prompt verify=$promptVisible. Photo ke baghair " +
+                "prompt send nahi hoga. attach_exact_image('gemini') " +
+                "dobara, photo dobara mat lo."
         }
         val sent = tapSend()
         sleepCancellable(900)
         val stillThere = allElementTexts().any {
             it.contains(prompt.take(24), ignoreCase = true)
         }
-        val sent2 = if (stillThere) tapSend() else ""
+        val sent2 = if (stillThere &&
+            GeminiLiveProtocol.attachSendAllowed(
+                attachmentPreviewNow(), true,
+            )
+        ) tapSend() else ""
         GeminiLiveLog.log(
             "Gemini finish: attached=$attached typed=$typed " +
                 "send=$sent retry=$sent2 stillThere=$stillThere",
@@ -9914,13 +10058,8 @@ class GeminiLiveService : Service() {
         }
         if (exactPhotoOnly || !useDownloaded) {
             exactAttachAttemptedAtMs = System.currentTimeMillis()
-            if (mime.startsWith("image/")) {
-                runCatching {
-                    val cm = getSystemService(ClipboardManager::class.java)
-                    cm?.setPrimaryClip(ClipData.newUri(contentResolver, "Captured photo", uri))
-                    capturedImageClipboardUri = uri.toString()
-                }
-            }
+            // Image clipboard mein nahi: Gemini paste nahi karta,
+            // attach +/Gallery picker ya ACTION_SEND se hota hai.
         }
         return try {
             val send = Intent(Intent.ACTION_SEND).apply {
@@ -10496,6 +10635,13 @@ class GeminiLiveService : Service() {
         // badalta tha aur count reset ho kar 4 photo ho jati thin.
         photoTaskKey = taskKey
         val wanted = GeminiLiveProtocol.requestedPhotoCount(taskKey)
+        GeminiLiveProtocol.shutterCooldownBlock(
+            taskKey, photoCountThisTask, wanted,
+            lastShutterAtMs, System.currentTimeMillis(),
+        )?.let { block ->
+            GeminiLiveLog.log("TakePhoto cooldown roka: $block")
+            return block
+        }
         if (photoCountThisTask >= wanted) {
             GeminiLiveLog.log(
                 "TakePhoto repeat roka: is task mein " +
@@ -10545,18 +10691,19 @@ class GeminiLiveService : Service() {
                     "'${pick.label}' viewId=${pick.viewId ?: "-"} bounds=${pick.rect}",
             )
             method = "gesture-element"
-            tapped = gestureTapAt(
-                rect.centerX(), rect.centerY(), "Take photo",
+            // Attempt pehle count: gesture cancelled report ho lekin
+            // touch lag gaya ho to retry dusri photo banata tha.
+            photoCountThisTask++
+            lastShutterAtMs = System.currentTimeMillis()
+            lastPhotoTakenAtMs = lastShutterAtMs
+            tapped = dispatchGestureAwait(
+                rect.centerX(), rect.centerY(),
+                rect.centerX(), rect.centerY(),
                 GeminiLiveProtocol.CAMERA_TAP_DURATION_MS,
             )
+            cursor?.moveToAndPulse(rect.centerX(), rect.centerY())
         } else {
             GeminiLiveLog.log("Tool take_photo: shutter candidate nahi mila")
-        }
-        if (tapped) {
-            // Attempt hi count hai: verify slow ho to dusra tap
-            // dusri photo banata tha. Ek shutter, bas.
-            photoCountThisTask++
-            lastPhotoTakenAtMs = System.currentTimeMillis()
         }
         var verified = pollPhotoVerified(beforeHash, beforeTs, 2200)
         if (!verified && !tapped) {
@@ -10567,14 +10714,14 @@ class GeminiLiveService : Service() {
                 "Tool take_photo: tap register nahi, fallback ($fx,$fy)",
             )
             method += "+fallback-coordinate"
-            tapped = gestureTapAt(
-                fx, fy, "Take photo fallback",
+            photoCountThisTask++
+            lastShutterAtMs = System.currentTimeMillis()
+            lastPhotoTakenAtMs = lastShutterAtMs
+            tapped = dispatchGestureAwait(
+                fx, fy, fx, fy,
                 GeminiLiveProtocol.CAMERA_TAP_DURATION_MS,
             )
-            if (tapped) {
-                photoCountThisTask++
-                lastPhotoTakenAtMs = System.currentTimeMillis()
-            }
+            cursor?.moveToAndPulse(fx, fy)
             verified = pollPhotoVerified(beforeHash, beforeTs, 2200)
         }
         // Exact nayi photo ki pehchan yaad karo taake send/share par
@@ -10599,8 +10746,9 @@ class GeminiLiveService : Service() {
                     Thread.sleep(150)
                 }
             } else {
-                // Storage permission nahi li gayi (privacy): 2.5s MediaStore
-                // poll se bach kar sirf 350ms shutter write settle do.
+                // Photos permission nahi mili: 2.5s MediaStore poll
+                // se bach kar sirf 350ms shutter write settle do.
+                // Attach phir +/Gallery picker se hoga.
                 Thread.sleep(350)
                 captured = GeminiLiveProtocol.pickCapturedImage(
                     beforeId, latestImageRecords(),

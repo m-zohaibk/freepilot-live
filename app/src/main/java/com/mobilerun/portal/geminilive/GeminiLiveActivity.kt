@@ -827,7 +827,9 @@ class GeminiLiveActivity : AppCompatActivity() {
         val a11y = isAccessibilityEnabled()
         val overlay = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this)
         view.text = "Accessibility: " + (if (a11y) "ON ✅" else "OFF ❌") +
-            "   |   Overlay: " + (if (overlay) "ON ✅" else "OFF ❌")
+            "   |   Overlay: " + (if (overlay) "ON ✅" else "OFF ❌") +
+            "   |   Photos: " +
+            (if (hasMediaPermission()) "ON ✅" else "OFF ❌")
         // Task ke doran FreePilot Keyboard (chhoti patti, input
         // location nahi hilti); user bole to uska apna wapas.
         val kbState = when {
@@ -941,12 +943,32 @@ class GeminiLiveActivity : AppCompatActivity() {
         }
     }
 
+    /** Photos permission: exact captured photo pehchan/attach ke
+     *  liye. Bina is ke MediaStore khali, attach nahi hoti thi. */
+    private fun mediaPermission(): String =
+        if (Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+
+    private fun hasMediaPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, mediaPermission()) ==
+            PackageManager.PERMISSION_GRANTED ||
+            (Build.VERSION.SDK_INT >= 34 &&
+                ContextCompat.checkSelfPermission(
+                    this, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                ) == PackageManager.PERMISSION_GRANTED)
+
     private fun requestMicThenProjection() {
+        val missing = mutableListOf<String>()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
-        ) {
+        ) missing += Manifest.permission.RECORD_AUDIO
+        if (!hasMediaPermission()) missing += mediaPermission()
+        if (missing.isNotEmpty()) {
             ActivityCompat.requestPermissions(
-                this, arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC,
+                this, missing.toTypedArray(), REQ_MIC,
             )
         } else {
             requestProjection()
@@ -974,6 +996,15 @@ class GeminiLiveActivity : AppCompatActivity() {
                 this, Manifest.permission.RECORD_AUDIO,
             ) == PackageManager.PERMISSION_GRANTED
             if (micGranted) {
+                if (!hasMediaPermission()) {
+                    Toast.makeText(
+                        this,
+                        "Photos permission nahi mili: photo attach " +
+                            "picker se hoga, exact photo mushkil hogi",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                refreshPermStatus()
                 requestProjection()
             } else {
                 Toast.makeText(this, "Mic permission ke baghair Live nahi chalega",
