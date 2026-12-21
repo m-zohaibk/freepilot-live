@@ -2268,9 +2268,10 @@ class GeminiLiveService : Service() {
                 }
                 val afterTool = frameAfterTool
                 val explicit = frameExplicitCheck
-                if (!GeminiLiveProtocol.shouldSendFrame(
+                if (!GeminiLiveProtocol.shouldSendVisionFrame(
                         frameMode, changed, now - lastSentMs, afterTool,
-                        explicit, taskActive,
+                        explicit, taskActive, snapshot.size,
+                        GeminiLiveProtocol.isDetailTask(taskInstruction),
                     )
                 ) {
                     if (changed) { skippedThisMinute++; framesSkipped++ }
@@ -2295,7 +2296,7 @@ class GeminiLiveService : Service() {
                 val skipHash = if (!explicit && !afterTool && !changed && hasRawDHash) {
                     lastRawDHash
                 } else null
-                val capture = captureAnnotatedJpeg(
+                val capture = captureCleanJpeg(
                     snapshot, frameW, frameQ, skipIfSimilarTo = skipHash,
                 )
                 val (jpeg, rawDHash) = when (capture) {
@@ -2577,7 +2578,7 @@ class GeminiLiveService : Service() {
         }
     }
 
-    private fun captureAnnotatedJpeg(
+    private fun captureCleanJpeg(
         snapshot: List<SnapshotElement>,
         targetWidth: Int = 512,
         quality: Int = 40,
@@ -2594,26 +2595,14 @@ class GeminiLiveService : Service() {
             ) {
                 return FrameCaptureResult.Unchanged
             }
-            // Pehle scale, phir marks: pehle annotate karke downscale
-            // karne se number/box patlay aur dhundlay ho jate thay.
-            // Marks sirf list wale top-40, saaray nahi (overlap/clutter).
+            // New renderer: clean frame, no numbered marks. Semantic
+            // list carries targets; vision only reads the real screen.
             val outBitmap = if (bitmap.width > targetWidth) {
                 val h = (targetWidth.toFloat() * bitmap.height / bitmap.width)
                     .toInt().coerceAtLeast(1)
                 Bitmap.createScaledBitmap(bitmap, targetWidth, h, true)
                     .also { scaled = it }
             } else bitmap
-            val marks = GeminiLiveProtocol.marksIndices(
-                summaries(snapshot),
-                max = GeminiLiveProtocol.elementListCap(
-                    GeminiLiveProtocol.isBrowserPackage(currentPackage()),
-                    compact = false,
-                ),
-            )
-            annotateFrame(
-                outBitmap,
-                snapshot.filter { it.index in marks },
-            )
             val out = ByteArrayOutputStream()
             if (!outBitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
                 return FrameCaptureResult.Empty
@@ -2624,44 +2613,6 @@ class GeminiLiveService : Service() {
         } finally {
             scaled?.recycle()
             bitmap.recycle()
-        }
-    }
-
-    private val annotateBoxPaint = Paint().apply {
-        color = Color.rgb(0, 230, 170)
-        style = Paint.Style.STROKE
-        strokeWidth = 3f
-        isAntiAlias = true
-    }
-    private val annotateLabelBg = Paint().apply { color = Color.rgb(0, 230, 170) }
-    private val annotateTextPaint = Paint().apply {
-        color = Color.WHITE
-        textSize = 19f
-        isFakeBoldText = true
-        isAntiAlias = true
-    }
-
-    /** Draw numbered boxes on the frame copy only; the real screen is untouched. */
-    private fun annotateFrame(bitmap: Bitmap, snapshot: List<SnapshotElement>) {
-        val canvas = Canvas(bitmap)
-        for (el in snapshot) {
-            val r = GeminiLiveProtocol.scaleRect(
-                el.intRect(), screenW, screenH, bitmap.width, bitmap.height,
-            )
-            if (r.right - r.left < 4 || r.bottom - r.top < 4) continue
-            canvas.drawRect(
-                r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat(),
-                annotateBoxPaint,
-            )
-            val label = el.index.toString()
-            val textW = annotateTextPaint.measureText(label)
-            val labelH = 24
-            val labelTop = (r.top - labelH).coerceAtLeast(0)
-            canvas.drawRect(
-                r.left.toFloat(), labelTop.toFloat(),
-                r.left + textW + 8f, labelTop + labelH.toFloat(), annotateLabelBg,
-            )
-            canvas.drawText(label, r.left + 4f, labelTop + 18f, annotateTextPaint)
         }
     }
 
@@ -3781,13 +3732,13 @@ class GeminiLiveService : Service() {
                 argsText.lowercase().let {
                     it.contains("refresh") || it.contains("reload")
                 } -> GeminiLiveProtocol.SiteStep.REFRESH
-            toolName in setOf("tap_element", "tap") &&
+            toolName in setOf("tap_by_label", "tap_element", "tap") &&
                 label.contains("download") &&
                 GeminiLiveProtocol.hasReadyDownloadCues(
                     allElementTexts(),
                 ) ->
                 GeminiLiveProtocol.SiteStep.DOWNLOAD_CLICK
-            toolName in setOf("tap_element", "tap") &&
+            toolName in setOf("tap_by_label", "tap_element", "tap") &&
                 GeminiLiveProtocol.isSubmitLike(toolName, label) ->
                 GeminiLiveProtocol.SiteStep.SUBMIT
             else -> null
@@ -3861,7 +3812,7 @@ class GeminiLiveService : Service() {
             // result tap, address-bar type/paste, kisi raste se
             // nahi khulegi. Pehle sirf open_url par guard tha.
             if (name in setOf(
-                    "tap_element", "tap", "type_text", "paste",
+                    "tap_by_label", "tap_element", "tap", "type_text", "paste",
                 )
             ) {
                 val targetText = when (name) {
@@ -3897,7 +3848,7 @@ class GeminiLiveService : Service() {
             // par search/URL bar ya random tap roka, code khud
             // best result tap karke play verify karega. Model ka
             // URL tap + 5s enter wala delay khatam.
-            if (name in setOf("tap_element", "tap") &&
+            if (name in setOf("tap_by_label", "tap_element", "tap") &&
                 GeminiLiveProtocol.isPlayCommand(
                     taskInstruction.ifBlank { lastUserInstruction },
                 ) &&
@@ -3908,7 +3859,11 @@ class GeminiLiveService : Service() {
                 !mediaPlayingState(snapOnce).first
             ) {
                 val snap = snapOnce
-                val tapped = if (name == "tap_element") {
+                val tapped = if (name == "tap_by_label") {
+                    GeminiLiveProtocol.resolveLabel(
+                        args.optString("label", ""), summaries(snap),
+                    )?.let { t -> snap.firstOrNull { it.index == t.index } }
+                } else if (name == "tap_element") {
                     snap.firstOrNull {
                         it.index == args.optInt("index", -1)
                     }
@@ -3967,7 +3922,7 @@ class GeminiLiveService : Service() {
             // to Gemini hairstyle/edit mein screenshot paste ya
             // picker se choose MANA, exact photo attach hogi.
             if (name in setOf(
-                    "take_screenshot", "paste", "tap_element", "tap",
+                    "take_screenshot", "paste", "tap_by_label", "tap_element", "tap",
                 )
             ) {
                 val tappedLabel = if (name == "tap_element") {
@@ -3995,7 +3950,7 @@ class GeminiLiveService : Service() {
                     }.getOrDefault(false)
                 val clipIsCaptured = name == "paste" && isClipboardCapturedPhoto()
                 if (name == "take_screenshot" || clipboardImage ||
-                    (name in setOf("tap_element", "tap") &&
+                    (name in setOf("tap_by_label", "tap_element", "tap") &&
                         pickerContext)
                 ) {
                     val nowMs = System.currentTimeMillis()
@@ -4078,7 +4033,7 @@ class GeminiLiveService : Service() {
             // samne ho to code khud wahi tap; nayi site/refresh
             // ke baad submit se pehle code khud paste.
             if (name in setOf(
-                    "tap_element", "tap", "press_enter",
+                    "tap_by_label", "tap_element", "tap", "press_enter",
                     "ime_action", "scroll", "browser_menu",
                     "type_text",
                 ) && GeminiLiveProtocol.isBrowserPackage(
@@ -4191,7 +4146,7 @@ class GeminiLiveService : Service() {
                     }
                     GeminiLiveProtocol.SiteAction.NONE -> Unit
                 }
-                if (name == "tap_element") {
+                if (name == "tap_element" || name == "tap_by_label") {
                     GeminiLiveProtocol.wrongDownloadTapBlock(
                         taskInstruction,
                         args.optInt("index", -1),
@@ -4204,6 +4159,25 @@ class GeminiLiveService : Service() {
                 }
             }
             toolResult = when (name) {
+                "tap_by_label" -> {
+                    val label = args.optString("label", "")
+                    val fresh = captureSnapshotFresh()
+                    val target = GeminiLiveProtocol.resolveLabel(
+                        label, summaries(fresh),
+                    )
+                    if (target == null) {
+                        GeminiLiveLog.log(
+                            "tap_by_label: '$label' fresh tree mein safe match nahi",
+                        )
+                        "LABEL NAHI MILA: '$label' fresh screen par safe match nahi, tap nahi kiya. FRESH SEMANTIC LIST:\n" +
+                            compactListText(summaries(fresh))
+                    } else {
+                        GeminiLiveLog.log(
+                            "tap_by_label: '$label' -> ${target.index}:'${target.label}'",
+                        )
+                        tapElement(target.index, longPress = false, expect = label)
+                    }
+                }
                 "tap_element" -> tapElement(
                     args.optInt("index", -1), longPress = false,
                     expect = args.optString("expect", ""),
@@ -5070,7 +5044,7 @@ class GeminiLiveService : Service() {
         return runCatching {
             val sums = summaries(snapshot)
             val allowed = sums.map { it.index }.toSet()
-            val frame = captureAnnotatedJpeg(snapshot, 900, 60)
+            val frame = captureCleanJpeg(snapshot, 900, 60)
             val b64 = (frame as? FrameCaptureResult.Encoded)?.let {
                 Base64.encodeToString(it.jpeg, Base64.NO_WRAP)
             }

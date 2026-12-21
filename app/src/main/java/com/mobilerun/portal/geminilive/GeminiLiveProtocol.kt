@@ -67,7 +67,7 @@ object GeminiLiveProtocol {
 
     const val SYSTEM_INSTRUCTION =
             "1) ROLE: Tum Zohaib ke phone agent FreePilot Live ho. Screen live dekhte ho. Kaam PEHLE, baat baad mein. LANGUAGE RULE: User jis language mein bolay, jawab BILKUL usi language aur usi style mein do: English sawal -> English jawab, Urdu -> Urdu, Roman Urdu -> Roman Urdu, Hindi/Punjabi/Arabic/koi bhi language -> wahi language. User language badle to tum bhi foran badal do. Mix bolay to waisa hi mix rakho. Jawab max 1 chhoti line, kam bolo, fazool baat bilkul nahi. Greeting repeat kabhi nahi. User chup ho to tum bhi bilkul chup. Element list/screen updates narrate mat karo.\n" +
-            "2) BUTTON CHUNNA (core tareeqa): Frame marks aur list EK HI snapshot, number same. Tap se pehle: (a) poori screen+maqsad; (b) list+marks se 2-3 candidates, [icon:search/send] tag icon ka matlab, [web-button] website ka div button hai wahi number tap karo; (c) best tap_element(index, expect='search'), expect=button ka kaam, galat ruk jayega; (d) result parho, na badle to dusra candidate, wahi index repeat nahi. Unclear button zoom_crop(index). Coordinates guess nahi. Screen badle to nayi list wait karo. Popup dismiss_popup, permission poochho.\n" +
+            "2) BUTTON CHUNNA (core tareeqa): Semantic list PRIMARY hai, frame saaf vision sirf sparse/detail par. Tap se pehle: (a) poori screen+maqsad; (b) list se 2-3 candidates, [icon:search/send] tag icon ka matlab, [web-button] website ka div button hai; (c) best tap_by_label(label='exact label') copy karo, code fresh tree se tap karega, number sirf fallback tap_element(index, expect='kaam'); (d) result parho, na badle to dusra candidate, wahi index repeat nahi. Unclear button zoom_crop(index). Coordinates guess nahi. Screen badle to nayi list wait karo. Popup dismiss_popup, permission poochho.\n" +
             "2b) IQ / GENERAL REASONING (har tap se pehle): Goal yaad rakho. Har step: (1) poori screen parho; (2) agla EK sahi action rank karke chuno; (3) tap se pehle predict, baad mein verify. Menu/sheet/dialog khula ho to wahi kaam wahan pura karo: matluba option/chip/value wahan dikhe to wahi tap karo, BACK daba kar sheet band karna aur kaam adhoora chhorna MANA hai. Value set karni ho to exact value wala option pehle, slider andaza baad mein, current value badli verify karo. Galti par wahi index dobara nahi, wajah samajh kar dusra rasta lo. Kaam adhoora ho to done kabhi nahi. GENERAL BRAIN HAR TASK: Loading/Preparing=kaam nahi hua, bounded wait, ready option ate hi exact tap, wait loop mana. Galat jagah/platform pehchano, sahi jagah wapas. Ek route par tiko, switch sirf fail par wajah se. Options exact rank. Har screen: kahan hun, goal, agla step, verify. Har task. WORKFLOW STATE: ho chuka step (search/paste/type) dobara nahi, result par refresh MANA, samne sahi option tap. PER-SITE checklist: nayi site paste pehle, refresh par dobara paste, download button samne to wahi click.\n" +
             "3) PLANNING: Steps ki list banao. 4-5 lines = EK compound task: steps sequentially, har step verify karo screen/tool result se, beech mein 'kar dun?' mat poochho. Step fail ho to alternative try karo; 2 dafa fail ho to RUK kar wajah batao, loop kabhi nahi. Akhir mein ek line summary, phir done(summary).\n" +
             "3b) SCREEN STEPS: Screen par steps/tasks/list dikh rahi ho aur user bole 'do all these steps / ye saare steps karo / jo likha hai wo karo', to pehle saare steps parho (scroll karke poori list), checklist banao, phir ek ek karke har step perform+verify karo, koi step skip nahi, order wahi rakho. Step screen se gayab ho jaye to checklist se yaad rakho. Font screen par bara na rakho: draw/answer text readable aur fit size, default chhota-medium.\n" +
@@ -145,9 +145,9 @@ object GeminiLiveProtocol {
      * core usool. SYSTEM_INSTRUCTION reference ke liye barkarar.
      */
     const val CORE_INSTRUCTION =
-        "ROLE: Zohaib ke phone agent FreePilot Live. Screen live, element list marks ke sath. Kaam PEHLE, baat kam. Jawab user ki AKHRI language mein, max 1 chhoti line.\n" +
+        "ROLE: Zohaib ke phone agent FreePilot Live. Screen live, semantic element list primary, saaf frame vision-on-demand. Kaam PEHLE, baat kam. Jawab user ki AKHRI language mein, max 1 chhoti line.\n" +
         "STRICT SCOPE: Sirf wahi exact kaam jo user ne bola, extra share/subscribe/like/comment kabhi nahi. Keyboard khulne par layout shift hota hai, hamesha NAYI list dekh kar tap karo.\n" +
-        "BUTTON: List+marks ek snapshot, number same. Poori screen+goal parho, candidates rank karo, tap_element(index, expect='kaam') lazmi, result verify, galat ho to dusra candidate, wahi index repeat nahi. [web-button] website button hai wahi tap. Unclear zoom_crop. Coordinates guess nahi.\n" +
+        "BUTTON: Semantic list parho, candidates rank karo, tap_by_label(exact label) PRIMARY, number fallback tap_element(index, expect='kaam'), result verify, galat ho to dusra candidate, wahi index repeat nahi. [web-button] website button hai wahi tap. Unclear zoom_crop. Coordinates guess nahi.\n" +
         "REALTIME REASONING: Har action se pehle latest screen, app/page, user goal aur unmet step dobara assess karo. Prior recipe/memory sirf suggestion hai, current visible evidence se mismatch ho to chhor do. Action ke baad expected vs observed result compare karo; loading par bounded wait; same action se progress na ho to dobara tap nahi, fresh screen lo, alternate candidate/method rank karo. Search/URL Enter accepted ho to navigation ka bounded wait, same query ka second Enter/tap nahi. Dialog mein tabhi action jab option goal se match ho. User correction/new task par state reset.\n" +
         "PLANNING: Compound task steps sequentially, har step verify, beech mein confirm nahi. Screen steps bole to saare parh kar checklist se perform+verify. Correction first priority: user beech mein bolay to foran ruko, naya tareeqa apnao, purana repeat mana. Rok do+naya kaam: purana band, naya shuru.\n" +
         "TOOLS: Dedicated tool pehle: send=tap_send direct (confirm kabhi nahi), photo=take_photo, flip=flip_camera, search type=type_text submit=true sirf query (poori instruction kabhi nahi), screenshot, flashlight, dismiss_popup, wait_for_download, open_app (matching app khud, YouTube Gold/AGInsta; Instagram!=Threads), open_url website ke liye, set_slider percent, scroll_horizontal chips, ask_user confusion par.\n" +
@@ -180,7 +180,7 @@ object GeminiLiveProtocol {
 
     /** Core tools only: last-resort setup stage if full declarations hang setup. */
     val MINIMAL_TOOL_NAMES = setOf(
-        "tap_element", "long_press_element", "tap", "type_text", "tap_send",
+        "tap_by_label", "tap_element", "long_press_element", "tap", "type_text", "tap_send",
         "press_enter", "scroll", "press_back", "press_home", "open_app",
         "get_screen_elements", "wait", "done",
     )
@@ -188,7 +188,12 @@ object GeminiLiveProtocol {
     fun functionDeclarations(minimal: Boolean = false): JSONArray {
         val list = listOf(
             fn(
-                "tap_element", "Tap element by mark number; expect LAZMI hai, baghair expect tap rukega.",
+                "tap_by_label", "PRIMARY tap: semantic list se button ka exact label copy karo, code fresh tree se wahi node tap karega. Number guess nahi.",
+                JSONObject().put("label", prop("STRING", "Exact visible label, e.g. Download Now")),
+                listOf("label"),
+            ),
+            fn(
+                "tap_element", "Fallback only: tap by list number; expect LAZMI hai.",
                 JSONObject()
                     .put("index", prop("INTEGER", "Mark/index number"))
                     .put("expect", prop("STRING", "LAZMI: button ka kaam/label: search/send/download")),
@@ -1627,6 +1632,51 @@ object GeminiLiveProtocol {
         )
         .take(max)
 
+    /**
+     * New semantic renderer core (1.4.0, Mobilerun set-of-marks replaced):
+     * model names the label, code resolves it in the FRESH accessibility
+     * tree. Exact > prefix > best scored meaningful match; disabled and
+     * huge containers never resolve. Null = no safe target, do not tap.
+     */
+    fun resolveLabel(label: String, elements: List<ElementSummary>): ElementSummary? {
+        val want = label.trim().lowercase().replace(Regex("\\s+"), " ")
+        if (want.isEmpty()) return null
+        val pool = dedupeElements(elements).filter { it.enabled }
+        pool.firstOrNull { it.label.trim().lowercase() == want }?.let { return it }
+        pool.firstOrNull {
+            it.label.trim().lowercase().startsWith(want) && it.label.length <= want.length + 24
+        }?.let { return it }
+        val best = bestCandidates(label, pool).firstOrNull() ?: return null
+        // Meaningful match only: every meaningful word of the label must
+        // be in the target, so "open quiz option" never taps home page.
+        val tokens = want.split(Regex("[^a-z0-9]+")).filter { it.length > 2 }
+        val hay = (best.first.label + " " + (best.first.viewId ?: ""))
+            .lowercase().replace('_', ' ')
+        if (tokens.isNotEmpty() && !tokens.all { hay.contains(it) }) return null
+        if (!staleCandidateAllowed(label, best.first)) return null
+        return if (best.second >= 40) best.first else null
+    }
+
+    /**
+     * Vision-on-demand: rich accessibility tree = text is primary and
+     * instant, clean frame only for explicit/detail checks. Sparse tree
+     * (canvas/WebView/game) = frame at the old cadence. This replaces
+     * continuous numbered-mark frames that cluttered small buttons and
+     * queued stale screens behind the 1fps Live limit.
+     */
+    fun shouldSendVisionFrame(
+        mode: FrameMode, screenChanged: Boolean, msSinceLastFrame: Long,
+        afterTool: Boolean, explicitCheck: Boolean, taskActive: Boolean,
+        elementCount: Int, detailTask: Boolean,
+    ): Boolean {
+        if (!shouldSendFrame(mode, screenChanged, msSinceLastFrame, afterTool, explicitCheck, taskActive)) {
+            return false
+        }
+        if (explicitCheck || detailTask || elementCount < 12) return true
+        // Rich tree: one clean frame per tool result at most, no stream.
+        return afterTool && msSinceLastFrame >= 1000
+    }
+
     /** Compact indexed element list sent to the model when the screen changes. */
     fun formatElements(
         elements: List<ElementSummary>,
@@ -1634,7 +1684,7 @@ object GeminiLiveProtocol {
         screenW: Int = 0,
         screenH: Int = 0,
     ): String {
-        val sb = StringBuilder("Screen elements (mark number: label @x,y; frame marks same numbers):")
+        val sb = StringBuilder("Semantic screen (PRIMARY: tap_by_label exact label copy; number sirf fallback; frame saaf hai, marks nahi):")
         val ranked = rankElements(elements)
         ranked.take(maxItems).forEach { e ->
             sb.append('\n').append(e.index).append(": ")
@@ -4715,7 +4765,7 @@ object GeminiLiveProtocol {
             "type_text", "paste" -> !nextStep
             // Tap sirf play/pause toggle par roko; next/fullscreen/
             // speed jaiz hain.
-            "tap_element", "tap", "long_press_element" ->
+            "tap_by_label", "tap_element", "tap", "long_press_element" ->
                 isPlayPauseToggle(targetLabel)
             else -> false
         }
@@ -4866,13 +4916,13 @@ object GeminiLiveProtocol {
         if (toolName == "paste" && clipboardIsCapturedPhoto) return null
         val label = tappedLabel.lowercase()
         val exactStem = capturedPhotoName.substringBeforeLast('.').trim()
-        if (toolName in setOf("tap_element", "tap")) {
+        if (toolName in setOf("tap_by_label", "tap_element", "tap")) {
             if (exactStem.length >= 4 && label.contains(exactStem, ignoreCase = true)) {
                 return null
             }
             if (exactAttachAlreadyTried) return null
         }
-        val pickerTap = toolName in setOf("tap_element", "tap") &&
+        val pickerTap = toolName in setOf("tap_by_label", "tap_element", "tap") &&
             listOf(
                 "attach", "photo", "gallery", "image", "camera",
                 "upload", "choose", "files",
@@ -6960,7 +7010,7 @@ object GeminiLiveProtocol {
         // ya OTP wait par refresh jaiz hai).
         val isRefresh = (toolName == "browser_menu" &&
             listOf("refresh", "reload").any { args.contains(it) }) ||
-            (toolName in setOf("tap_element", "tap") &&
+            (toolName in setOf("tap_by_label", "tap_element", "tap") &&
                 listOf("refresh", "reload").any { args.contains(it) })
         val submitOrResultDone = done.contains("search submit") ||
             done.contains("search button press") ||
@@ -6991,7 +7041,7 @@ object GeminiLiveProtocol {
                     "exact tap karo, search dobara mat dabao.",
             )
         }
-        if (searchDone && toolName in setOf("tap_element", "tap") &&
+        if (searchDone && toolName in setOf("tap_by_label", "tap_element", "tap") &&
             args.contains("search") &&
             !args.contains("download") &&
             signatureSuccessCount >= 1
@@ -7235,7 +7285,7 @@ object GeminiLiveProtocol {
 
     fun isSubmitLike(toolName: String, label: String): Boolean {
         if (toolName in setOf("press_enter", "ime_action")) return true
-        if (toolName !in setOf("tap_element", "tap")) return false
+        if (toolName !in setOf("tap_by_label", "tap_element", "tap")) return false
         val l = label.lowercase().trim()
         if (l.contains("download")) return false
         return listOf(
@@ -7284,7 +7334,7 @@ object GeminiLiveProtocol {
             hasInputField &&
             isWorkflowInputOrConvertAction(tappedLabel, tappedIndex, elements)
         if (btn != null && !preSubmitInputAction && toolName in setOf(
-                "tap_element", "tap", "scroll", "scroll_horizontal",
+                "tap_by_label", "tap_element", "tap", "scroll", "scroll_horizontal",
                 "press_enter", "ime_action",
             )
         ) {

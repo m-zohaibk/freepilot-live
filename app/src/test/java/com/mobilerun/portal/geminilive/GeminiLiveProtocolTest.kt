@@ -75,6 +75,25 @@ class GeminiLiveProtocolTest {
     }
 
     @Test
+    fun semanticRendererResolveLabelAndVisionOnDemand() {
+        val els = listOf(
+            GeminiLiveProtocol.ElementSummary(1, "Download Now", "android.widget.Button", false, false, clickable = true),
+            GeminiLiveProtocol.ElementSummary(2, "Open the home page", "android.widget.Button", false, false, clickable = true),
+            GeminiLiveProtocol.ElementSummary(3, "Send", "android.widget.Button", false, false, clickable = true, enabled = false),
+        )
+        assertEquals(1, GeminiLiveProtocol.resolveLabel("Download Now", els)?.index)
+        assertEquals(1, GeminiLiveProtocol.resolveLabel("download", els)?.index)
+        assertEquals(null, GeminiLiveProtocol.resolveLabel("open quiz option", els)?.index)
+        assertEquals(null, GeminiLiveProtocol.resolveLabel("Send", els)?.index)
+        val auto = GeminiLiveProtocol.FrameMode.AUTO
+        // Rich tree: no frame stream on change; sparse tree: frame.
+        assertFalse(GeminiLiveProtocol.shouldSendVisionFrame(auto, true, 500, false, false, true, 40, false))
+        assertTrue(GeminiLiveProtocol.shouldSendVisionFrame(auto, true, 500, false, false, true, 5, false))
+        assertTrue(GeminiLiveProtocol.shouldSendVisionFrame(auto, true, 500, false, true, true, 40, false))
+        assertTrue(GeminiLiveProtocol.formatElements(els).contains("tap_by_label"))
+    }
+
+    @Test
     fun formatElementsCapsAt40AndTruncatesLabels() {
         val many = (1..60).map {
             GeminiLiveProtocol.ElementSummary(
