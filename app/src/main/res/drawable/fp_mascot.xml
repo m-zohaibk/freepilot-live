@@ -15,7 +15,7 @@
     <path android:fillColor="#BFEFFF"
         android:pathData="M62,196 L68,142 C70,128 82,120 100,120 L100,196 Z" />
     <!-- FP on chest -->
-    <path android:fillColor="#00BFA6"
+    <path android:fillColor="#F06423"
         android:pathData="M86,168 L86,140 L104,140 L104,146 L92,146 L92,152 L101,152 L101,158 L92,158 L92,168 Z" />
     <path android:fillColor="#00C2FF" android:fillType="evenOdd"
         android:pathData="M102,168 L102,143 L112,143 C118,143 121,146.5 121,151 C121,155.5 118,159 112,159 L107,159 L107,168 Z
@@ -30,23 +30,23 @@
         android:pathData="M166,92 m-9,0 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0" />
     <!-- headset band -->
     <path android:fillColor="#00000000" android:strokeWidth="9"
-        android:strokeColor="#0E4D5C" android:strokeLineCap="round"
+        android:strokeColor="#241A14" android:strokeLineCap="round"
         android:pathData="M48,78 C48,34 72,16 100,16 C128,16 152,34 152,78" />
     <!-- head shell -->
     <path android:fillColor="#EFFAF7"
         android:pathData="M100,22 C134,22 154,44 154,76 C154,108 132,126 100,126 C68,126 46,108 46,76 C46,44 66,22 100,22 Z" />
     <!-- face screen -->
-    <path android:fillColor="#05141A"
+    <path android:fillColor="#171210"
         android:pathData="M100,36 C126,36 142,52 142,76 C142,100 124,114 100,114 C76,114 58,100 58,76 C58,52 74,36 100,36 Z" />
     <!-- glowing arc eyes + smile -->
     <path android:fillColor="#00000000" android:strokeWidth="6"
-        android:strokeColor="#00E5FF" android:strokeLineCap="round"
+        android:strokeColor="#F06423" android:strokeLineCap="round"
         android:pathData="M70,78 C74,68 86,68 90,78" />
     <path android:fillColor="#00000000" android:strokeWidth="6"
-        android:strokeColor="#00E5FF" android:strokeLineCap="round"
+        android:strokeColor="#F06423" android:strokeLineCap="round"
         android:pathData="M110,78 C114,68 126,68 130,78" />
     <path android:fillColor="#00000000" android:strokeWidth="5"
-        android:strokeColor="#00E5FF" android:strokeLineCap="round"
+        android:strokeColor="#F06423" android:strokeLineCap="round"
         android:pathData="M90,94 C95,100 105,100 110,94" />
     <!-- ear cups -->
     <path android:fillColor="#0B2E35"
@@ -59,7 +59,7 @@
         android:pathData="M156,62 m-6,0 a6,12 0 1,0 12,0 a6,12 0 1,0 -12,0" />
     <!-- mic orb in raised hand -->
     <path android:fillColor="#1B2A6B" android:strokeWidth="3"
-        android:strokeColor="#00E5FF"
+        android:strokeColor="#F06423"
         android:pathData="M166,66 m-24,0 a24,24 0 1,0 48,0 a24,24 0 1,0 -48,0" />
     <path android:fillColor="#FFFFFF"
         android:pathData="M166,50 m-6,0 a6,6 0 1,1 12,0 l0,12 a6,6 0 1,1 -12,0 Z" />

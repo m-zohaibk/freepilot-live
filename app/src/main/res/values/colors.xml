@@ -17,7 +17,7 @@
     <color name="mobilerun_popover_foreground">#272320</color>     <!-- oklch(0.26 0.008 65)   -->
 
     <!-- Brand -->
-    <color name="mobilerun_primary">#4566D9</color>                <!-- oklch(0.55 0.18 268)   -->
+    <color name="mobilerun_primary">#F06423</color>                <!-- oklch(0.55 0.18 268)   -->
     <color name="mobilerun_primary_foreground">#F7F8FC</color>     <!-- oklch(0.98 0.005 268)  -->
     <color name="mobilerun_secondary">#F3F0EA</color>              <!-- oklch(0.955 0.008 85)  -->
     <color name="mobilerun_secondary_foreground">#272320</color>   <!-- oklch(0.26 0.008 65)   -->
@@ -25,20 +25,20 @@
     <!-- Muted / accent / destructive -->
     <color name="mobilerun_muted">#F3F0EA</color>                  <!-- oklch(0.955 0.008 85)  -->
     <color name="mobilerun_muted_foreground">#76706C</color>       <!-- oklch(0.55 0.01 65)    -->
-    <color name="mobilerun_accent">#E0EBFF</color>                 <!-- oklch(0.94 0.04 268)   -->
-    <color name="mobilerun_accent_foreground">#273C81</color>      <!-- oklch(0.38 0.12 268)   -->
+    <color name="mobilerun_accent">#FFE8D9</color>                 <!-- oklch(0.94 0.04 268)   -->
+    <color name="mobilerun_accent_foreground">#7A2E0E</color>      <!-- oklch(0.38 0.12 268)   -->
     <color name="mobilerun_destructive">#C74C41</color>            <!-- oklch(0.58 0.16 28)    -->
     <color name="mobilerun_destructive_foreground">#FDFCF9</color> <!-- oklch(0.99 0.003 85)   -->
 
     <!-- Structural -->
     <color name="mobilerun_border">#E6E4E0</color>                 <!-- oklch(0.92 0.006 85)   -->
     <color name="mobilerun_input">#F5F3EF</color>                  <!-- oklch(0.965 0.006 85)  -->
-    <color name="mobilerun_ring">#4566D9</color>                   <!-- oklch(0.55 0.18 268)   -->
+    <color name="mobilerun_ring">#F06423</color>                   <!-- oklch(0.55 0.18 268)   -->
 
     <!-- Chart palette -->
-    <color name="chart_1">#4566D9</color>  <!-- violet -->
-    <color name="chart_2">#00A0C5</color>  <!-- blue   -->
-    <color name="chart_3">#9878E5</color>  <!-- purple -->
+    <color name="chart_1">#F06423</color>  <!-- violet -->
+    <color name="chart_2">#F06423</color>  <!-- blue   -->
+    <color name="chart_3">#F06423</color>  <!-- purple -->
     <color name="chart_4">#CD9130</color>  <!-- amber  -->
     <color name="chart_5">#009A7B</color>  <!-- teal   -->
 
@@ -51,7 +51,7 @@
     <color name="mobilerun_shadow">#27241F</color>
 
     <!-- Ripple highlight: primary @ ~13% alpha (0x22). Drop the # off mobilerun_primary and prepend #22. -->
-    <color name="mobilerun_ripple">#224566D9</color>
+    <color name="mobilerun_ripple">#22F06423</color>
 
     <!-- Icon defaults: track foreground/muted-foreground so vectors flip with mode. -->
     <color name="icon_default">@color/mobilerun_foreground</color>

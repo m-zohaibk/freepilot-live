@@ -58,7 +58,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="Live"
-                            android:textColor="#00E5FF"
+                            android:textColor="#F06423"
                             android:textSize="27sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -67,7 +67,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Created by Zohaib"
-                        android:textColor="#18D2F0"
+                        android:textColor="#F06423"
                         android:textSize="12sp"
                         android:textStyle="bold" />
                 </LinearLayout>
@@ -103,7 +103,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="Let Your Pilot Handle It!"
-                    android:textColor="#18D2F0"
+                    android:textColor="#F06423"
                     android:textSize="16sp"
                     android:textStyle="bold" />
 
@@ -161,7 +161,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
                         android:text="Ready"
-                        android:textColor="#2EE6A8"
+                        android:textColor="#F5A623"
                         android:textSize="15sp"
                         android:textStyle="bold" />
                 </LinearLayout>
@@ -239,7 +239,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:text="Accessibility: check ho raha hai"
-                    android:textColor="#C9D2FF"
+                    android:textColor="#FFF1E4"
                     android:textSize="14sp" />
 
                 <LinearLayout
@@ -275,7 +275,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:text=""
-                    android:textColor="#7E8AC4"
+                    android:textColor="#A08B7C"
                     android:textSize="12sp" />
 
                 <Button
@@ -337,7 +337,7 @@
                         android:inputType="textPassword"
                         android:padding="14dp"
                         android:textColor="#FFFFFF"
-                        android:textColorHint="#7E8AC4" />
+                        android:textColorHint="#A08B7C" />
 
                     <Button
                         android:id="@+id/btn_key_show_hide"
@@ -358,7 +358,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
                     android:text=""
-                    android:textColor="#2EE6A8"
+                    android:textColor="#F5A623"
                     android:textSize="13sp" />
 
                 <TextView
@@ -366,7 +366,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
                     android:text="Screen + awaz Gemini ko jati hai. Banking/OTP par use na karo."
-                    android:textColor="#7E8AC4"
+                    android:textColor="#A08B7C"
                     android:textSize="12sp" />
             </LinearLayout>
 
@@ -442,7 +442,7 @@
                     android:padding="14dp"
                     android:text="gemini-4-live"
                     android:textColor="#FFFFFF"
-                    android:textColorHint="#7E8AC4" />
+                    android:textColorHint="#A08B7C" />
             </LinearLayout>
 
             <!-- Settings -->
@@ -528,14 +528,14 @@
                     android:layout_marginTop="14dp"
                     android:checked="true"
                     android:text="Silent mode (bolna band, sirf text)"
-                    android:textColor="#E8ECFF" />
+                    android:textColor="#FFF6EC" />
 
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
                     android:text="Language (bot isi mein sunega/dikhayega)"
-                    android:textColor="#E8ECFF" />
+                    android:textColor="#FFF6EC" />
 
                 <RadioGroup
                     android:id="@+id/gemini_live_language_group"
@@ -587,7 +587,7 @@
                     android:layout_marginTop="14dp"
                     android:checked="true"
                     android:text="Cursor (arrow + eyes)"
-                    android:textColor="#E8ECFF" />
+                    android:textColor="#FFF6EC" />
 
                 <Switch
                     android:id="@+id/gemini_live_echo_gate"
@@ -596,7 +596,7 @@
                     android:layout_marginTop="8dp"
                     android:checked="true"
                     android:text="Echo protection"
-                    android:textColor="#E8ECFF" />
+                    android:textColor="#FFF6EC" />
 
                 <Switch
                     android:id="@+id/gemini_live_show_boxes"
@@ -604,7 +604,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:text="Screen par boxes"
-                    android:textColor="#E8ECFF" />
+                    android:textColor="#FFF6EC" />
             </LinearLayout>
 
             <!-- Memory -->
@@ -632,7 +632,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:text="Seekhi hui yaadein: 0"
-                    android:textColor="#9AA6D8"
+                    android:textColor="#B8A696"
                     android:textSize="12sp" />
 
                 <LinearLayout
@@ -719,7 +719,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:fontFamily="monospace"
-                    android:textColor="#9AA6D8"
+                    android:textColor="#B8A696"
                     android:textSize="12sp" />
             </LinearLayout>
 
@@ -739,7 +739,7 @@
                 android:layout_marginTop="4dp"
                 android:gravity="center"
                 android:text="Accessibility engine: Mobilerun Portal (AGPL-3.0)"
-                android:textColor="#5E6BA8"
+                android:textColor="#8A7A6E"
                 android:textSize="11sp" />
         </LinearLayout>
     </ScrollView>
@@ -780,7 +780,7 @@
                 android:layout_height="wrap_content"
                 android:clickable="false"
                 android:text="Home"
-                android:textColor="#2EE6A8"
+                android:textColor="#F5A623"
                 android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -808,7 +808,7 @@
                 android:layout_height="wrap_content"
                 android:clickable="false"
                 android:text="Tasks"
-                android:textColor="#9AA6D8"
+                android:textColor="#B8A696"
                 android:textSize="12sp" />
         </LinearLayout>
 
@@ -835,7 +835,7 @@
                 android:layout_height="wrap_content"
                 android:clickable="false"
                 android:text="History"
-                android:textColor="#9AA6D8"
+                android:textColor="#B8A696"
                 android:textSize="12sp" />
         </LinearLayout>
 
@@ -862,7 +862,7 @@
                 android:layout_height="wrap_content"
                 android:clickable="false"
                 android:text="More"
-                android:textColor="#9AA6D8"
+                android:textColor="#B8A696"
                 android:textSize="12sp" />
         </LinearLayout>
     </LinearLayout>

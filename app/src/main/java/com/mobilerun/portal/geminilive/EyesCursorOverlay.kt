@@ -539,22 +539,34 @@ class EyesCursorOverlay(private val context: Context) {
             canvas.restore()
             canvas.drawPath(arrow, arrowFill)
             canvas.drawPath(arrow, arrowStroke)
-            // Nova spark at the arrow shoulder, like the launcher icon.
-            val spark = Path().apply {
-                moveTo(dp(50f), dp(10f))
-                lineTo(dp(52.2f), dp(17.8f))
-                lineTo(dp(60f), dp(20f))
-                lineTo(dp(52.2f), dp(22.2f))
-                lineTo(dp(50f), dp(30f))
-                lineTo(dp(47.8f), dp(22.2f))
-                lineTo(dp(40f), dp(20f))
-                lineTo(dp(47.8f), dp(17.8f))
-                close()
+            // Cute face above the cursor (eyes ki jagah poora face).
+            val fx = dp(46f); val fy = dp(15f); val fr = dp(13f)
+            canvas.drawCircle(fx, fy + dp(1.5f), fr, arrowShadow)
+            val facePaint = android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG,
+            ).apply { color = android.graphics.Color.rgb(240, 100, 35) }
+            canvas.drawCircle(fx, fy, fr, facePaint)
+            val cheekPaint = android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG,
+            ).apply { color = android.graphics.Color.argb(150, 255, 138, 128) }
+            canvas.drawCircle(fx - dp(7f), fy + dp(3.5f), dp(3f), cheekPaint)
+            canvas.drawCircle(fx + dp(7f), fy + dp(3.5f), dp(3f), cheekPaint)
+            drawEye(canvas, fx - dp(4.5f), fy - dp(1.5f))
+            drawEye(canvas, fx + dp(4.5f), fy - dp(1.5f))
+            val smilePaint = android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG,
+            ).apply {
+                color = android.graphics.Color.rgb(10, 32, 39)
+                style = android.graphics.Paint.Style.STROKE
+                strokeWidth = dp(1.8f)
+                strokeCap = android.graphics.Paint.Cap.ROUND
             }
-            canvas.drawPath(spark, sparkPaint)
-            // Pair of eyes inside the arrow body.
-            drawEye(canvas, dp(19f), dp(23f))
-            drawEye(canvas, dp(31f), dp(23f))
+            canvas.drawArc(
+                android.graphics.RectF(
+                    fx - dp(4.5f), fy + dp(1f),
+                    fx + dp(4.5f), fy + dp(8f),
+                ), 20f, 140f, false, smilePaint,
+            )
             canvas.restore()
             canvas.restore()
 

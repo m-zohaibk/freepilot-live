@@ -15,12 +15,12 @@
     <!-- Borders -->
     <color name="fp_border">#1F3040</color>
     <color name="fp_border_strong">#2D455B</color>
-    <color name="fp_border_accent">#2EE6A8</color>
+    <color name="fp_border_accent">#F5A623</color>
     <color name="fp_border_danger">#80FF5C72</color>
 
     <!-- Accents & semantic states -->
-    <color name="fp_accent">#2EE6A8</color>
-    <color name="fp_accent_cyan">#18D2F0</color>
+    <color name="fp_accent">#F5A623</color>
+    <color name="fp_accent_cyan">#F06423</color>
     <color name="fp_accent_deep">#0E9AA7</color>
     <color name="fp_accent_rim">#0C3346</color>
     <color name="fp_danger">#FF5C72</color>

@@ -1800,8 +1800,8 @@ class GeminiLiveService : Service() {
                                         "khud karo, user ko karne ko " +
                                         "mat bolo. Download hai to " +
                                         "link copy, ad-block browser (Brave/Firefox pehle, warna Chrome) " +
-                                        "mein clean site kholo (clipto.com/media-downloader/youtube-downloader, " +
-                                        "vidssave.com, turboscribe.ai/downloader/youtube/mp4, notube.net; " +
+                                        "mein clean site kholo (cobalt.tools, en.savefrom.net, " +
+                                        "en.loader.to/4, clipconverter.cc; " +
                                         "fail/ads par next site), link paste, quality, " +
                                         "download, wait_for_download verify. Abhi agla tool call " +
                                         "karo, bolo mat.",
@@ -4661,6 +4661,19 @@ class GeminiLiveService : Service() {
                     )?.let { block ->
                         GeminiLiveLog.log("Galat button roka: $block")
                         return block
+                    }
+                    val qsLabel = tappedEl?.label
+                        ?: args.optString("label")
+                            .ifBlank { args.optString("expect") }
+                    if (GeminiLiveProtocol.isQuickShareLabel(qsLabel) &&
+                        listOf("copy", "link", "download")
+                            .any { taskInstruction.lowercase().contains(it) }
+                    ) {
+                        GeminiLiveLog.log(
+                            "Quick Share guard: '$qsLabel' roka, " +
+                                "exact Copy link khud",
+                        )
+                        return copyLinkFromSheet()
                     }
                     GeminiLiveProtocol.refreshTapBlock(
                         tappedEl?.label
@@ -11728,6 +11741,31 @@ class GeminiLiveService : Service() {
         val fresh = captureSnapshotFresh()
         val t = GeminiLiveProtocol.resolveLabel(label, summaries(fresh)) ?: return false
         return !GeminiLiveProtocol.isToolFailureOrBlock(tapElement(t.index,false,label))
+    }
+    /** Share sheet khuli hai: exact Copy link scroll karke bhi,
+     *  Quick Share kabhi nahi, clipboard verify. */
+    private fun copyLinkFromSheet(): String {
+        repeat(4) {
+            val snap = captureSnapshotFresh()
+            val idx = GeminiLiveProtocol.copyLinkIndex(
+                snap.map { it.label },
+            )
+            if (idx >= 0) {
+                tapElement(snap[idx].index, false, "copy link")
+                sleepCancellable(600)
+                val clip = clipboardGet()
+                return if (taskLink.isNotBlank()) {
+                    "LINK COPY VERIFY: $taskLink agla step karo, " +
+                        "dobara copy nahi"
+                } else {
+                    "Copy tap hua lekin clipboard verify nahi: $clip"
+                }
+            }
+            scrollTool("down", -1, "chhota")
+            sleepCancellable(500)
+        }
+        return "Copy link sheet mein nahi mila, Quick Share mat " +
+            "dabao, sheet scroll karke exact Copy link dhundo"
     }
     private fun copyVideoLink(): String {
         if (taskLink.isNotBlank()) return "LINK PEHLE SE COPY HAI: $taskLink dobara copy mat karo, agla step karo."
