@@ -2134,7 +2134,20 @@ object GeminiLiveProtocol {
             .filter { it.length >= 2 && it !in stop }
         if (words.isEmpty()) return emptyList()
         val phrase = words.joinToString(" ")
+        // Exclusion zone: search bar ke neeche wala result hi tap
+        // hoga. Bar/suggestion row query jaisi dikhti hai, model
+        // wahi tap karke bar dobara khol deta tha.
+        val searchBarBottom = elements.filter { e ->
+            e.editable && e.rect != null &&
+                (e.label.contains(cleanQuery, true) ||
+                    (e.viewId ?: "").lowercase().let {
+                        it.contains("search") || it.contains("query")
+                    })
+        }.maxOfOrNull { it.rect!!.bottom } ?: 0
         return elements.filter { e ->
+            if (searchBarBottom > 0 && e.rect != null &&
+                e.rect.top < searchBarBottom + 8
+            ) return@filter false
             val vid = (e.viewId ?: "").lowercase()
             val hay = (e.label + " " + vid).lowercase()
             val isSearchSuggestion = listOf(
@@ -3184,6 +3197,51 @@ object GeminiLiveProtocol {
             else -> PasteSource.CLIPBOARD
         }
     }
+
+    private val PLACEHOLDER_URL_RX = Regex(
+        "(?i)https?://(www\\.)?(example\\.(com|org|net)|" +
+            "your[-_]?(link|url|video)|paste[-_]?(link|url))\\b[^\\s]*",
+    )
+    private val ANY_URL_RX = Regex("https?://[^\\s\"'\\\\]+")
+
+    fun isPlaceholderUrl(text: String): Boolean =
+        PLACEHOLDER_URL_RX.containsMatchIn(text.trim())
+
+    /**
+     * Exact link paste: copied taskLink identity hai. Model example/
+     * general/fake link de ya clipboard mein dusra link ho, paste
+     * hamesha taskLink hoga. TaskLink na ho to placeholder kabhi nahi.
+     */
+    fun exactPasteText(
+        input: String,
+        taskLink: String,
+        clipboard: String = "",
+    ): String {
+        val link = taskLink.trim()
+        val inp = input.trim()
+        val inputUrl = ANY_URL_RX.find(inp)?.value.orEmpty()
+        if (link.isNotBlank() && !looksTruncatedUrl(link)) {
+            if (inp.isBlank() || inputUrl.isNotBlank() ||
+                isPlaceholderUrl(inp)
+            ) return link
+            return inp
+        }
+        if (isPlaceholderUrl(inp)) {
+            val clipUrl = ANY_URL_RX.find(clipboard)?.value.orEmpty()
+            return if (clipUrl.isNotBlank() &&
+                !isPlaceholderUrl(clipUrl)
+            ) clipUrl else ""
+        }
+        return inp
+    }
+
+    /** Download one-click lock: ek identity par ek hi ready tap. */
+    fun downloadTapAllowed(
+        lockKey: String,
+        candidateKey: String,
+        downloadStarted: Boolean,
+    ): Boolean = !downloadStarted &&
+        (lockKey.isBlank() || lockKey != candidateKey)
 
     // ---- Brightness (pure, unit tested) ----
 

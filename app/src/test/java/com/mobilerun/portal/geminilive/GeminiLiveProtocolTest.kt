@@ -5412,6 +5412,49 @@ class GeminiLiveProtocolTest {
 
 
     @Test
+    fun exactLinkResultZoneAndDownloadLock() {
+        val exact = "https://youtu.be/abc123XYZ"
+        assertEquals(exact, GeminiLiveProtocol.exactPasteText(
+            "https://example.com/video", exact, "https://example.com/x"))
+        assertEquals(exact, GeminiLiveProtocol.exactPasteText(
+            "", exact, "https://youtu.be/other999"))
+        assertEquals("", GeminiLiveProtocol.exactPasteText(
+            "https://example.com/video", "", ""))
+        assertTrue(GeminiLiveProtocol.isPlaceholderUrl(
+            "https://www.example.com/watch?v=1"))
+        // Result search bar ke neeche hi, bar zone wala nahi
+        val els = listOf(
+            GeminiLiveProtocol.ElementSummary(
+                1, "dil ibadat", "android.widget.EditText",
+                editable = true, scrollable = false,
+                viewId = "id/search_edit_text",
+                rect = GeminiLiveProtocol.IntRect(40, 100, 1000, 220),
+                clickable = true),
+            GeminiLiveProtocol.ElementSummary(
+                2, "Dil Ibadat Tere Paas Chuma Official 4:20",
+                "android.view.ViewGroup", editable = false,
+                scrollable = false,
+                rect = GeminiLiveProtocol.IntRect(40, 150, 1000, 330),
+                clickable = true),
+            GeminiLiveProtocol.ElementSummary(
+                3, "Dil Ibadat Tere Paas Chuma Official 4:20",
+                "android.view.ViewGroup", editable = false,
+                scrollable = false,
+                rect = GeminiLiveProtocol.IntRect(40, 500, 1000, 800),
+                clickable = true),
+        )
+        assertEquals(listOf(3),
+            GeminiLiveProtocol.pickPlayResults(els, "dil ibadat")
+                .map { it.index })
+        assertTrue(GeminiLiveProtocol.downloadTapAllowed(
+            "", "link|host|download", false))
+        assertEquals(false, GeminiLiveProtocol.downloadTapAllowed(
+            "link|host|download", "link|host|download", false))
+        assertEquals(false, GeminiLiveProtocol.downloadTapAllowed(
+            "", "link|host|download", true))
+    }
+
+    @Test
     fun geminiAttachmentCameraBlockAndPlaceholderPromptBlock() {
         val sheetEls = listOf(
             GeminiLiveProtocol.ElementSummary(

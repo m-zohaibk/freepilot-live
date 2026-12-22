@@ -343,6 +343,8 @@ class GeminiLiveService : Service() {
     // link dobara copy nahi hoga.
     @Volatile private var lastCopiedLink = ""
     @Volatile private var lastCopiedLinkAtMs = 0L
+    @Volatile private var downloadLockKey = ""
+    @Volatile private var downloadLockAtMs = 0L
     @Volatile private var lastPhotoTakenAtMs = 0L
     // Shutter cooldown task reset se nahi mitta: reset par count 0
     // ho kar dobara photo ho jati thi (multiple captures).
@@ -4868,6 +4870,30 @@ class GeminiLiveService : Service() {
                         playStep
                 }
             }
+            if (name in setOf("tap_element", "tap_by_label", "tap") &&
+                downloadLockKey.isNotBlank() &&
+                System.currentTimeMillis() - downloadLockAtMs < 600_000
+            ) {
+                val dlLabel = args.optString("label")
+                    .ifBlank { args.optString("expect") }
+                    .lowercase()
+                val elDl = snapOnce.firstOrNull {
+                    it.index == args.optInt("index", -1)
+                }?.label?.lowercase().orEmpty()
+                if (listOf(dlLabel, elDl).any {
+                        it.contains("download")
+                    }
+                ) {
+                    GeminiLiveLog.log(
+                        "Download one-click lock: model download " +
+                            "tap roka, file ek hi hogi",
+                    )
+                    return "DOWNLOAD LOCK: download ek dafa shuru " +
+                        "ho chuka hai, Download/Downloading dobara " +
+                        "tap mat karo. wait_for_download se file " +
+                        "verify karo."
+                }
+            }
             toolResult = when (name) {
                 "tap_by_label" -> {
                     val label = args.optString("label", "")
@@ -7760,6 +7786,18 @@ class GeminiLiveService : Service() {
                 ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
         }.getOrDefault("")
         Regex("""https?://[^\s"'\\]+""").find(text)?.value?.let { url ->
+            // Identity lock: pehle se copied exact link hai to
+            // clipboard ka dusra/example link usay overwrite nahi karega.
+            if (taskLink.isNotBlank() && taskLink != url &&
+                !GeminiLiveProtocol.isPlaceholderUrl(taskLink)
+            ) {
+                GeminiLiveLog.log(
+                    "Clipboard URL identity lock: taskLink rakha, " +
+                        "dusra link ignore",
+                )
+                return@let
+            }
+            if (GeminiLiveProtocol.isPlaceholderUrl(url)) return@let
             taskLink = url
             lastCopiedLink = url
             lastCopiedLinkAtMs = System.currentTimeMillis()
@@ -7848,10 +7886,36 @@ class GeminiLiveService : Service() {
         val source = GeminiLiveProtocol.decidePasteSource(
             nonTruncatedText, taskInstruction,
         )
-        val effectiveText = if (source == GeminiLiveProtocol.PasteSource.CLIPBOARD) {
-            ""
-        } else {
-            nonTruncatedText
+        val clipNow = runCatching {
+            getSystemService(ClipboardManager::class.java)?.primaryClip
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        }.getOrDefault("")
+        val exactText = GeminiLiveProtocol.exactPasteText(
+            nonTruncatedText, taskLink, clipNow,
+        )
+        if (exactText.isBlank() &&
+            GeminiLiveProtocol.isPlaceholderUrl(nonTruncatedText)
+        ) {
+            return "PASTE ROKA: ye example/fake link hai, exact " +
+                "copied link nahi. Pehle copy_video_link se asal " +
+                "link copy karo, phir paste hoga."
+        }
+        // Link paste hamesha exact taskLink, raw clipboard/model
+        // text kabhi nahi. Clipboard pehle exact se set+verify.
+        val effectiveText = when {
+            exactText.contains("http") -> {
+                setClipboardVerified(exactText)
+                exactText
+            }
+            source == GeminiLiveProtocol.PasteSource.CLIPBOARD -> ""
+            else -> exactText
+        }
+        if (exactText != nonTruncatedText.trim()) {
+            GeminiLiveLog.log(
+                "Exact link paste: model/clipboard text ki jagah " +
+                    "taskLink paste hoga",
+            )
         }
         GeminiLiveLog.log(
             "Paste source: $source (textArg=${text.length} chars, " +
@@ -9862,8 +9926,25 @@ class GeminiLiveService : Service() {
                                     target.intRect(),
                                 )
                             val nowMs = System.currentTimeMillis()
-                            if (sig != readyTapSignature ||
-                                nowMs - readyTapAtMs >= 15_000
+                            val candidateKey = taskLink + "|" +
+                                (page.host ?: "") + "|" +
+                                target.label.lowercase().trim()
+                            val lockKey = if (readyTapSignature.isNotBlank()) {
+                                candidateKey
+                            } else if (downloadLockKey.isNotBlank() &&
+                                nowMs - downloadLockAtMs < 600_000 &&
+                                downloadLockKey.startsWith(taskLink)
+                            ) {
+                                // Submit tap ho chuka hai. Preparing
+                                // stage dekha ho tab ready button ek
+                                // dafa; warna submit hi download tha,
+                                // dobara tap = dusri file.
+                                if (sawPreparing) "" else candidateKey
+                            } else ""
+                            if (GeminiLiveProtocol.downloadTapAllowed(
+                                    lockKey, candidateKey,
+                                    sawActiveOrPending,
+                                )
                             ) {
                                 GeminiLiveLog.log(
                                     "Download page READY: " +
@@ -9878,6 +9959,13 @@ class GeminiLiveService : Service() {
                                 if (!GeminiLiveProtocol.isToolFailureOrBlock(tapRes)) {
                                     readyTapSignature = sig
                                     readyTapAtMs = nowMs
+                                    downloadLockKey = candidateKey
+                                    downloadLockAtMs = nowMs
+                                    GeminiLiveLog.log(
+                                        "Download one-click lock: " +
+                                            "ek tap ho gaya, dobara " +
+                                            "download tap band",
+                                    )
                                     preparingAccumMs = 0L
                                 }
                                 if (!sleepCancellable(700)) break
@@ -12010,7 +12098,17 @@ class GeminiLiveService : Service() {
                 lastResult = "SITE UNAVAILABLE: $host"
                 continue
             }
-            pasteIntoField(taskLink)
+            val pasteRes = pasteIntoField(taskLink)
+            if (!pasteRes.contains(taskLink.take(30))) {
+                GeminiLiveLog.log(
+                    "Download paste read-back exact nahi: $pasteRes",
+                )
+                lastResult = "PASTE EXACT NAHI: $pasteRes"
+                continue
+            }
+            // One-click identity lock is link+site ke liye.
+            downloadLockKey = taskLink + "|" + host
+            downloadLockAtMs = System.currentTimeMillis()
             // submit once
             listOf("Convert","Download","Start","Get")
                 .firstOrNull { tapLabelExact(it) }
