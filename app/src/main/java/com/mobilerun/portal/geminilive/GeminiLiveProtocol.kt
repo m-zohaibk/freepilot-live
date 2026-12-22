@@ -7018,8 +7018,11 @@ object GeminiLiveProtocol {
     fun isCopyLinkLabel(label: String): Boolean {
         val l = label.trim().lowercase()
         if (l.contains("quick share") || l.contains("nearby")) return false
-        return l == "copy link" || l == "copy url" || l.startsWith("copy link") ||
-            l.contains("copy link") || l == "copy" && false
+        // YouTube share sheet par button par sirf "Copy" likha
+        // hota hai. Pehle exact "copy" excluded tha, is liye Copy
+        // samne honay ke bawajood code sheet swipe karta rehta tha.
+        return l == "copy" || l == "copy link" || l == "copy url" ||
+            l.startsWith("copy link") || l.contains("copy link")
     }
     fun copyLinkIndex(labels: List<String>): Int =
         labels.indexOfFirst { isCopyLinkLabel(it) }
@@ -9222,6 +9225,82 @@ object GeminiLiveProtocol {
         } ?: " Page/results load ho rahe hain — results mein se sahi item tap karo ya 1-2s wait karo."
         return "SUBMIT HO CHUKA HAI (${elapsedSinceSubmitMs}ms pehle): " +
             "search/URL bar ('${targetLabel.take(30)}') par dobara tap MANA hai!$hint"
+    }
+
+    /**
+     * FINAL execution-layer search-bar guard. Dispatch guards purani
+     * snapshot par chaltay thay; asal tap fresh element/point par
+     * lagta tha, is liye YouTube bar dobara khul jata tha. Ye check
+     * tap ke bilkul pehle fresh elements ke sath chalta hai: target
+     * khud bar ho, ya tap point / target rect editable bar ke rect
+     * ke andar ho (clear/voice/search child icon samait, label ya
+     * viewId jo bhi ho), to tap roka. Bar ke neeche wala result
+     * (rect bar se neeche) hamesha allowed hai.
+     */
+    fun finalSearchBarTapBlock(
+        instruction: String,
+        targetLabel: String,
+        targetViewId: String?,
+        targetEditable: Boolean,
+        targetRect: IntRect?,
+        pointX: Int?,
+        pointY: Int?,
+        elements: List<ElementSummary>,
+        elapsedSinceSubmitMs: Long,
+        lastSubmittedText: String = "",
+    ): String? {
+        if (elapsedSinceSubmitMs !in 0..30000L) return null
+        val lower = instruction.lowercase()
+        if (listOf(
+                "dobara search", "search again", "address bar", "url bar",
+                "naya search", "retry search",
+            ).any { lower.contains(it) }
+        ) return null
+        val submitted = lastSubmittedText.trim()
+        fun isBar(e: ElementSummary): Boolean {
+            if (!e.editable || e.rect == null) return false
+            if (isSearchBarElement(e.label, e.viewId, true)) return true
+            if (isBrowserUrlBar(e.label, e.viewId)) return true
+            // YouTube Gold jaise variant: viewId mein search/query
+            // nahi, label sirf submitted query hai. Editable field
+            // jiska label wahi query ho, wahi bar hai.
+            return submitted.length >= 2 &&
+                e.label.contains(submitted.take(20), ignoreCase = true)
+        }
+        val bars = elements.filter { isBar(it) }
+        val targetIsBar = (targetEditable &&
+            (isSearchBarElement(targetLabel, targetViewId, true) ||
+                isBrowserUrlBar(targetLabel, targetViewId) ||
+                (submitted.length >= 2 &&
+                    targetLabel.contains(submitted.take(20), ignoreCase = true))))
+        fun pointInBar(x: Int, y: Int): Boolean = bars.any { b ->
+            val r = b.rect!!
+            x in r.left..r.right && y in r.top..r.bottom
+        }
+        val pointHit = pointX != null && pointY != null &&
+            pointInBar(pointX, pointY)
+        val rectHit = targetRect != null && bars.any { b ->
+            val r = b.rect!!
+            // Target ka center bar ke andar, ya target poora bar
+            // ke andar (child icon) = bar tap. Result card bar ke
+            // neeche hota hai, overlap nahi karta.
+            val cx = (targetRect.left + targetRect.right) / 2
+            val cy = (targetRect.top + targetRect.bottom) / 2
+            (cx in r.left..r.right && cy in r.top..r.bottom) ||
+                (targetRect.left >= r.left && targetRect.right <= r.right &&
+                    targetRect.top >= r.top && targetRect.bottom <= r.bottom)
+        }
+        if (!targetIsBar && !pointHit && !rectHit) return null
+        val candidate = if (submitted.isNotBlank()) {
+            pickPlayResult(elements, submitted)
+        } else null
+        val hint = candidate?.let {
+            " Best result index ${it.index} ('${it.label.take(36)}') " +
+                "bar ke neeche hai, wahi tap karo."
+        } ?: " Results mein se bar ke neeche wala item tap karo."
+        return "FINAL SEARCH BAR GUARD: submit ke " +
+            "${elapsedSinceSubmitMs}ms baad search/URL bar " +
+            "('${targetLabel.take(30)}') tap roka.$hint"
     }
 
 

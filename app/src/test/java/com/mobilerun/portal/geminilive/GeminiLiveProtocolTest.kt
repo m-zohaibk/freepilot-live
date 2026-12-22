@@ -5186,6 +5186,10 @@ class GeminiLiveProtocolTest {
         assertTrue(GeminiLiveProtocol.shouldSkipLive1(1000, 2000))
         assertTrue(!GeminiLiveProtocol.shouldSkipLive1(0, 2000))
         assertEquals(1, GeminiLiveProtocol.copyLinkIndex(listOf("Quick Share","Copy link")))
+        // YouTube sheet par sirf "Copy" likha hota hai, wahi exact copy hai.
+        assertEquals(1, GeminiLiveProtocol.copyLinkIndex(listOf("Quick Share","Copy")))
+        assertTrue(GeminiLiveProtocol.isCopyLinkLabel("Copy"))
+        assertTrue(!GeminiLiveProtocol.isCopyLinkLabel("Quick Share"))
         assertTrue(GeminiLiveProtocol.pressBackBlock("Play song on YouTube", listOf("Search")) != null)
         assertTrue(GeminiLiveProtocol.pressBackBlock("Play song", listOf("Skip ad")) == null)
         assertTrue(GeminiLiveProtocol.retypeBlock("play x","https://youtu.be/x","com.gold.android.youtube",true) != null)
@@ -5992,5 +5996,57 @@ class GeminiLiveProtocolTest {
         val buf = GeminiLiveProtocol.MicRingBuffer()
         buf.add(ByteArray(128_000))
         assertEquals(4000L, buf.bufferedMs())
+    }
+
+    @Test fun finalSearchBarGuardBypassRoutes() {
+        // YouTube Gold style bar: viewId mein search/query nahi,
+        // label sirf submitted query hai.
+        val bar = GeminiLiveProtocol.ElementSummary(
+            1, "kesariya song", "android.widget.EditText",
+            editable = true, scrollable = false,
+            viewId = "com.gold.android.youtube:id/input_field",
+            rect = GeminiLiveProtocol.IntRect(120, 80, 900, 200),
+            clickable = true,
+        )
+        val clearChild = GeminiLiveProtocol.ElementSummary(
+            2, "Clear", "android.widget.ImageView",
+            editable = false, scrollable = false,
+            rect = GeminiLiveProtocol.IntRect(820, 100, 890, 180),
+            clickable = true,
+        )
+        val result = GeminiLiveProtocol.ElementSummary(
+            3, "Kesariya Song Official Video 4:28",
+            "android.view.ViewGroup",
+            editable = false, scrollable = false,
+            rect = GeminiLiveProtocol.IntRect(40, 300, 1040, 700),
+            clickable = true,
+        )
+        val els = listOf(bar, clearChild, result)
+        fun block(
+            label: String, editable: Boolean,
+            rect: GeminiLiveProtocol.IntRect?,
+            x: Int?, y: Int?,
+            instruction: String = "play kesariya song on YouTube",
+            elapsed: Long = 5000L,
+        ) = GeminiLiveProtocol.finalSearchBarTapBlock(
+            instruction, label, null, editable, rect, x, y, els,
+            elapsed, "kesariya song",
+        )
+        // Bar khud (label == query, viewId mukhtalif) roka.
+        assertTrue(block("kesariya song", true, bar.rect, 500, 140) != null)
+        // Bar ke andar clear child icon roka.
+        assertTrue(block("Clear", false, clearChild.rect, 855, 140) != null)
+        // Coordinate tap point bar ke andar roka.
+        assertTrue(block("", false, null, 500, 140) != null)
+        // Bar ke neeche pehla result allowed hai.
+        assertEquals(null, block(result.label, false, result.rect, 500, 500))
+        // Explicit dobara search allowed, window ke baad allowed.
+        assertEquals(null, block(
+            "kesariya song", true, bar.rect, 500, 140,
+            instruction = "search again kesariya song",
+        ))
+        assertEquals(null, block(
+            "kesariya song", true, bar.rect, 500, 140, elapsed = 31000L,
+        ))
     }
 }

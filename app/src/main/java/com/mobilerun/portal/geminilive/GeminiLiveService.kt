@@ -3513,13 +3513,16 @@ class GeminiLiveService : Service() {
         ) return ""
         playSearchDoneForTask = task.lowercase()
         val nowSubmit = System.currentTimeMillis()
-        if (playSearchSubmittedAtMs == 0L ||
+        // Har naye submit par timestamp refresh: pehle wahi gana
+        // dobara chalane par purana timestamp rehta tha, 30s
+        // window expire ho chuki hoti thi, guards band thay.
+        if (searchSubmitted || playSearchSubmittedAtMs == 0L ||
             !GeminiLiveProtocol.sameNormalizedQuery(playSearchQuery, query)
         ) {
             playSearchSubmittedAtMs = nowSubmit
         }
         playSearchQuery = query
-        if (lastEnterAtMs == 0L ||
+        if (searchSubmitted || lastEnterAtMs == 0L ||
             !GeminiLiveProtocol.sameNormalizedQuery(lastEnterText, query)
         ) {
             lastEnterText = query
@@ -4395,7 +4398,10 @@ class GeminiLiveService : Service() {
             // par search/URL bar ya random tap roka, code khud
             // best result tap karke play verify karega. Model ka
             // URL tap + 5s enter wala delay khatam.
-            if (name in setOf("tap_by_label", "tap_element", "tap") &&
+            if (name in setOf(
+                    "tap_by_label", "tap_element", "tap",
+                    "long_press_element",
+                ) &&
                 GeminiLiveProtocol.isPlayCommand(
                     taskInstruction.ifBlank { lastUserInstruction },
                 ) &&
@@ -4410,7 +4416,9 @@ class GeminiLiveService : Service() {
                     GeminiLiveProtocol.resolveLabel(
                         args.optString("label", ""), summaries(snap),
                     )?.let { t -> snap.firstOrNull { it.index == t.index } }
-                } else if (name == "tap_element") {
+                } else if (name == "tap_element" ||
+                    name == "long_press_element"
+                ) {
                     snap.firstOrNull {
                         it.index == args.optInt("index", -1)
                     }
@@ -4834,19 +4842,39 @@ class GeminiLiveService : Service() {
             if (name in setOf("tap_element", "tap_by_label", "tap")) {
                 val targetLabel = args.optString("label")
                     .ifBlank { args.optString("expect") }
-                val elLabel = snapOnce.firstOrNull {
+                val tappedSnapEl = snapOnce.firstOrNull {
                     it.index == args.optInt("index", -1)
-                }?.label.orEmpty()
-                val searchBtn = listOf(targetLabel, elLabel).any {
-                    it.trim().lowercase() in setOf(
-                        "search", "enter", "go", "search button",
-                    )
-                }
+                } ?: GeminiLiveProtocol.resolveLabel(
+                    targetLabel, summaries(snapOnce),
+                )?.let { t -> snapOnce.firstOrNull { it.index == t.index } }
+                val elLabel = tappedSnapEl?.label.orEmpty()
+                val elViewId = (tappedSnapEl?.node?.nodeInfo
+                    ?.viewIdResourceName ?: "").lowercase()
+                val fieldNow = snapOnce.firstOrNull {
+                    it.node.nodeInfo.isEditable &&
+                        it.label.isNotBlank()
+                }?.label?.trim().orEmpty()
+                // Suggestion row tap bhi submit hai: pehle sirf
+                // exact search/enter label record hota tha, model
+                // suggestion tap karke results par jata to guards
+                // ko submit ka pata hi nahi chalta tha.
+                val suggestionTap = tappedSnapEl != null &&
+                    !tappedSnapEl.node.nodeInfo.isEditable &&
+                    fieldNow.isNotBlank() &&
+                    (elViewId.contains("suggestion") ||
+                        elViewId.contains("autocomplete") ||
+                        elLabel.equals(fieldNow, true) ||
+                        elLabel.startsWith(fieldNow, true))
+                val searchBtn = suggestionTap ||
+                    listOf(targetLabel, elLabel).any {
+                        it.trim().lowercase() in setOf(
+                            "search", "enter", "go", "search button",
+                        )
+                    }
                 if (searchBtn) {
-                    val fieldText = snapOnce.firstOrNull {
-                        it.node.nodeInfo.isEditable &&
-                            it.label.isNotBlank()
-                    }?.label?.trim().orEmpty()
+                    val fieldText = fieldNow.ifBlank {
+                        if (suggestionTap) elLabel.trim() else ""
+                    }
                     val since = System.currentTimeMillis() - lastEnterAtMs
                     if (GeminiLiveProtocol.duplicateSearchSubmit(
                             lastEnterText, fieldText, since,
@@ -4873,7 +4901,11 @@ class GeminiLiveService : Service() {
             // recentSubmitBarTapBlock asal mein call karo (pehle
             // bana hua tha, call nahi hota tha: YouTube bar dobara
             // khul kar atak jata tha).
-            if (name in setOf("tap_element", "tap_by_label", "tap")) {
+            if (name in setOf(
+                    "tap_element", "tap_by_label", "tap",
+                    "long_press_element",
+                )
+            ) {
                 val submitAt = maxOf(lastEnterAtMs, playSearchSubmittedAtMs)
                 val submittedText = lastEnterText.ifBlank { playSearchQuery }
                 val el = snapOnce.firstOrNull {
@@ -4892,8 +4924,19 @@ class GeminiLiveService : Service() {
                                 true,
                             ))
                 }
+                val coordInBar = if (name == "tap" && barEl != null) {
+                    val tx = GeminiLiveProtocol.relativeToPixel(
+                        args.optInt("x"), screenW,
+                    )
+                    val ty = GeminiLiveProtocol.relativeToPixel(
+                        args.optInt("y"), screenH,
+                    )
+                    val br = barEl.intRect()
+                    tx in br.left..br.right && ty in br.top..br.bottom
+                } else false
                 if (submitAt > 0 && barEl != null &&
-                    (el != null || argLabel.equals(submittedText, true) ||
+                    (el != null || coordInBar ||
+                        argLabel.equals(submittedText, true) ||
                         argLabel.equals("search", true))
                 ) {
                     GeminiLiveProtocol.recentSubmitBarTapBlock(
@@ -4915,7 +4958,11 @@ class GeminiLiveService : Service() {
             // Search submit ke foran baad URL/search bar par tap
             // wahi second mein purana chakkar hai: roko, results
             // ka wait / deterministic play khud hoga.
-            if (name in setOf("tap_element", "tap_by_label", "tap")) {
+            if (name in setOf(
+                    "tap_element", "tap_by_label", "tap",
+                    "long_press_element",
+                )
+            ) {
                 val tappedEl = snapOnce.firstOrNull {
                     it.index == args.optInt("index", -1)
                 } ?: GeminiLiveProtocol.resolveLabel(
@@ -5062,6 +5109,13 @@ class GeminiLiveService : Service() {
                     val x = GeminiLiveProtocol.relativeToPixel(args.optInt("x"), screenW)
                     val y = GeminiLiveProtocol.relativeToPixel(args.optInt("y"), screenH)
                     val before = screenHash()
+                    // FINAL layer: fresh snapshot par point bar ke
+                    // andar ho to coordinate tap roko, result below.
+                    finalSearchBarBlock(null, x, y)?.let { block ->
+                        GeminiLiveLog.log("Final search bar guard: $block")
+                        return@run block +
+                            deterministicPlayAfterSearch("", false)
+                    }
                     cursor?.moveToAndPulse(x, y)
                     val nodeAt = captureSnapshotFresh().filter { val r=it.intRect(); x in r.left..r.right && y in r.top..r.bottom }
                         .minByOrNull { val r=it.intRect(); (r.right-r.left)*(r.bottom-r.top) }
@@ -6360,11 +6414,59 @@ class GeminiLiveService : Service() {
      * Cursor glide + node click/gesture + screen-change verification + one
      * gesture retry. Shared by tap_element and tap_send.
      */
+    /**
+     * Final execution-layer search-bar check, fresh snapshot ke
+     * sath. Dispatch guards purani snapshot par thay, asal tap
+     * fresh element/point par lagta tha.
+     */
+    private fun finalSearchBarBlock(
+        element: SnapshotElement?,
+        pointX: Int?,
+        pointY: Int?,
+    ): String? {
+        val submitAt = maxOf(lastEnterAtMs, playSearchSubmittedAtMs)
+        if (submitAt <= 0L) return null
+        val elapsed = System.currentTimeMillis() - submitAt
+        if (elapsed !in 0..30000L) return null
+        val fresh = captureSnapshotFresh()
+        return GeminiLiveProtocol.finalSearchBarTapBlock(
+            instruction = taskInstruction.ifBlank { lastUserInstruction },
+            targetLabel = element?.label ?: "",
+            targetViewId = element?.node?.nodeInfo?.viewIdResourceName,
+            targetEditable = element?.node?.nodeInfo?.isEditable == true,
+            targetRect = element?.intRect(),
+            pointX = pointX,
+            pointY = pointY,
+            elements = summaries(fresh),
+            elapsedSinceSubmitMs = elapsed,
+            lastSubmittedText = lastEnterText.ifBlank { playSearchQuery },
+        )
+    }
+
     private fun performTap(
         element: SnapshotElement,
         longPress: Boolean,
         logPrefix: String,
     ): String {
+        // Sirf model-chosen tap routes final guard se guzrenge:
+        // tap_element/tap_by_label/long-press (Tap index...),
+        // stale-recovery, dusra candidate, Decision pick. Code ke
+        // apne deterministic exact targets (paste, tabs, ad close,
+        // quiz, download confirm, play result) exempt hain.
+        if (logPrefix.startsWith("Tap ") ||
+            logPrefix.startsWith("Decision pick")
+        ) {
+            val r0 = effectiveRect(element)
+            finalSearchBarBlock(
+                element, r0.centerX(), r0.centerY(),
+            )?.let { block ->
+                GeminiLiveLog.log(
+                    "Final search bar guard: $logPrefix " +
+                        "'${element.label}' roka",
+                )
+                return block
+            }
+        }
         val index = element.index
         val rect = effectiveRect(element)
         val intRect = GeminiLiveProtocol.IntRect(
@@ -12319,16 +12421,51 @@ class GeminiLiveService : Service() {
         val t = GeminiLiveProtocol.resolveLabel(label, summaries(fresh)) ?: return false
         return !GeminiLiveProtocol.isToolFailureOrBlock(tapElement(t.index,false,label))
     }
-    /** Share sheet khuli hai: exact Copy link scroll karke bhi,
-     *  Quick Share kabhi nahi, clipboard verify. */
+    /**
+     * Share sheet se exact Copy tap. Copy button Share tap par
+     * samne aa jata hai, swipe zaroorat nahi: pehle sheet settle
+     * ka wait karke visible Copy/Copy link snapshot mein dhundo,
+     * exact bounds par performTap, clipboard verify. Swipe sirf
+     * tab jab Copy asal mein absent ho, ek slow swipe, phir
+     * snapshot settle, max 2 swipe. Pehle loop har dafa
+     * down/side swipe karta tha aur "Copy" label pehchana hi
+     * nahi jata tha, sheet tez scroll hoti rehti thi.
+     */
     private fun copyLinkFromSheet(): String {
-        repeat(4) {
+        fun visibleCopy(): SnapshotElement? {
             val snap = captureSnapshotFresh()
-            val idx = GeminiLiveProtocol.copyLinkIndex(
-                snap.map { it.label },
-            )
-            if (idx >= 0) {
-                tapElement(snap[idx].index, false, "copy link")
+            return snap.firstOrNull { el ->
+                val r = el.intRect()
+                el.node.nodeInfo.isEnabled &&
+                    el.node.nodeInfo.isVisibleToUser &&
+                    r.right > r.left && r.bottom > r.top &&
+                    r.left >= 0 && r.top >= 0 &&
+                    r.right <= screenW && r.bottom <= screenH &&
+                    (GeminiLiveProtocol.isCopyLinkLabel(el.label) ||
+                        (el.node.nodeInfo.viewIdResourceName ?: "")
+                            .lowercase().let {
+                                it.contains("copy_link") ||
+                                    it.contains("copy_url")
+                            })
+            }
+        }
+        var swipes = 0
+        while (true) {
+            // Sheet animation settle: Copy dikhne tak poll, swipe nahi.
+            var copyEl: SnapshotElement? = null
+            val settleDeadline = System.currentTimeMillis() + 1800
+            while (System.currentTimeMillis() < settleDeadline) {
+                copyEl = visibleCopy()
+                if (copyEl != null) break
+                sleepCancellable(200)
+            }
+            if (copyEl != null) {
+                GeminiLiveLog.log(
+                    "Copy link visible: '${copyEl.label}' index=" +
+                        "${copyEl.index} bounds=${copyEl.intRect()}, " +
+                        "swipe baghair exact tap",
+                )
+                performTap(copyEl, false, "Copy link exact")
                 sleepCancellable(600)
                 val clip = clipboardGet()
                 return if (taskLink.isNotBlank()) {
@@ -12338,21 +12475,22 @@ class GeminiLiveService : Service() {
                     "Copy tap hua lekin clipboard verify nahi: $clip"
                 }
             }
-            // YouTube sheet mein Copy link aksar side wali row
-            // mein hota hai: ek dafa neeche, ek dafa side swipe.
-            if (it % 2 == 0) {
-                scrollTool("down", -1, "chhota")
-            } else {
-                dispatchGestureAwait(
-                    (screenW * 0.85).toInt(), (screenH * 0.82).toInt(),
-                    (screenW * 0.2).toInt(), (screenH * 0.82).toInt(),
-                    350,
-                )
-            }
-            sleepCancellable(500)
+            if (swipes >= 2) break
+            // Copy asal mein absent hai: EK slow side swipe sheet
+            // row par, phir settle snapshot. Tez repeat swipe nahi.
+            swipes++
+            GeminiLiveLog.log(
+                "Copy link visible nahi, slow swipe $swipes/2",
+            )
+            dispatchGestureAwait(
+                (screenW * 0.82).toInt(), (screenH * 0.84).toInt(),
+                (screenW * 0.30).toInt(), (screenH * 0.84).toInt(),
+                650,
+            )
+            sleepCancellable(700)
         }
         return "Copy link sheet mein nahi mila, Quick Share mat " +
-            "dabao, sheet scroll karke exact Copy link dhundo"
+            "dabao, sheet mein exact Copy dhundo"
     }
     private fun copyVideoLink(): String {
         if (taskLink.isNotBlank()) return "LINK PEHLE SE COPY HAI: $taskLink dobara copy mat karo, agla step karo."
@@ -12375,28 +12513,9 @@ class GeminiLiveService : Service() {
                     "dobara copy mat karo, agla step karo."
             }
         }
-        // Share button, phir exact Copy link (Quick Share kabhi nahi), sheet scroll karke bhi.
+        // Share tap, phir visible Copy exact tap (swipe pehle nahi).
         if (!tapLabelExact("Share")) return "Share button nahi mila, fresh screen dekho"
-        repeat(4) {
-            sleepCancellable(700)
-            val snap = captureSnapshotFresh()
-            val idx = GeminiLiveProtocol.copyLinkIndex(snap.map{it.label})
-            if (idx >= 0) {
-                tapElement(snap[idx].index,false,"copy link")
-                sleepCancellable(600)
-                val clip = clipboardGet()
-                return if (taskLink.isNotBlank()) "LINK COPY VERIFY: $taskLink agla step download/paste karo, dobara copy nahi"
-                       else "Copy tap hua lekin clipboard verify nahi: $clip"
-            }
-            if (it % 2 == 0) scrollTool("down",-1,"chhota") else {
-                dispatchGestureAwait(
-                    (screenW * 0.85).toInt(), (screenH * 0.82).toInt(),
-                    (screenW * 0.2).toInt(), (screenH * 0.82).toInt(), 350,
-                )
-            }
-            sleepCancellable(400)
-        }
-        return "Copy link sheet mein nahi mila, Quick Share mat dabao, sheet scroll karke exact Copy link dhundo"
+        return copyLinkFromSheet()
     }
     private fun downloadVideo(format: String): String {
         if (taskLink.isBlank()) { val r=copyVideoLink(); if (taskLink.isBlank()) return r }
