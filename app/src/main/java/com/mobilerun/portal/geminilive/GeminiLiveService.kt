@@ -42,6 +42,7 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.ImageReader
 import android.media.MediaRecorder
+import android.media.MediaScannerConnection
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
@@ -214,6 +215,9 @@ class GeminiLiveService : Service() {
     private val recentToolSignatures = CopyOnWriteArrayList<String>()
     private val toolSuccessCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val signatureSuccessCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val workflowTracker = LiveWorkflowEngine.WorkflowTracker()
+    private val workflowLock = Any()
+    @Volatile private var pendingWorkflowRunnable: Runnable? = null
     @Volatile private var lastToolResult: String = ""
     @Volatile private var everConnected = false
     @Volatile private var awaitingAudioSinceMs = 0L
@@ -449,12 +453,386 @@ class GeminiLiveService : Service() {
             photoCountThisTask = 0
             photoTaskKey = ""
             nudgesUsed = 0
+            cancelPendingWorkflow()
+            workflowTracker.reset()
+            lastCopiedLink = ""
+            lastCopiedLinkAtMs = 0L
+            redirectingDownload = false
             if (clearInstruction) {
                 taskInstruction = ""
                 lastKnowledgeTask = ""
                 streamedFirstClause = ""
                 lastPhotoTakenAtMs = 0L
             }
+        }
+    }
+
+    @Volatile private var redirectingDownload = false
+
+    private fun cancelPendingWorkflow() {
+        synchronized(workflowLock) {
+            pendingWorkflowRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingWorkflowRunnable = null
+        }
+    }
+
+    /**
+     * Schedule a deterministic code-based workflow after speech settles (550ms)
+     * or immediately on turnComplete. Cancels if user speaks further, stops,
+     * corrects, or if Gemini already starts executing tools.
+     */
+    private fun scheduleWorkflowFromSpeech(instruction: String, immediate: Boolean = false) {
+        val clean = instruction.trim()
+        if (clean.length < 3 || !running.get() || userStopped) return
+        val plan = LiveWorkflowEngine.planFor(clean, System.currentTimeMillis()) ?: return
+        val epoch = taskEpoch.get()
+        cancelPendingWorkflow()
+        val runnable = Runnable {
+            synchronized(workflowLock) { pendingWorkflowRunnable = null }
+            if (!running.get() || userStopped || taskEpoch.get() != epoch) return@Runnable
+            if (workflowTracker.isRunning()) return@Runnable
+            if (!workflowTracker.begin(plan, System.currentTimeMillis())) return@Runnable
+            toolExecutor.execute {
+                runWorkflowPlan(plan, epoch)
+            }
+        }
+        synchronized(workflowLock) { pendingWorkflowRunnable = runnable }
+        val delayMs = if (immediate) 40L else 550L
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    /** Run a typed [LiveWorkflowEngine.WorkflowPlan] sequentially with verified transitions. */
+    private fun runWorkflowPlan(plan: LiveWorkflowEngine.WorkflowPlan, epochAtStart: Long) {
+        if (!toolRunning.compareAndSet(false, true)) {
+            workflowTracker.finish("busy", System.currentTimeMillis(), completed = false)
+            return
+        }
+        val started = System.currentTimeMillis()
+        GeminiLiveLog.log("Workflow start: ${plan.kind} target='${plan.target}' steps=${plan.steps.size}")
+        setTaskActive(true)
+        actionTaskActive = true
+        var result: LiveWorkflowEngine.WorkflowRunResult? = null
+        try {
+            result = LiveWorkflowEngine.execute(
+                plan = plan,
+                isCancelled = { userStopped || !running.get() || taskEpoch.get() != epochAtStart },
+                onProgress = { label ->
+                    workflowTracker.updateStep(label)
+                    cursor?.setProcessingText(label)
+                    GeminiLiveLog.log("Workflow step: $label")
+                },
+                runStep = { step, activePlan ->
+                    lastActivityMs = System.currentTimeMillis()
+                    executeWorkflowStep(step, activePlan)
+                },
+            )
+            result.stepLogs.forEach { GeminiLiveLog.log("Workflow $it") }
+            val elapsed = System.currentTimeMillis() - started
+            if (result.cancelled) {
+                GeminiLiveLog.log("Workflow cancelled (${plan.kind}) [${elapsed}ms]")
+            } else if (result.completed) {
+                successfulActionsThisTask++
+                consecutiveToolFailures = 0
+                taskCompletedAtMs = System.currentTimeMillis()
+                lastToolResult = "WORKFLOW OK: ${result.summary}"
+                stepsDone.add(lastToolResult)
+                cursor?.setProcessingText(result.summary.take(48))
+                setTaskActive(false)
+                actionTaskActive = false
+                nudgesUsed = GeminiLiveProtocol.MAX_NUDGES_PER_TASK
+                frameAfterTool = false
+                frameExplicitCheck = false
+                GeminiLiveLog.log("Workflow done: ${result.summary} [${elapsed}ms]")
+                webSocket?.send(
+                    GeminiLiveProtocol.clientContentContext(
+                        "[WORKFLOW OK - code ne task mukammal karke verify kar diya hai. " +
+                            "Dobara steps repeat mat karo, silent/short 1-line summary: ${result.summary}]",
+                    ),
+                )
+            } else if (result.needsModelFallback) {
+                GeminiLiveLog.log("Workflow handover (${plan.kind}): ${result.statusMessage} [${elapsed}ms]")
+                cursor?.setProcessingText("Continuing...")
+                val snapText = runCatching { compactListText(summaries(captureSnapshotFresh())) }
+                    .getOrDefault("")
+                webSocket?.send(
+                    GeminiLiveProtocol.clientContentTurn(
+                        result.summary + if (snapText.isNotBlank()) "\nFRESH SCREEN:\n$snapText" else "",
+                    ),
+                )
+            } else {
+                GeminiLiveLog.log("Workflow failed (${plan.kind}): ${result.statusMessage} [${elapsed}ms]")
+                cursor?.setProcessingText(result.statusMessage.take(48))
+                setTaskActive(false)
+                actionTaskActive = false
+                webSocket?.send(
+                    GeminiLiveProtocol.clientContentContext(
+                        "[WORKFLOW FAIL: ${result.statusMessage}. Do not retry blindly.]",
+                    ),
+                )
+            }
+        } catch (e: Exception) {
+            GeminiLiveLog.log("Workflow exception (${plan.kind}): ${GeminiLiveProtocol.errorText(e)}")
+        } finally {
+            toolRunning.set(false)
+            lastActivityMs = System.currentTimeMillis()
+            workflowTracker.finish(
+                summary = result?.summary.orEmpty(),
+                nowMs = System.currentTimeMillis(),
+                completed = result?.completed == true,
+            )
+        }
+    }
+
+    private fun executeWorkflowStep(
+        step: LiveWorkflowEngine.WorkflowStep,
+        plan: LiveWorkflowEngine.WorkflowPlan,
+    ): LiveWorkflowEngine.WorkflowStepResult {
+        fun fromTool(raw: String, fallbackOnFail: Boolean = true): LiveWorkflowEngine.WorkflowStepResult {
+            val failed = GeminiLiveProtocol.isToolFailureOrBlock(raw)
+            return when {
+                !failed -> LiveWorkflowEngine.WorkflowStepResult(
+                    LiveWorkflowEngine.StepOutcome.VERIFIED, raw.take(180),
+                )
+                fallbackOnFail -> LiveWorkflowEngine.WorkflowStepResult(
+                    LiveWorkflowEngine.StepOutcome.NEEDS_MODEL_FALLBACK, raw.take(220),
+                )
+                else -> LiveWorkflowEngine.WorkflowStepResult(
+                    LiveWorkflowEngine.StepOutcome.FAILED, raw.take(220),
+                )
+            }
+        }
+        return when (step.id) {
+            "open_youtube" -> {
+                if (currentPackage()?.lowercase()?.contains("youtube") == true) {
+                    return LiveWorkflowEngine.WorkflowStepResult(
+                        LiveWorkflowEngine.StepOutcome.VERIFIED, "YouTube already open",
+                    )
+                }
+                val r = openApp("YouTube")
+                if (currentPackage()?.lowercase()?.contains("youtube") == true || r.startsWith("opened ", true)) {
+                    sleepCancellable(250)
+                    LiveWorkflowEngine.WorkflowStepResult(LiveWorkflowEngine.StepOutcome.VERIFIED, "YouTube open")
+                } else {
+                    LiveWorkflowEngine.WorkflowStepResult(LiveWorkflowEngine.StepOutcome.NEEDS_RETRY, r.take(180))
+                }
+            }
+            "search_youtube" -> {
+                val query = plan.target.trim()
+                if (query.isBlank()) {
+                    return LiveWorkflowEngine.WorkflowStepResult(
+                        LiveWorkflowEngine.StepOutcome.NEEDS_MODEL_FALLBACK, "Empty YouTube query",
+                    )
+                }
+                if (GeminiLiveProtocol.isSearchAlreadySubmittedForTask(
+                        lastEnterText = lastEnterText,
+                        lastEnterAtMs = lastEnterAtMs,
+                        playSearchQuery = playSearchQuery,
+                        playSearchSubmittedAtMs = playSearchSubmittedAtMs,
+                        instruction = plan.rawInstruction,
+                        targetQuery = query,
+                        nowMs = System.currentTimeMillis(),
+                    )
+                ) {
+                    return LiveWorkflowEngine.WorkflowStepResult(
+                        LiveWorkflowEngine.StepOutcome.VERIFIED, "Already searched '$query'",
+                    )
+                }
+                val r = deterministicPlaySearchStart()
+                when {
+                    r.contains("PLAY HO GAYA", true) -> {
+                        taskMediaStarted = true
+                        LiveWorkflowEngine.WorkflowStepResult(
+                            LiveWorkflowEngine.StepOutcome.VERIFIED, "Searched and started playing '$query'",
+                        )
+                    }
+                    lastEnterAtMs > 0L || playSearchSubmittedAtMs > 0L || !GeminiLiveProtocol.isToolFailureOrBlock(r) ->
+                        LiveWorkflowEngine.WorkflowStepResult(
+                            LiveWorkflowEngine.StepOutcome.VERIFIED, "Searched '$query'",
+                        )
+                    else -> LiveWorkflowEngine.WorkflowStepResult(
+                        LiveWorkflowEngine.StepOutcome.NEEDS_RETRY, r.take(180),
+                    )
+                }
+            }
+            "play_result" -> {
+                if (taskMediaStarted && mediaPlayingState().first) {
+                    return LiveWorkflowEngine.WorkflowStepResult(
+                        LiveWorkflowEngine.StepOutcome.VERIFIED, "Already playing '${plan.target}'",
+                    )
+                }
+                val r = deterministicPlayAfterSearch(plan.target, true)
+                if (r.contains("PLAY HO GAYA", true) || mediaPlayingState().first) {
+                    taskMediaStarted = true
+                    LiveWorkflowEngine.WorkflowStepResult(
+                        LiveWorkflowEngine.StepOutcome.VERIFIED, "Playing '${plan.target}'",
+                    )
+                } else {
+                    LiveWorkflowEngine.WorkflowStepResult(
+                        LiveWorkflowEngine.StepOutcome.NEEDS_MODEL_FALLBACK,
+                        r.ifBlank { "No verified playable result yet" }.take(200),
+                    )
+                }
+            }
+            "copy_link" -> {
+                val r = copyVideoLink()
+                if (taskLink.isNotBlank() || r.startsWith("LINK COPY VERIFY") || r.startsWith("LINK PEHLE SE")) {
+                    LiveWorkflowEngine.WorkflowStepResult(
+                        LiveWorkflowEngine.StepOutcome.VERIFIED, "Copied $taskLink",
+                    )
+                } else {
+                    LiveWorkflowEngine.WorkflowStepResult(
+                        LiveWorkflowEngine.StepOutcome.NEEDS_RETRY, r.take(180),
+                    )
+                }
+            }
+            "download" -> fromTool(downloadVideo(plan.target.ifBlank { "mp4" }), fallbackOnFail = true)
+            "open_app" -> {
+                val r = openApp(plan.target)
+                if (r.startsWith("opened ", true)) {
+                    LiveWorkflowEngine.WorkflowStepResult(LiveWorkflowEngine.StepOutcome.VERIFIED, "Opened ${plan.target}")
+                } else {
+                    LiveWorkflowEngine.WorkflowStepResult(LiveWorkflowEngine.StepOutcome.NEEDS_RETRY, r.take(180))
+                }
+            }
+            "open_url" -> fromTool(openUrl(plan.target), fallbackOnFail = true)
+            "toggle_tile" -> {
+                val r = toggleQuickSetting(plan.target, plan.flag)
+                if (r.startsWith("QUICK TILE VERIFY") || r.startsWith("QUICK TILE:")) {
+                    LiveWorkflowEngine.WorkflowStepResult(LiveWorkflowEngine.StepOutcome.VERIFIED, r.take(160))
+                } else {
+                    LiveWorkflowEngine.WorkflowStepResult(LiveWorkflowEngine.StepOutcome.NEEDS_MODEL_FALLBACK, r.take(180))
+                }
+            }
+            "flashlight" -> fromTool(setFlashlight(plan.flag ?: true), fallbackOnFail = false)
+            "volume" -> {
+                val dir = when (plan.target) {
+                    "down" -> AudioManager.ADJUST_LOWER
+                    "mute" -> AudioManager.ADJUST_TOGGLE_MUTE
+                    else -> AudioManager.ADJUST_RAISE
+                }
+                fromTool(adjustVolume(dir, "volume ${plan.target}"), fallbackOnFail = false)
+            }
+            "brightness" -> fromTool(setBrightness(plan.number, plan.target), fallbackOnFail = false)
+            "timer" -> fromTool(setTimer(plan.number ?: 60, ""), fallbackOnFail = false)
+            "alarm" -> {
+                val parts = plan.target.split(":")
+                val h = parts.getOrNull(0)?.toIntOrNull() ?: 7
+                val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                fromTool(setAlarm(h, m, ""), fallbackOnFail = false)
+            }
+            "calculate" -> {
+                val r = calculate(plan.target)
+                if (!GeminiLiveProtocol.isToolFailureOrBlock(r)) {
+                    LiveWorkflowEngine.WorkflowStepResult(LiveWorkflowEngine.StepOutcome.VERIFIED, r.take(160), detail = r.take(120))
+                } else {
+                    LiveWorkflowEngine.WorkflowStepResult(LiveWorkflowEngine.StepOutcome.NEEDS_MODEL_FALLBACK, r.take(160))
+                }
+            }
+            "open_settings" -> fromTool(openSettings(plan.target), fallbackOnFail = false)
+            "draw" -> {
+                val intent = GeminiLiveProtocol.detectDrawIntent(plan.rawInstruction)
+                if (intent == null) {
+                    LiveWorkflowEngine.WorkflowStepResult(
+                        LiveWorkflowEngine.StepOutcome.NEEDS_MODEL_FALLBACK, "Draw intent unavailable",
+                    )
+                } else {
+                    fromTool(
+                        drawText(
+                            JSONObject()
+                                .put("text", intent.text)
+                                .put("x", intent.x)
+                                .put("y", intent.y)
+                                .put("size", intent.size)
+                                .put("style", intent.style),
+                        ),
+                        fallbackOnFail = false,
+                    )
+                }
+            }
+            "open_camera" -> {
+                if (GeminiLiveProtocol.isCameraPackage(currentPackage())) {
+                    return LiveWorkflowEngine.WorkflowStepResult(
+                        LiveWorkflowEngine.StepOutcome.VERIFIED, "Camera already open",
+                    )
+                }
+                val r = openApp("Camera")
+                if (GeminiLiveProtocol.isCameraPackage(currentPackage()) || r.startsWith("opened ", true)) {
+                    sleepCancellable(350)
+                    LiveWorkflowEngine.WorkflowStepResult(LiveWorkflowEngine.StepOutcome.VERIFIED, "Camera open")
+                } else {
+                    LiveWorkflowEngine.WorkflowStepResult(LiveWorkflowEngine.StepOutcome.NEEDS_RETRY, r.take(180))
+                }
+            }
+            "flip_camera" -> fromTool(flipCamera(), fallbackOnFail = true)
+            "take_photo" -> fromTool(takePhoto(), fallbackOnFail = true)
+            "open_whatsapp" -> {
+                if (currentPackage()?.lowercase()?.contains("whatsapp") == true) {
+                    return LiveWorkflowEngine.WorkflowStepResult(
+                        LiveWorkflowEngine.StepOutcome.VERIFIED, "WhatsApp already open",
+                    )
+                }
+                val r = openApp("WhatsApp")
+                if (currentPackage()?.lowercase()?.contains("whatsapp") == true || r.startsWith("opened ", true)) {
+                    sleepCancellable(300)
+                    LiveWorkflowEngine.WorkflowStepResult(LiveWorkflowEngine.StepOutcome.VERIFIED, "WhatsApp open")
+                } else {
+                    LiveWorkflowEngine.WorkflowStepResult(LiveWorkflowEngine.StepOutcome.NEEDS_RETRY, r.take(180))
+                }
+            }
+            "open_chat" -> {
+                val contact = plan.target.trim()
+                val snap = captureSnapshotFresh()
+                val searchBtn = snap.firstOrNull { e ->
+                    val l = e.label.trim().lowercase()
+                    val v = (e.node.nodeInfo.viewIdResourceName ?: "").lowercase()
+                    !e.node.nodeInfo.isEditable && e.node.nodeInfo.isEnabled &&
+                        (l == "search" || l.startsWith("search ") || v.contains("menuitem_search"))
+                }
+                if (searchBtn != null) {
+                    performTap(searchBtn, false, "WhatsApp search")
+                    sleepCancellable(250)
+                }
+                val typed = typeText(contact, submitArg = false, clear = true)
+                if (GeminiLiveProtocol.isToolFailureOrBlock(typed)) {
+                    return LiveWorkflowEngine.WorkflowStepResult(
+                        LiveWorkflowEngine.StepOutcome.NEEDS_MODEL_FALLBACK, typed.take(180),
+                    )
+                }
+                sleepCancellable(450)
+                val fresh = captureSnapshotFresh()
+                val row = fresh.firstOrNull { e ->
+                    !e.node.nodeInfo.isEditable && e.node.nodeInfo.isEnabled &&
+                        e.label.contains(contact, ignoreCase = true)
+                } ?: return LiveWorkflowEngine.WorkflowStepResult(
+                    LiveWorkflowEngine.StepOutcome.NEEDS_MODEL_FALLBACK,
+                    "Contact '$contact' not uniquely matched",
+                )
+                val tapRes = tapResolvedElement(row, fresh, contact, longPress = false)
+                sleepCancellable(250)
+                val composerReady = focusedEditable(MobilerunAccessibilityService.getInstance()!!) != null ||
+                    captureSnapshotFresh().any { it.node.nodeInfo.isEditable }
+                if (!GeminiLiveProtocol.isToolFailureOrBlock(tapRes) && composerReady) {
+                    LiveWorkflowEngine.WorkflowStepResult(LiveWorkflowEngine.StepOutcome.VERIFIED, "Chat '$contact' open")
+                } else {
+                    LiveWorkflowEngine.WorkflowStepResult(
+                        LiveWorkflowEngine.StepOutcome.NEEDS_MODEL_FALLBACK,
+                        "Chat composer not verified for '$contact'",
+                    )
+                }
+            }
+            "type_and_send" -> {
+                val msg = plan.secondary.trim()
+                val typed = typeText(msg, submitArg = false, clear = true)
+                if (GeminiLiveProtocol.isToolFailureOrBlock(typed)) {
+                    return LiveWorkflowEngine.WorkflowStepResult(
+                        LiveWorkflowEngine.StepOutcome.NEEDS_MODEL_FALLBACK, typed.take(180),
+                    )
+                }
+                fromTool(tapSend(), fallbackOnFail = true)
+            }
+            else -> LiveWorkflowEngine.WorkflowStepResult(
+                LiveWorkflowEngine.StepOutcome.NEEDS_MODEL_FALLBACK, "Unknown step ${step.id}",
+            )
         }
     }
 
@@ -1013,7 +1391,7 @@ class GeminiLiveService : Service() {
                 setupDone.get() || userStopped
             ) return@Runnable
             GeminiLiveLog.log(
-                "Setup timeout: 3s mein setupComplete nahi aya " +
+                "Setup timeout: 8s mein setupComplete nahi aya " +
                     "(stage $setupStage, model $model, last server " +
                     "message: $lastServerMessageType)",
             )
@@ -1031,7 +1409,7 @@ class GeminiLiveService : Service() {
             }
         }
         setupTimeoutRunnable = runnable
-        mainHandler.postDelayed(runnable, 3000)
+        mainHandler.postDelayed(runnable, 8000)
     }
 
     /**
@@ -1212,6 +1590,7 @@ class GeminiLiveService : Service() {
             }
             root.has("toolCall") -> {
                 val calls = GeminiLiveProtocol.parseToolCalls(root)
+                cancelPendingWorkflow()
                 nudgesUsed = 0
                 lastActivityMs = System.currentTimeMillis()
                 toolExecutor.execute {
@@ -1220,6 +1599,19 @@ class GeminiLiveService : Service() {
                     }
                     if (activeCorrection != null) pendingCorrection = ""
                     calls.forEach { call ->
+                        if (workflowTracker.isRunning() &&
+                            call.name !in setOf("done", "get_screen_elements", "read_screen")
+                        ) {
+                            val stepNow = workflowTracker.snapshot().currentStepLabel
+                            GeminiLiveLog.log("Workflow active: skipping parallel Gemini call ${call.name} ($stepNow)")
+                            webSocket?.send(
+                                GeminiLiveProtocol.toolResponse(
+                                    call.id, call.name,
+                                    "WORKFLOW RUNNING: '$stepNow' in progress — do not repeat.",
+                                ),
+                            )
+                            return@forEach
+                        }
                         if (activeCorrection != null &&
                             call.name !in setOf(
                                 "done", "verify_fields",
@@ -1464,16 +1856,15 @@ class GeminiLiveService : Service() {
                             setupStage = 0
                             setupDone.set(false)
                             socketGeneration.incrementAndGet()
-                            runCatching { webSocket?.cancel() }
+                            val oldWs = webSocket
                             webSocket = null
+                            runCatching { oldWs?.close(1000, "model switch") }
                             GeminiLiveLog.log(
                                 "Model auto-switch: $oldModel atak gaya, " +
                                     "ab $model par session switch karke " +
                                     "kaam continue (user ko end par " +
                                     "bataya jayega)",
                             )
-                            socketGeneration.incrementAndGet()
-                            runCatching { webSocket?.close(1000, "model switch") }
                             mainHandler.postDelayed({
                                 if (running.get() && !userStopped) {
                                     connectWebSocket()
@@ -1729,15 +2120,26 @@ class GeminiLiveService : Service() {
                             val isExplicitSwitch =
                                 GeminiLiveProtocol.isStopInstruction(incoming) ||
                                     GeminiLiveProtocol.isCorrectionInstruction(incoming)
+                            val prevPlan = if (prev.isNotBlank()) LiveWorkflowEngine.planFor(prev) else null
+                            val incomingPlan = LiveWorkflowEngine.planFor(incoming)
+                            val isDistinctNewCommand = taskActive && prev.isNotEmpty() &&
+                                incomingPlan != null &&
+                                (prevPlan == null ||
+                                    prevPlan.kind != incomingPlan.kind ||
+                                    (incomingPlan.target.isNotBlank() &&
+                                        !GeminiLiveProtocol.sameNormalizedQuery(
+                                            prevPlan.target, incomingPlan.target,
+                                        )))
                             val isExtensionOrFragment = taskActive && prev.isNotEmpty() &&
-                                !isExplicitSwitch &&
+                                !isExplicitSwitch && !isDistinctNewCommand &&
                                 (incoming.startsWith(prev, ignoreCase = true) ||
                                     prev.startsWith(incoming, ignoreCase = true) ||
                                     prev.contains(incoming, ignoreCase = true))
-                            val isNewTask = !taskActive || isExplicitSwitch
+                            val isNewTask = !taskActive || isExplicitSwitch || isDistinctNewCommand
                             if (isNewTask) {
                                 GeminiLiveLog.log(
-                                    "Task active: ${incoming.take(120)}",
+                                    "Task active: ${incoming.take(120)}" +
+                                        if (isDistinctNewCommand) " (new command reset)" else "",
                                 )
                                 resetTaskState(clearInstruction = false)
                                 taskStartedMs = System.currentTimeMillis()
@@ -1779,6 +2181,12 @@ class GeminiLiveService : Service() {
                             setTaskActive(actionTaskActive)
                             updateProcessingText()
                             nudgesUsed = 0
+                            // Trigger deterministic code-based workflow once speech settles (550ms).
+                            if (actionTaskActive && !workflowTracker.isRunning()) {
+                                scheduleWorkflowFromSpeech(activeInstr, immediate = false)
+                            } else {
+                                Unit
+                            }
                         } else {
                             // khali speech: kuch nahi
                         }
@@ -1790,7 +2198,7 @@ class GeminiLiveService : Service() {
                             if (silentMode) "Gemini (silent text): $spoken"
                             else "Gemini: $spoken",
                         )
-                        if (silentMode) {
+                        if (silentMode && !workflowTracker.isRunning()) {
                             cursor?.setProcessingText(
                                 spoken.trim().take(60),
                             )
@@ -1814,13 +2222,14 @@ class GeminiLiveService : Service() {
                                 GeminiLiveProtocol.clientContentTurn(
                                     "[INKAAR MANA HAI] Ye kaam tum " +
                                         "khud karo, user ko karne ko " +
-                                        "mat bolo. Download hai to " +
-                                        "link copy, ad-block browser (Brave/Firefox pehle, warna Chrome) " +
-                                        "mein clean site kholo (noadsdl.com, yout.com, " +
-                                        "en.loader.to/4, clipconverter.cc, en.savefrom.net; " +
-                                        "fail/ads par next site), link paste, quality, " +
-                                        "download, wait_for_download verify. Abhi agla tool call " +
-                                        "karo, bolo mat.",
+                                        "mat bolo. Download hai to YouTube " +
+                                        "offline Save/Download kabhi mat dabao — " +
+                                        "link copy karke Chrome mein clean site kholo " +
+                                        "(noadsdl.com, yout.com, en.loader.to/4, " +
+                                        "clipconverter.cc, en.savefrom.net; fail/ads " +
+                                        "par next site), link paste, quality, download, " +
+                                        "wait_for_download se Gallery/Downloads verify. " +
+                                        "Abhi agla tool call karo, bolo mat.",
                                 ),
                             )
                         }
@@ -1871,7 +2280,7 @@ class GeminiLiveService : Service() {
                     }
                     // Sawal-jawab khatam: jawab ek dafa, phir khamoshi;
                     // processing text bhi gayab.
-                    if (!actionTaskActive) {
+                    if (!actionTaskActive && !workflowTracker.isRunning()) {
                         cursor?.setProcessingText(null)
                     }
                     val tools = turnToolLatencies.toList()
@@ -1882,9 +2291,17 @@ class GeminiLiveService : Service() {
                     )
                     turnToolLatencies.clear()
                     lastTtfaMs = -1L
-                    if (userSpeechBuffer.isNotBlank()) {
-                        lastUserInstruction = userSpeechBuffer
-                        userSpeechBuffer = ""
+                    synchronized(speechLock) {
+                        if (userSpeechBuffer.isNotBlank()) {
+                            lastUserInstruction = userSpeechBuffer
+                            userSpeechBuffer = ""
+                        }
+                    }
+                    if (actionTaskActive && tools.isEmpty() && !workflowTracker.isRunning()) {
+                        val finalInstr = taskInstruction.ifBlank { lastUserInstruction }
+                        if (finalInstr.isNotBlank()) {
+                            scheduleWorkflowFromSpeech(finalInstr, immediate = true)
+                        }
                     }
                 }
                 if (content.optBoolean("interrupted")) {
@@ -3509,7 +3926,9 @@ class GeminiLiveService : Service() {
         val query = GeminiLiveProtocol.playQuery(task, typedText)
         if (query.isBlank()) return ""
         if (!searchSubmitted &&
-            playSearchDoneForTask != task.lowercase()
+            playSearchDoneForTask != task.lowercase() &&
+            playSearchSubmittedAtMs == 0L &&
+            lastEnterAtMs == 0L
         ) return ""
         playSearchDoneForTask = task.lowercase()
         val nowSubmit = System.currentTimeMillis()
@@ -3534,7 +3953,6 @@ class GeminiLiveService : Service() {
         )
         hideKeyboardIfOpen()
         var candidates: List<GeminiLiveProtocol.ElementSummary> = emptyList()
-        var enterRetried = false
         var scrolledForResults = false
         val startedAt = System.currentTimeMillis()
         val deadline = startedAt + 10000
@@ -3543,11 +3961,12 @@ class GeminiLiveService : Service() {
             val snap = captureSnapshotFresh()
             val sums = summaries(snap)
             val rawCandidates = GeminiLiveProtocol.pickPlayResults(
-                sums, query, limit = 3,
-            )
+                sums, query, limit = 3, screenH = screenH,
+            ).filterNot { cand ->
+                GeminiLiveProtocol.isLikelyQueryDisplayBar(cand, query, screenH)
+            }
             candidates = rawCandidates.filter { cand ->
-                val key = task.lowercase() + "|" +
-                    cand.label.lowercase().trim()
+                val key = playAttemptKey(task, cand.label)
                 val at = playAttemptedAt[key] ?: 0L
                 System.currentTimeMillis() - at > 60000
             }
@@ -3558,7 +3977,7 @@ class GeminiLiveService : Service() {
             // ek chhota scroll, phir dobara dekho. List mein atka
             // rehna aur URL tap karna yahin khatam.
             if (!scrolledForResults &&
-                System.currentTimeMillis() - startedAt > 3000
+                System.currentTimeMillis() - startedAt > 2000
             ) {
                 scrolledForResults = true
                 hideKeyboardIfOpen()
@@ -3568,29 +3987,6 @@ class GeminiLiveService : Service() {
                 )
                 runCatching { scrollTool("down", -1, "chhota") }
                 continue
-            }
-            // Enter sirf tab ek dafa dabao jab search submit kabhi
-            // record hi na hua ho aur editable field abhi focus ho.
-            // Warna YouTube par search submit hone ke baad dobara
-            // search ho jata tha.
-            if (!enterRetried && lastEnterAtMs == 0L &&
-                System.currentTimeMillis() - startedAt > 1800 &&
-                isSoftKeyboardOpen()
-            ) {
-                val stillSearching = sums.any {
-                    it.editable && it.label.contains(
-                        query, ignoreCase = true,
-                    )
-                }
-                if (stillSearching) {
-                    enterRetried = true
-                    GeminiLiveLog.log(
-                        "Deterministic play: search submit nahi " +
-                            "hua tha, code khud enter daba raha hai",
-                    )
-                    pressEnter("search", query)
-                    continue
-                }
             }
             Thread.sleep(150)
         }
@@ -3609,6 +4005,23 @@ class GeminiLiveService : Service() {
             val element = snap.firstOrNull {
                 it.label.equals(cand.label, ignoreCase = true) && it.intRect() == cand.rect
             } ?: snap.firstOrNull { it.index == cand.index } ?: continue
+            val elSummary = GeminiLiveProtocol.ElementSummary(
+                index = element.index,
+                label = element.label,
+                className = element.node.nodeInfo.className?.toString().orEmpty(),
+                editable = element.node.nodeInfo.isEditable,
+                scrollable = element.node.nodeInfo.isScrollable,
+                viewId = element.node.nodeInfo.viewIdResourceName,
+                rect = element.intRect(),
+                clickable = element.node.nodeInfo.isClickable,
+                enabled = element.node.nodeInfo.isEnabled,
+            )
+            if (GeminiLiveProtocol.isLikelyQueryDisplayBar(elSummary, query, screenH)) {
+                GeminiLiveLog.log(
+                    "Deterministic play: skip query display bar index=${element.index} '${element.label}'",
+                )
+                continue
+            }
             val key = playAttemptKey(task, cand.label)
             playAttemptedAt[key] = System.currentTimeMillis()
             GeminiLiveLog.log(
@@ -3617,6 +4030,7 @@ class GeminiLiveService : Service() {
             )
             val tapResult = performTap(
                 element, false, "Deterministic play result",
+                freshSnapshot = snap,
             )
             if (GeminiLiveProtocol.isToolFailureOrBlock(tapResult)) {
                 GeminiLiveLog.log(
@@ -3624,17 +4038,17 @@ class GeminiLiveService : Service() {
                 )
                 continue
             }
-            // Video khulne + autoplay ka wait, media state verify.
+            // Video khulne + autoplay ka wait, fast 150ms media state verify.
             var playing = false
             var evidence = ""
-            val playDeadline = System.currentTimeMillis() + 4000
+            val playDeadline = System.currentTimeMillis() + 3500
             while (System.currentTimeMillis() < playDeadline && !isTaskCancelled()) {
                 lastActivityMs = System.currentTimeMillis()
                 val state = mediaPlayingState()
                 playing = state.first
                 evidence = state.second
                 if (playing) break
-                sleepCancellable(400)
+                sleepCancellable(150)
             }
             if (!playing && !isTaskCancelled()) {
                 // Paused khula hai to play button EK dafa.
@@ -3652,13 +4066,13 @@ class GeminiLiveService : Service() {
                     )
                     val playTapRes = performTap(playBtn, false, "Deterministic play button")
                     if (!GeminiLiveProtocol.isToolFailureOrBlock(playTapRes)) {
-                        val retryDeadline = System.currentTimeMillis() + 3000
+                        val retryDeadline = System.currentTimeMillis() + 2600
                         while (System.currentTimeMillis() < retryDeadline && !isTaskCancelled()) {
                             val state = mediaPlayingState()
                             playing = state.first
                             evidence = state.second
                             if (playing) break
-                            sleepCancellable(400)
+                            sleepCancellable(150)
                         }
                     }
                 }
@@ -3682,7 +4096,12 @@ class GeminiLiveService : Service() {
                 GestureController.performGlobalAction(
                     AccessibilityService.GLOBAL_ACTION_BACK,
                 )
-                sleepCancellable(900)
+                val backDeadline = System.currentTimeMillis() + 900
+                while (System.currentTimeMillis() < backDeadline && !isTaskCancelled()) {
+                    sleepCancellable(120)
+                    val backSums = summaries(captureSnapshotFresh())
+                    if (GeminiLiveProtocol.pickPlayResults(backSums, query, 1, screenH).isNotEmpty()) break
+                }
             }
         }
         return " PLAY VERIFY NAHI HUA: best results khud tap " +
@@ -4663,9 +5082,12 @@ class GeminiLiveService : Service() {
                     val cmd = GeminiLiveProtocol
                         .parseQuickTileCommand(qsTask)
                     return if (cmd != null) {
-                        block + " " + toggleQuickSetting(
-                            cmd.tile, cmd.on,
-                        )
+                        val tileRes = toggleQuickSetting(cmd.tile, cmd.on)
+                        if (tileRes.startsWith("QUICK TILE VERIFY") || tileRes.startsWith("QUICK TILE:")) {
+                            "AUTO-REDIRECT OK: $tileRes"
+                        } else {
+                            "$block $tileRes"
+                        }
                     } else block
                 }
             }
@@ -4863,8 +5285,10 @@ class GeminiLiveService : Service() {
                     fieldNow.isNotBlank() &&
                     (elViewId.contains("suggestion") ||
                         elViewId.contains("autocomplete") ||
-                        elLabel.equals(fieldNow, true) ||
-                        elLabel.startsWith(fieldNow, true))
+                        GeminiLiveProtocol.sameNormalizedQuery(elLabel, fieldNow) ||
+                        (isSoftKeyboardOpen() &&
+                            !GeminiLiveProtocol.hasVideoResultMetadata(elLabel) &&
+                            elLabel.startsWith(fieldNow, true)))
                 val searchBtn = suggestionTap ||
                     listOf(targetLabel, elLabel).any {
                         it.trim().lowercase() in setOf(
@@ -4913,16 +5337,46 @@ class GeminiLiveService : Service() {
                 } ?: GeminiLiveProtocol.resolveLabel(
                     args.optString("label"), summaries(snapOnce),
                 )?.let { s -> snapOnce.firstOrNull { it.index == s.index } }
+                    ?: if (name == "tap") {
+                        val tx = GeminiLiveProtocol.relativeToPixel(
+                            args.optInt("x"), screenW,
+                        )
+                        val ty = GeminiLiveProtocol.relativeToPixel(
+                            args.optInt("y"), screenH,
+                        )
+                        snapOnce.filter {
+                            val r = it.intRect()
+                            tx in r.left..r.right && ty in r.top..r.bottom
+                        }.minByOrNull {
+                            val r = it.intRect()
+                            (r.right - r.left).toLong() *
+                                (r.bottom - r.top).toLong()
+                        }
+                    } else null
                 val argLabel = args.optString("label")
                     .ifBlank { args.optString("expect") }
                 val barEl = el ?: snapOnce.firstOrNull {
-                    it.node.nodeInfo.isEditable &&
+                    (it.node.nodeInfo.isEditable &&
                         (it.label.equals(submittedText, true) ||
                             GeminiLiveProtocol.isSearchBarElement(
                                 it.label,
                                 it.node.nodeInfo.viewIdResourceName,
                                 true,
-                            ))
+                            ))) ||
+                        GeminiLiveProtocol.isLikelyQueryDisplayBar(
+                            GeminiLiveProtocol.ElementSummary(
+                                index = it.index,
+                                label = it.label,
+                                className = it.node.nodeInfo.className?.toString().orEmpty(),
+                                editable = it.node.nodeInfo.isEditable,
+                                scrollable = it.node.nodeInfo.isScrollable,
+                                viewId = it.node.nodeInfo.viewIdResourceName,
+                                rect = it.intRect(),
+                                clickable = it.node.nodeInfo.isClickable,
+                                enabled = it.node.nodeInfo.isEnabled,
+                            ),
+                            submittedText, screenH,
+                        )
                 }
                 val coordInBar = if (name == "tap" && barEl != null) {
                     val tx = GeminiLiveProtocol.relativeToPixel(
@@ -4947,11 +5401,18 @@ class GeminiLiveService : Service() {
                         System.currentTimeMillis() - submitAt,
                         submittedText,
                         GeminiLiveProtocol.pickPlayResult(
-                            summaries(snapOnce), submittedText,
+                            summaries(snapOnce), submittedText, screenH,
                         ),
+                        targetRect = barEl.intRect(),
+                        screenH = screenH,
                     )?.let { block ->
                         GeminiLiveLog.log("Search bar guard: $block")
-                        return block + deterministicPlayAfterSearch("", false)
+                        val playRes = deterministicPlayAfterSearch(submittedText, false)
+                        return if (playRes.contains("PLAY HO GAYA", true)) {
+                            "AUTO-REDIRECT OK: $playRes"
+                        } else {
+                            block + playRes
+                        }
                     }
                 }
             }
@@ -4994,6 +5455,12 @@ class GeminiLiveService : Service() {
                             (r.bottom - r.top).toLong()
                     }
                 } else null
+                // YouTube offline download/save block across ALL tap routes
+                // (including coordinate taps) -> redirect directly to Chrome -> Gallery.
+                val ytDlLabel = tappedEl?.label
+                    ?: args.optString("label").ifBlank { args.optString("expect") }
+                val ytDlViewId = tappedEl?.node?.nodeInfo?.viewIdResourceName
+                maybeRedirectYouTubeOfflineDownload(ytDlLabel, ytDlViewId)?.let { return it }
                 val sinceEnter = System.currentTimeMillis() - lastEnterAtMs
                 if (tappedEl != null && lastEnterAtMs > 0 &&
                     sinceEnter in 0..30000 &&
@@ -5002,6 +5469,21 @@ class GeminiLiveService : Service() {
                             tappedEl.label,
                             tappedEl.node.nodeInfo.viewIdResourceName,
                             lastEnterText,
+                        ) ||
+                        GeminiLiveProtocol.isLikelyQueryDisplayBar(
+                            GeminiLiveProtocol.ElementSummary(
+                                index = tappedEl.index,
+                                label = tappedEl.label,
+                                className = tappedEl.node.nodeInfo.className?.toString().orEmpty(),
+                                editable = tappedEl.node.nodeInfo.isEditable,
+                                scrollable = tappedEl.node.nodeInfo.isScrollable,
+                                viewId = tappedEl.node.nodeInfo.viewIdResourceName,
+                                rect = tappedEl.intRect(),
+                                clickable = tappedEl.node.nodeInfo.isClickable,
+                                enabled = tappedEl.node.nodeInfo.isEnabled,
+                            ),
+                            lastEnterText.ifBlank { playSearchQuery },
+                            screenH,
                         ) ||
                         args.optString("label").equals(
                             lastEnterText, ignoreCase = true,
@@ -5014,11 +5496,17 @@ class GeminiLiveService : Service() {
                         "URL bar tap roka: search submit ke " +
                             "${sinceEnter}ms baad '${tappedEl.label}'",
                     )
-                    val playStep = deterministicPlayAfterSearch("", false)
-                    return "URL/SEARCH BAR TAP ROKA: search ho " +
-                        "chuki hai, dobara URL par tap mat karo. " +
-                        "Results ka wait karo, best result tap karo." +
-                        playStep
+                    val playStep = deterministicPlayAfterSearch(
+                        lastEnterText.ifBlank { playSearchQuery }, false,
+                    )
+                    return if (playStep.contains("PLAY HO GAYA", true)) {
+                        "AUTO-REDIRECT OK: $playStep"
+                    } else {
+                        "URL/SEARCH BAR TAP ROKA: search ho " +
+                            "chuki hai, dobara URL par tap mat karo. " +
+                            "Results ka wait karo, best result tap karo." +
+                            playStep
+                    }
                 }
             }
             if (name in setOf("tap_element", "tap_by_label", "tap")) {
@@ -5068,10 +5556,16 @@ class GeminiLiveService : Service() {
                         "LABEL NAHI MILA: '$label' fresh screen par safe match nahi, tap nahi kiya. FRESH SEMANTIC LIST:\n" +
                             compactListText(summaries(fresh))
                     } else {
-                        GeminiLiveLog.log(
-                            "tap_by_label: '$label' -> ${target.index}:'${target.label}'",
-                        )
-                        tapElement(target.index, longPress = false, expect = label)
+                        val el = fresh.firstOrNull { it.index == target.index }
+                        if (el == null) {
+                            "LABEL NAHI MILA: '$label' disappear ho gaya. FRESH SEMANTIC LIST:\n" +
+                                compactListText(summaries(fresh))
+                        } else {
+                            GeminiLiveLog.log(
+                                "tap_by_label: '$label' -> ${target.index}:'${target.label}'",
+                            )
+                            tapResolvedElement(el, fresh, label, longPress = false)
+                        }
                     }
                 }
                 "tap_element" -> tapElement(
@@ -5108,21 +5602,36 @@ class GeminiLiveService : Service() {
                     // 0-1000 maps directly onto screenW/screenH pixels.
                     val x = GeminiLiveProtocol.relativeToPixel(args.optInt("x"), screenW)
                     val y = GeminiLiveProtocol.relativeToPixel(args.optInt("y"), screenH)
-                    val before = screenHash()
-                    // FINAL layer: fresh snapshot par point bar ke
-                    // andar ho to coordinate tap roko, result below.
-                    finalSearchBarBlock(null, x, y)?.let { block ->
-                        GeminiLiveLog.log("Final search bar guard: $block")
-                        return@run block +
-                            deterministicPlayAfterSearch("", false)
+                    val nodeAt = snapOnce.filter { val r = it.intRect(); x in r.left..r.right && y in r.top..r.bottom }
+                        .minByOrNull { val r = it.intRect(); (r.right - r.left).toLong() * (r.bottom - r.top).toLong() }
+                    nodeAt?.let {
+                        maybeRedirectYouTubeOfflineDownload(
+                            it.label, it.node.nodeInfo.viewIdResourceName,
+                        )?.let { redir -> return@run redir }
                     }
+                    // FINAL layer: reuse already-captured snapshot AND resolved nodeAt.
+                    finalSearchBarBlock(nodeAt, x, y, snapOnce)?.let { block ->
+                        GeminiLiveLog.log("Final search bar guard: $block")
+                        val playRes = deterministicPlayAfterSearch(
+                            lastEnterText.ifBlank { playSearchQuery }, false,
+                        )
+                        return@run if (playRes.contains("PLAY HO GAYA", true)) {
+                            "AUTO-REDIRECT OK: $playRes"
+                        } else {
+                            block + playRes
+                        }
+                    }
+                    val before = screenHash()
                     cursor?.moveToAndPulse(x, y)
-                    val nodeAt = captureSnapshotFresh().filter { val r=it.intRect(); x in r.left..r.right && y in r.top..r.bottom }
-                        .minByOrNull { val r=it.intRect(); (r.right-r.left)*(r.bottom-r.top) }
-                    var ok = nodeAt?.let { runCatching { it.node.nodeInfo.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false) } ?: false
+                    var ok = nodeAt?.let {
+                        runCatching { it.node.nodeInfo.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+                    } ?: false
                     if (!ok) ok = dispatchGestureAwait(x, y, x, y, GeminiLiveProtocol.TAP_DURATION_MS)
-                    if (!ok) { Thread.sleep(250); ok = dispatchGestureAwait(x, y.coerceAtMost(screenH-140), x, y.coerceAtMost(screenH-140), 160) }
-                    val changed = waitForScreenChange(before, 300)
+                    if (!ok) {
+                        Thread.sleep(60)
+                        ok = dispatchGestureAwait(x, y, x, y, GeminiLiveProtocol.TAP_DURATION_MS)
+                    }
+                    val changed = if (ok) waitForScreenChange(before, 280) else false
                     GeminiLiveLog.log(
                         "Tap coord (${args.optInt("x")},${args.optInt("y")}) -> " +
                             "px($x,$y) gesture=${if (ok) "completed" else "cancelled"} " +
@@ -5399,12 +5908,27 @@ class GeminiLiveService : Service() {
         return result
     }
 
-    /** Poll for a screen change instead of a fixed long sleep. */
+    /**
+     * Event-driven screen-change wait: only walks the accessibility tree when
+     * an accessibility event arrived (screenEventSeq changed), the foreground
+     * package changed, or a 90ms fallback interval elapsed. Cuts ~90% of
+     * redundant Binder IPC while detecting real UI changes immediately.
+     */
     private fun waitForScreenChange(beforeHash: Int, timeoutMs: Long): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
+        val startSeq = screenEventSeq.get()
+        val startPkg = currentPackage()
+        var lastTreeCheckMs = System.currentTimeMillis()
+        val deadline = lastTreeCheckMs + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             Thread.sleep(GeminiLiveProtocol.SCREEN_CHANGE_POLL_MS)
-            if (screenHash() != beforeHash) return true
+            val now = System.currentTimeMillis()
+            val seqChanged = screenEventSeq.get() != startSeq
+            val pkgChanged = currentPackage() != startPkg
+            if (pkgChanged) return true
+            if (seqChanged || now - lastTreeCheckMs >= 90L) {
+                lastTreeCheckMs = now
+                if (screenHash() != beforeHash) return true
+            }
         }
         return screenHash() != beforeHash
     }
@@ -5856,21 +6380,30 @@ class GeminiLiveService : Service() {
     ): Boolean {
         lastAgentGestureMs = System.currentTimeMillis()
         val service = MobilerunAccessibilityService.getInstance() ?: return false
-        // Human touch: tap par halki natural drift (pin-dot nahi), taake
-        // camera jaise apps bohat tez synthetic tap ignore na karen.
-        val drift = if (x1 == x2 && y1 == y2) {
+        val maxX = (screenW - 1).coerceAtLeast(0)
+        val maxY = (screenH - 1).coerceAtLeast(0)
+        val cx1 = x1.coerceIn(0, maxX)
+        val cy1 = y1.coerceIn(0, maxY)
+        val cx2 = x2.coerceIn(0, maxX)
+        val cy2 = y2.coerceIn(0, maxY)
+        // Pinpoint tap for crisp UI/web accuracy; keep natural drift only on camera shutter/flip taps.
+        val drift = if (cx1 == cx2 && cy1 == cy2 &&
+            durationMs >= GeminiLiveProtocol.CAMERA_TAP_DURATION_MS
+        ) {
             GeminiLiveProtocol.TAP_DRIFT_PX
         } else {
             0
         }
         val path = Path().apply {
-            moveTo((x1 - drift).toFloat(), (y1 - drift).toFloat())
-            lineTo((x2 + drift).toFloat(), (y2 + drift).toFloat())
+            moveTo((cx1 - drift).coerceIn(0, maxX).toFloat(), (cy1 - drift).coerceIn(0, maxY).toFloat())
+            if (cx1 != cx2 || cy1 != cy2 || drift > 0) {
+                lineTo((cx2 + drift).coerceIn(0, maxX).toFloat(), (cy2 + drift).coerceIn(0, maxY).toFloat())
+            }
         }
         if (drift > 0) {
             GeminiLiveLog.log(
                 "Gesture tap: duration=${durationMs}ms drift=${drift}px " +
-                    "at=($x1,$y1)",
+                    "at=($cx1,$cy1)",
             )
         }
         val gesture = GestureDescription.Builder()
@@ -5896,7 +6429,7 @@ class GeminiLiveService : Service() {
             )
         }.getOrDefault(false)
         if (!dispatched) return false
-        latch.await(durationMs + 2000, TimeUnit.MILLISECONDS)
+        latch.await(durationMs + 1200, TimeUnit.MILLISECONDS)
         return completed
     }
 
@@ -6056,8 +6589,8 @@ class GeminiLiveService : Service() {
                 (el.node.nodeInfo.viewIdResourceName ?: ""),
             playing,
         )?.let { return it }
-        GeminiLiveProtocol.commandPlaceViolation(
-            taskInstruction, currentPackage(), el.label,
+        maybeRedirectYouTubeOfflineDownload(
+            el.label, el.node.nodeInfo.viewIdResourceName,
         )?.let { return it }
         GeminiLiveProtocol.wrongDownloadTapBlock(
             taskInstruction, el.index, el.label, summaries(snapshot),
@@ -6107,8 +6640,8 @@ class GeminiLiveService : Service() {
                             (candElement.node.nodeInfo.viewIdResourceName ?: ""),
                         playing,
                     )?.let { return it }
-                    GeminiLiveProtocol.commandPlaceViolation(
-                        taskInstruction, currentPackage(), candElement.label,
+                    maybeRedirectYouTubeOfflineDownload(
+                        candElement.label, candElement.node.nodeInfo.viewIdResourceName,
                     )?.let { return it }
                     GeminiLiveProtocol.wrongDownloadTapBlock(
                         taskInstruction, candElement.index, candElement.label, freshSums,
@@ -6263,13 +6796,10 @@ class GeminiLiveService : Service() {
             }
         }
         // Command ki jagah guard: Chrome download bola ho to
-        // YouTube offline tap roko, Chrome route par bhejo.
-        GeminiLiveProtocol.commandPlaceViolation(
-            taskInstruction, currentPackage(), element.label,
-        )?.let { violation ->
-            GeminiLiveLog.log("Command place guard: $violation")
-            return violation
-        }
+        // YouTube offline tap roko, Chrome -> Gallery route par bhejo.
+        maybeRedirectYouTubeOfflineDownload(
+            element.label, element.node.nodeInfo.viewIdResourceName,
+        )?.let { return it }
         GeminiLiveProtocol.isUnrequestedSocialActionBlock(
             taskInstruction.ifBlank { lastUserInstruction },
             element.label,
@@ -6324,19 +6854,10 @@ class GeminiLiveService : Service() {
         if (!GeminiLiveProtocol.isToolFailureOrBlock(result) &&
             element.label.contains("copy", ignoreCase = true)
         ) {
-            Thread.sleep(180)
-            val clipText = runCatching {
-                getSystemService(ClipboardManager::class.java)?.primaryClip
-                    ?.takeIf { it.itemCount > 0 }
-                    ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-            }.getOrDefault("")
-            Regex("""https?://[^\s"'\\]+""").find(clipText)?.value?.let { url ->
-                taskLink = url
-                GeminiLiveLog.log("Captured copied taskLink: ${url.take(80)}")
-            }
+            captureClipboardUrlWithRetry(800L)
         }
         val keyboardShiftNote = if (isBrowserOrAiEditableTap) {
-            Thread.sleep(280)
+            Thread.sleep(260)
             "\n[KEYBOARD VIEWPORT SHIFT] Soft keyboard khulne se browser/screen " +
                 "layout upar-niche shift ho jata hai. Pehle type_text/paste karo; " +
                 "agar Convert/Download/Send button keyboard ke peeche chhup jaye " +
@@ -6380,8 +6901,8 @@ class GeminiLiveService : Service() {
                     nextElement.label + " " +
                         (nextElement.node.nodeInfo.viewIdResourceName ?: ""),
                     playing,
-                ) ?: GeminiLiveProtocol.commandPlaceViolation(
-                    taskInstruction, currentPackage(), nextElement.label,
+                ) ?: maybeRedirectYouTubeOfflineDownload(
+                    nextElement.label, nextElement.node.nodeInfo.viewIdResourceName,
                 ) ?: GeminiLiveProtocol.isUnrequestedSocialActionBlock(
                     taskInstruction.ifBlank { lastUserInstruction },
                     nextElement.label,
@@ -6419,16 +6940,161 @@ class GeminiLiveService : Service() {
      * sath. Dispatch guards purani snapshot par thay, asal tap
      * fresh element/point par lagta tha.
      */
+    /**
+     * Direct tap on a freshly-resolved element (used by tap_by_label and
+     * LiveWorkflowEngine). Reuses the already-captured fresh snapshot instead
+     * of re-walking the tree or rejecting the element against stale index maps.
+     */
+    private fun tapResolvedElement(
+        element: SnapshotElement,
+        freshSnapshot: List<SnapshotElement>,
+        expectLabel: String,
+        longPress: Boolean = false,
+    ): String {
+        if (!element.node.nodeInfo.isEnabled) {
+            return "DISABLED BUTTON: '${element.label}' disabled hai, tap nahi kiya."
+        }
+        val (playing, _) = mediaPlayingState(freshSnapshot)
+        GeminiLiveProtocol.mediaToggleBlock(
+            taskInstruction,
+            element.label + " " + (element.node.nodeInfo.viewIdResourceName ?: ""),
+            playing,
+        )?.let { return it }
+        maybeRedirectYouTubeOfflineDownload(
+            element.label, element.node.nodeInfo.viewIdResourceName,
+        )?.let { return it }
+        GeminiLiveProtocol.isUnrequestedSocialActionBlock(
+            taskInstruction.ifBlank { lastUserInstruction },
+            element.label,
+            element.node.nodeInfo.viewIdResourceName,
+        )?.let { return it }
+        if (GeminiLiveProtocol.needsConfirmation(element.label) &&
+            !confirmWithUser("Ye action confirm karo: \"${element.label}\" tap karun?")
+        ) {
+            return "user ne mana kar diya"
+        }
+        lastTappedButtonSignature = GeminiLiveProtocol.buttonSignature(
+            element.label, adState.original?.host, element.intRect(),
+        )
+        lastTappedButtonLabel = element.label
+        val result = performTap(
+            element, longPress, "Tap index ${element.index}",
+            freshSnapshot = freshSnapshot,
+        )
+        if (!GeminiLiveProtocol.isToolFailureOrBlock(result) &&
+            element.label.contains("copy", ignoreCase = true)
+        ) {
+            captureClipboardUrlWithRetry(480L)
+        }
+        val isEditableTap = element.node.nodeInfo.isEditable
+        val pkgAtTap = currentPackage()?.lowercase().orEmpty()
+        if (isEditableTap && (
+                GeminiLiveProtocol.isBrowserPackage(pkgAtTap) ||
+                    pkgAtTap.contains("bard") ||
+                    pkgAtTap.contains("chatgpt") ||
+                    pkgAtTap.contains("googlequicksearchbox")
+                )
+        ) {
+            sleepCancellable(220)
+            return "$result\n[KEYBOARD VIEWPORT SHIFT] Type/paste first; if submit is hidden behind keyboard, dismiss keyboard or scroll."
+        }
+        return result
+    }
+
+    /**
+     * Block any YouTube offline Save/Download tap and redirect immediately to
+     * the Chrome downloader -> Gallery flow unless user explicitly asked for
+     * offline YouTube saving.
+     */
+    private fun maybeRedirectYouTubeOfflineDownload(
+        label: String,
+        viewId: String?,
+    ): String? {
+        if (redirectingDownload) return null
+        val instr = taskInstruction.ifBlank { lastUserInstruction }
+        val violation = GeminiLiveProtocol.commandPlaceViolation(
+            instr, currentPackage(), label, viewId,
+        ) ?: return null
+        GeminiLiveLog.log("Command place guard (redirect to Chrome): $violation")
+        val lower = instr.lowercase()
+        val format = if (lower.contains("mp3") || lower.contains("audio")) "mp3" else "mp4"
+        redirectingDownload = true
+        return try {
+            val dlRes = downloadVideo(format)
+            if (dlRes.startsWith("DOWNLOAD MUKAMMAL", ignoreCase = true)) {
+                "AUTO-REDIRECT OK: Chrome -> Gallery se download kiya. $dlRes"
+            } else {
+                "$violation Chrome redirect attempt: $dlRes"
+            }
+        } finally {
+            redirectingDownload = false
+        }
+    }
+
+    /** Trigger Android MediaStore indexing so downloaded videos appear in Gallery immediately. */
+    private fun scanFileIntoGallery(file: StoredFile?) {
+        if (file == null) return
+        val path = runCatching {
+            val u = file.uri
+            when {
+                u != null && u.scheme == "file" -> u.path
+                file.name.isNotBlank() -> {
+                    val f = java.io.File(
+                        Environment.getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DOWNLOADS,
+                        ),
+                        file.name,
+                    )
+                    if (f.exists()) f.absolutePath else null
+                }
+                else -> null
+            }
+        }.getOrNull() ?: return
+        runCatching {
+            val mime = file.mime.takeIf { it.isNotBlank() && it != "*/*" }
+            MediaScannerConnection.scanFile(
+                this,
+                arrayOf(path),
+                mime?.let { arrayOf(it) },
+            ) { scannedPath, uri ->
+                GeminiLiveLog.log("Gallery scan indexed: $scannedPath -> $uri")
+            }
+        }
+    }
+
+    /** Poll clipboard briefly after tapping Copy so Android clipboard propagation completes cleanly. */
+    private fun captureClipboardUrlWithRetry(maxWaitMs: Long = 1000L): String {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        var last = ""
+        while (System.currentTimeMillis() <= deadline) {
+            val clipText = runCatching {
+                getSystemService(ClipboardManager::class.java)?.primaryClip
+                    ?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            }.getOrDefault("")
+            last = clipText
+            val url = Regex("""https?://[^\s"'\\]+""").find(clipText)?.value
+            if (url != null && !GeminiLiveProtocol.isPlaceholderUrl(url)) {
+                taskLink = url
+                GeminiLiveLog.log("Captured copied taskLink: ${url.take(80)}")
+                return url
+            }
+            sleepCancellable(80)
+        }
+        return last
+    }
+
     private fun finalSearchBarBlock(
         element: SnapshotElement?,
         pointX: Int?,
         pointY: Int?,
+        freshSnapshot: List<SnapshotElement>? = null,
     ): String? {
         val submitAt = maxOf(lastEnterAtMs, playSearchSubmittedAtMs)
         if (submitAt <= 0L) return null
         val elapsed = System.currentTimeMillis() - submitAt
         if (elapsed !in 0..30000L) return null
-        val fresh = captureSnapshotFresh()
+        val fresh = freshSnapshot ?: captureSnapshotFresh()
         return GeminiLiveProtocol.finalSearchBarTapBlock(
             instruction = taskInstruction.ifBlank { lastUserInstruction },
             targetLabel = element?.label ?: "",
@@ -6440,6 +7106,7 @@ class GeminiLiveService : Service() {
             elements = summaries(fresh),
             elapsedSinceSubmitMs = elapsed,
             lastSubmittedText = lastEnterText.ifBlank { playSearchQuery },
+            screenH = screenH,
         )
     }
 
@@ -6447,18 +7114,14 @@ class GeminiLiveService : Service() {
         element: SnapshotElement,
         longPress: Boolean,
         logPrefix: String,
+        freshSnapshot: List<SnapshotElement>? = null,
     ): String {
-        // Sirf model-chosen tap routes final guard se guzrenge:
-        // tap_element/tap_by_label/long-press (Tap index...),
-        // stale-recovery, dusra candidate, Decision pick. Code ke
-        // apne deterministic exact targets (paste, tabs, ad close,
-        // quiz, download confirm, play result) exempt hain.
         if (logPrefix.startsWith("Tap ") ||
             logPrefix.startsWith("Decision pick")
         ) {
             val r0 = effectiveRect(element)
             finalSearchBarBlock(
-                element, r0.centerX(), r0.centerY(),
+                element, r0.centerX(), r0.centerY(), freshSnapshot,
             )?.let { block ->
                 GeminiLiveLog.log(
                     "Final search bar guard: $logPrefix " +
@@ -6472,8 +7135,6 @@ class GeminiLiveService : Service() {
         val intRect = GeminiLiveProtocol.IntRect(
             rect.left, rect.top, rect.right, rect.bottom,
         )
-        // Smallest clickable child inside a huge container / wide search bar:
-        // tapping the container center lands beside the real icon button.
         val children = element.node.getAllDescendants().map { child ->
             GeminiLiveProtocol.TapChild(
                 rect = GeminiLiveProtocol.IntRect(
@@ -6487,6 +7148,7 @@ class GeminiLiveService : Service() {
         val best = GeminiLiveProtocol.pickTapPoint(intRect, children, screenW, screenH)
         val points = GeminiLiveProtocol.tapEscalationPoints(intRect, best)
         val before = screenHash()
+        val beforeChecked = element.node.nodeInfo.isChecked
         val action = if (longPress) {
             AccessibilityNodeInfo.ACTION_LONG_CLICK
         } else {
@@ -6498,21 +7160,19 @@ class GeminiLiveService : Service() {
 
         var nodeOk = false
         if (longPress) {
-            // Long press: pehle asal 700ms gesture (options menu khulta
-            // hai), na khule to node ACTION_LONG_CLICK fallback.
-            cursor?.moveToAndPulse(best.x, best.y, holdMs = 500)
+            cursor?.moveToAndPulse(best.x, best.y, holdMs = 450)
             val done = dispatchGestureAwait(
                 best.x, best.y, best.x, best.y,
                 GeminiLiveProtocol.LONG_PRESS_MS,
             )
             anyGestureCompleted = done
-            changed = waitForScreenChange(before, 400)
+            changed = if (done) waitForScreenChange(before, 350) else false
             attempts.add("long-gesture(done=$done,changed=$changed)")
             if (!changed) {
                 nodeOk = runCatching {
                     element.node.nodeInfo.performAction(action)
                 }.getOrDefault(false)
-                changed = waitForScreenChange(before, 400)
+                changed = if (nodeOk) waitForScreenChange(before, 350) else false
                 attempts.add("node-long-click(ok=$nodeOk,changed=$changed)")
             }
         } else if (!element.node.nodeInfo.isClickable &&
@@ -6520,8 +7180,7 @@ class GeminiLiveService : Service() {
                 it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK.id
             }
         ) {
-            // Website div button: node click chalega hi nahi, seedha
-            // coordinate gesture (neeche escalation), 300ms wait nahi.
+            // Website div button / non-clickable row: fire coordinate gesture directly.
             cursor?.moveToAndPulse(best.x, best.y, holdMs = 0)
             attempts.add("web-button-coordinate")
             GeminiLiveLog.log(
@@ -6529,12 +7188,12 @@ class GeminiLiveService : Service() {
                     "coordinate tap (${best.x},${best.y})",
             )
         } else {
-            // Attempt 1: node click (exact element, no coordinates).
+            // Attempt 1: fast accessibility ACTION_CLICK; only wait if accepted!
             cursor?.moveToAndPulse(best.x, best.y, holdMs = 0)
             nodeOk = runCatching {
                 element.node.nodeInfo.performAction(action)
             }.getOrDefault(false)
-            changed = waitForScreenChange(before, 300)
+            changed = if (nodeOk) waitForScreenChange(before, 240) else false
             attempts.add("node(ok=$nodeOk,changed=$changed)")
         }
         GeminiLiveLog.log(
@@ -6544,15 +7203,12 @@ class GeminiLiveService : Service() {
                 "${rect.right},${rect.bottom} nodeOk=$nodeOk screenChanged=$changed",
         )
 
-        // Toggle (play/pause/checkable): EK attempt hi. Screen hash
-        // na badle to escalation gestures play->pause->play loop
-        // banate thay (MX/YouTube asal wajah). State verify karo.
-        val isToggle = !longPress && (
-            GeminiLiveProtocol.isPlayPauseToggle(
-                element.label, element.node.nodeInfo.viewIdResourceName,
-            ) || element.node.nodeInfo.isCheckable
-            )
-        if (isToggle) {
+        // Separate checkable switches/checkboxes from media play/pause toggles.
+        val isMediaToggle = !longPress && GeminiLiveProtocol.isPlayPauseToggle(
+            element.label, element.node.nodeInfo.viewIdResourceName,
+        )
+        val isCheckableToggle = !longPress && !isMediaToggle && element.node.nodeInfo.isCheckable
+        if (isMediaToggle) {
             if (!nodeOk) {
                 cursor?.moveToAndPulse(best.x, best.y)
                 val done = dispatchGestureAwait(
@@ -6561,7 +7217,7 @@ class GeminiLiveService : Service() {
                 )
                 attempts.add("toggle-gesture(done=$done)")
             }
-            Thread.sleep(700)
+            sleepCancellable(550)
             val (playing, evidence) = mediaPlayingState()
             GeminiLiveLog.log(
                 "Toggle tap ek dafa: '${element.label}' " +
@@ -6573,25 +7229,49 @@ class GeminiLiveService : Service() {
                 " ($evidence). Dobara tap KABHI mat karo, " +
                 "warna ulta ho jayega. Kaam ho to done bolo."
         }
+        if (isCheckableToggle) {
+            if (!nodeOk) {
+                cursor?.moveToAndPulse(best.x, best.y)
+                val done = dispatchGestureAwait(
+                    best.x, best.y, best.x, best.y,
+                    GeminiLiveProtocol.TAP_DURATION_MS,
+                )
+                attempts.add("switch-gesture(done=$done)")
+                if (done) waitForScreenChange(before, 260)
+            }
+            runCatching { element.node.nodeInfo.refresh() }
+            val afterChecked = element.node.nodeInfo.isChecked
+            val flipped = afterChecked != beforeChecked
+            GeminiLiveLog.log(
+                "Switch tap ek dafa: '${element.label}' checked=$beforeChecked->$afterChecked flipped=$flipped",
+            )
+            return "TAP KAAM KIYA: switch '${element.label}' tapped " +
+                "(state=${if (afterChecked) "ON" else "OFF"}, changed=${flipped || changed}). " +
+                "Dobara tap mat karo jab tak state ulta na ho."
+        }
 
-        // Escalation: real gestures at best point, center, quarter points.
-        // Stop as soon as the screen changes; max 3 gesture attempts.
+        // Fast bounded gesture escalation (only if screen did not change).
         if (!changed && !longPress) {
             for ((i, pt) in points.take(3).withIndex()) {
                 if (isTaskCancelled()) break
-                val stillSame = captureSnapshotFresh().any {
-                    it.index == index &&
-                        it.label == element.label &&
-                        it.intRect() == element.intRect()
+                if (i > 0) {
+                    val stillSame = captureSnapshotFresh().any {
+                        it.index == index &&
+                            it.label == element.label &&
+                            it.intRect() == element.intRect()
+                    }
+                    if (!stillSame) {
+                        changed = true
+                        break
+                    }
                 }
-                if (!stillSame) break
                 cursor?.moveToAndPulse(pt.x, pt.y)
                 val done = dispatchGestureAwait(
-                pt.x, pt.y, pt.x, pt.y,
-                GeminiLiveProtocol.TAP_DURATION_MS,
-            )
+                    pt.x, pt.y, pt.x, pt.y,
+                    GeminiLiveProtocol.TAP_DURATION_MS,
+                )
                 anyGestureCompleted = anyGestureCompleted || done
-                changed = waitForScreenChange(before, 300)
+                changed = if (done) waitForScreenChange(before, 240) else false
                 attempts.add("gesture${i + 1}:${pt.source}(done=$done,changed=$changed)")
                 GeminiLiveLog.log(
                     "$logPrefix '${element.label}' attempt=gesture${i + 1} " +
@@ -7932,9 +8612,19 @@ class GeminiLiveService : Service() {
         if (GeminiLiveProtocol.isToolFailureOrBlock(tapRes)) {
             return "QUICK TILE TAP FAIL: $tile '$tapRes'"
         }
-        sleepCancellable(900)
-        val afterEl = findTile()
-        val after = afterEl?.let { stateOf(it) }
+        var afterEl: SnapshotElement? = null
+        var after: Boolean? = null
+        val pollDeadline = System.currentTimeMillis() + 1000L
+        while (System.currentTimeMillis() <= pollDeadline && !isTaskCancelled()) {
+            sleepCancellable(120)
+            afterEl = findTile()
+            after = afterEl?.let { stateOf(it) }
+            if ((desired != null && after == desired) ||
+                (desired == null && after != null && before != null && after != before)
+            ) {
+                break
+            }
+        }
         GeminiLiveLog.log(
             "Quick tile after: label='${afterEl?.label}' state=$after",
         )
@@ -8570,7 +9260,7 @@ class GeminiLiveService : Service() {
         return if (ok) "element drag ho gaya" else "drag fail"
     }
 
-    private fun openUrl(raw: String): String {
+    private fun openUrl(raw: String, forceChrome: Boolean = false): String {
         // 'open this' app hai, website nahi: domain na ho aur app
         // list mein naam ho to app hi kholo, browser nahi.
         if (GeminiLiveProtocol.openRouteFor(
@@ -8593,24 +9283,47 @@ class GeminiLiveService : Service() {
         return try {
             val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            // Chrome installed ho to site Chrome mein hi kholo:
-            // default browser (Aloha waghera) khulne se task app
-            // confusion hota tha.
-            // Ad-block browser pehle (Brave waghera), user Chrome
-            // bole to Chrome hi exact command jeetegi.
+            val instrLower = taskInstruction.ifBlank { lastUserInstruction }.lowercase()
+            val explicitOtherBrowser = GeminiLiveProtocol.namedBrowserPackage(instrLower)
+                ?.let { !GeminiLiveProtocol.samePackage(it, "com.android.chrome") } == true
+            val wantChrome = forceChrome ||
+                (!explicitOtherBrowser && (
+                    instrLower.contains("chrome") ||
+                        instrLower.contains("gallery") ||
+                        instrLower.contains("download video") ||
+                        instrLower.contains("download this video") ||
+                        instrLower.contains("video download") ||
+                        instrLower.contains("song download") ||
+                        instrLower.contains("download song")
+                    ))
             val browsers = GeminiLiveProtocol.ADBLOCK_BROWSERS +
                 "com.android.chrome"
             val installedBrowsers = browsers.filter {
                 packageManager.getLaunchIntentForPackage(it) != null
             }
-            val chosenBrowser = GeminiLiveProtocol.preferredBrowserPackage(
-                installedBrowsers, taskInstruction,
-                pinned = taskBrowserPackage,
-                foreground = currentPackage(),
-            )
+            val chosenBrowser = if (wantChrome && installedBrowsers.any {
+                    GeminiLiveProtocol.samePackage(it, "com.android.chrome")
+                }
+            ) {
+                installedBrowsers.first {
+                    GeminiLiveProtocol.samePackage(it, "com.android.chrome")
+                }
+            } else {
+                GeminiLiveProtocol.preferredBrowserPackage(
+                    installedBrowsers, taskInstruction,
+                    pinned = taskBrowserPackage,
+                    foreground = currentPackage(),
+                )
+            }
             chosenBrowser?.let { browserPkg ->
                 viewIntent.setPackage(browserPkg)
-                GeminiLiveLog.log("Browser priority: $browserPkg")
+                GeminiLiveLog.log(
+                    if (wantChrome && browserPkg == "com.android.chrome") {
+                        "Browser priority: Chrome (Gallery download)"
+                    } else {
+                        "Browser priority: $browserPkg"
+                    },
+                )
             }
             startActivity(viewIntent)
             // Khud kholi hui site hai, ad redirect samajh kar mat kaato.
@@ -10507,12 +11220,22 @@ class GeminiLiveService : Service() {
                 ) {
                     downloadedFileName = recentDownloadNotifTitle
                     downloadedFileAtMs = System.currentTimeMillis()
+                    scanFileIntoGallery(
+                        StoredFile(
+                            name = recentDownloadNotifTitle,
+                            addedSec = System.currentTimeMillis() / 1000L,
+                            size = 0L,
+                            pending = false,
+                            uri = null,
+                            mime = if (recentDownloadNotifTitle.endsWith(".mp3", true)) "audio/*" else "video/*",
+                        ),
+                    )
                 }
                 GeminiLiveLog.log(
                     "Tool wait_for_download: COMPLETE via notif=$notifVerified " +
                         "snackbar=$chromeSnackbarDone label='$label' elapsed=${elapsed / 1000}s",
                 )
-                return "DOWNLOAD MUKAMMAL HO GAYA (browser/system verification: " +
+                return "DOWNLOAD MUKAMMAL HO GAYA (Chrome/Gallery verification: " +
                     "$label, ${elapsed / 1000}s lage). Ab agla step karo ya " +
                     "user ko bata kar done bolo."
             }
@@ -10545,8 +11268,9 @@ class GeminiLiveService : Service() {
                         downloadedFileName = f.name
                         downloadedFileMime = f.mime
                         downloadedFileAtMs = System.currentTimeMillis()
+                        scanFileIntoGallery(f)
                         GeminiLiveLog.log(
-                            "Exact downloaded file yaad: ${f.name} " +
+                            "Exact downloaded file yaad + Gallery scan: ${f.name} " +
                                 "mime=${f.mime}",
                         )
                     }
@@ -10554,7 +11278,7 @@ class GeminiLiveService : Service() {
                         "Tool wait_for_download: COMPLETE file=${f?.name} " +
                             "size=${f?.size} elapsed=${elapsed / 1000}s",
                     )
-                    return "DOWNLOAD MUKAMMAL HO GAYA (verified file: " +
+                    return "DOWNLOAD MUKAMMAL HO GAYA (verified in Downloads/Gallery: " +
                         "${f?.name ?: "maloom nahi"}, " +
                         "${(f?.size ?: 0) / 1024} KB, " +
                         "${elapsed / 1000}s lage). Ab agla step karo ya " +
@@ -10593,7 +11317,7 @@ class GeminiLiveService : Service() {
                     }
                 }
             }
-            Thread.sleep(700)
+            if (!sleepCancellable(400)) break
         }
         return "download wait band ho gaya (Live stop)"
     }
@@ -12466,8 +13190,7 @@ class GeminiLiveService : Service() {
                         "swipe baghair exact tap",
                 )
                 performTap(copyEl, false, "Copy link exact")
-                sleepCancellable(600)
-                val clip = clipboardGet()
+                val clip = captureClipboardUrlWithRetry(1200L).ifBlank { clipboardGet() }
                 return if (taskLink.isNotBlank()) {
                     "LINK COPY VERIFY: $taskLink agla step karo, " +
                         "dobara copy nahi"
@@ -12494,44 +13217,38 @@ class GeminiLiveService : Service() {
     }
     private fun copyVideoLink(): String {
         if (taskLink.isNotBlank()) return "LINK PEHLE SE COPY HAI: $taskLink dobara copy mat karo, agla step karo."
-        if (lastCopiedLink.isNotBlank() &&
-            System.currentTimeMillis() - lastCopiedLinkAtMs < 1_800_000L
-        ) {
-            val clip = runCatching {
-                getSystemService(ClipboardManager::class.java)
-                    ?.primaryClip?.takeIf { it.itemCount > 0 }
-                    ?.getItemAt(0)?.coerceToText(this)?.toString()
-                    .orEmpty()
-            }.getOrDefault("")
-            if (clip.contains(lastCopiedLink)) {
-                taskLink = lastCopiedLink
-                GeminiLiveLog.log(
-                    "Link copy identity: pehle wala link yaad hai, " +
-                        "dobara copy nahi",
-                )
-                return "LINK PEHLE SE COPY HAI (yaad se): $taskLink " +
-                    "dobara copy mat karo, agla step karo."
-            }
-        }
-        // Share tap, phir visible Copy exact tap (swipe pehle nahi).
+        // Never reuse a stale cross-task link from earlier videos — always copy
+        // the video currently on screen.
         if (!tapLabelExact("Share")) return "Share button nahi mila, fresh screen dekho"
         return copyLinkFromSheet()
     }
     private fun downloadVideo(format: String): String {
         if (taskLink.isBlank()) { val r=copyVideoLink(); if (taskLink.isBlank()) return r }
         // Ek site unavailable ho to refresh loop nahi: agli verified
-        // site khud khulegi, link wahan paste hoga. Pehle ek hi
-        // site thi aur error page par refresh hota rehta tha.
+        // site Chrome mein khulegi, link wahan paste hoga.
         val tried = mutableSetOf<String>()
         var lastResult = ""
         for (site in GeminiLiveProtocol.downloaderSites(format)) {
             if (isTaskCancelled()) break
             val host = GeminiLiveProtocol.extractHost(site) ?: site
             tried += host
-            GeminiLiveLog.log("Download site try: $site")
-            openUrl(site); sleepCancellable(1500)
-            val texts = allElementTexts() +
-                captureSnapshotFresh().map { it.label }
+            GeminiLiveLog.log("Download site try (Chrome -> Gallery): $site")
+            openUrl(site, forceChrome = true)
+            // Poll intelligently until an editable input box or unavailable error appears.
+            var texts: List<String> = emptyList()
+            val loadDeadline = System.currentTimeMillis() + 4000L
+            while (System.currentTimeMillis() < loadDeadline && !isTaskCancelled()) {
+                val snapNow = captureSnapshotFresh()
+                texts = allElementTexts() + snapNow.map { it.label }
+                val hasInput = snapNow.any {
+                    it.node.nodeInfo.isEditable &&
+                        !(it.node.nodeInfo.viewIdResourceName ?: "").lowercase().let { v ->
+                            v.contains("url_bar") || v.contains("omnibox")
+                        }
+                }
+                if (hasInput || GeminiLiveProtocol.isSiteUnavailableText(texts)) break
+                sleepCancellable(150)
+            }
             if (GeminiLiveProtocol.isSiteUnavailableText(texts)) {
                 GeminiLiveLog.log(
                     "Download site unavailable: $host, " +
@@ -12767,6 +13484,8 @@ class GeminiLiveService : Service() {
     }
 
     override fun onDestroy() {
+        cancelPendingWorkflow()
+        workflowTracker.reset()
         MobilerunAccessibilityService.userTouchListener = null
         MobilerunAccessibilityService.screenChangeListener = null
         downloadNotifListener?.let { com.mobilerun.portal.events.EventHub.unsubscribe(it) }

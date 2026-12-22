@@ -212,21 +212,15 @@ class EyesCursorOverlay(private val context: Context) {
     }
 
     /**
-     * Glide visibly to (x, y), then play the press ripple asynchronously so
-     * taps fire right as the arrow arrives without blocking 200-750ms on the
-     * ripple animation or stalling on hide().
+     * Glide visibly to (x, y) and play the press ripple asynchronously on the
+     * main thread — never blocks tool execution or delays the real tap.
      */
     fun moveToAndPulse(x: Int, y: Int, holdMs: Long = 0) {
         if (view == null) return
-        val latch = CountDownLatch(1)
         pendingLatch?.countDown()
-        pendingLatch = latch
+        pendingLatch = null
         mainHandler.post {
-            if (view == null) {
-                latch.countDown()
-                if (pendingLatch === latch) pendingLatch = null
-                return@post
-            }
+            if (view == null) return@post
             glideAnimator?.cancel()
             pressAnimator?.cancel()
             val startX = tipX
@@ -234,22 +228,14 @@ class EyesCursorOverlay(private val context: Context) {
             val dx = x - startX
             val dy = y - startY
             val distance = hypot(dx, dy)
-            val glideMs = (50 + distance / 18).toLong().coerceIn(50, 110)
+            val glideMs = (40 + distance / 24).toLong().coerceIn(40, 95)
             if (distance > 1f) {
                 lookDx = dx / distance
                 lookDy = dy / distance
             }
-            var released = false
-            fun releaseOnce() {
-                if (!released) {
-                    released = true
-                    latch.countDown()
-                    if (pendingLatch === latch) pendingLatch = null
-                }
-            }
             val glide = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = glideMs
-                interpolator = OvershootInterpolator(0.55f)
+                interpolator = OvershootInterpolator(0.45f)
                 addUpdateListener {
                     val f = it.animatedValue as Float
                     tipX = startX + dx * f
@@ -259,22 +245,17 @@ class EyesCursorOverlay(private val context: Context) {
             }
             glideAnimator = glide
             glide.addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationCancel(animation: android.animation.Animator) {
-                    releaseOnce()
-                }
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     tipX = x.toFloat()
                     tipY = y.toFloat()
                     lookDx = 0f
                     lookDy = 0f
                     applyPosition()
-                    releaseOnce()
                     if (view != null) playPress(holdMs) {}
                 }
             })
             glide.start()
         }
-        latch.await(300, TimeUnit.MILLISECONDS)
     }
 
     /** Press pulse in place (tap retry / long-press hold). */

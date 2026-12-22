@@ -2131,6 +2131,48 @@ object GeminiLiveProtocol {
     private val PLAY_DEMOTE_WORDS_RX = Regex("""\b(remix|cover|slowed|reverb|status)\b""")
     private val DURATION_RX = Regex("""(?:^|\s)(?:(\d+):)?(\d{1,2}):(\d{2})(?:\s|$)""")
 
+    private val YT_VIDEO_META_RX = Regex(
+        """(?:\b\d{1,2}:\d{2}\b|\b\d+(?:\.\d+)?[kmb]?\s+views?\b|\bago\b|\bsubscribe\b|\bofficial\b|\blyrics\b|\baudio\b|\bfull\s+video\b|\bfull\s+song\b|\bmusic\s+video\b|[·|])""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** True if an element label contains YouTube video result metadata rather than just a bare search query. */
+    fun hasVideoResultMetadata(label: String): Boolean =
+        YT_VIDEO_META_RX.containsMatchIn(label)
+
+    /**
+     * True if an element looks like the YouTube search/query display bar —
+     * including non-editable top TextViews whose viewId lacks "search"/"query"
+     * and that simply echo the submitted song name verbatim.
+     */
+    fun isLikelyQueryDisplayBar(
+        e: ElementSummary,
+        submittedQuery: String,
+        screenH: Int = 0,
+    ): Boolean {
+        if (isSearchBarElement(e.label, e.viewId, e.editable) ||
+            isBrowserUrlBar(e.label, e.viewId)
+        ) return true
+        val q = playQuery(submittedQuery).ifBlank { submittedQuery }.trim()
+        if (q.length < 2) return false
+        if (e.editable) {
+            return e.label.contains(q.take(20), ignoreCase = true)
+        }
+        if (hasVideoResultMetadata(e.label)) return false
+        val cleanLabel = e.label.trim()
+            .replace(Regex("""(?i)\b(search|clear|voice search|clear query|navigate up|back)\b"""), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val exactBareQuery = sameNormalizedQuery(e.label, q) ||
+            sameNormalizedQuery(cleanLabel, q) ||
+            (cleanLabel.equals(submittedQuery.trim(), ignoreCase = true))
+        if (!exactBareQuery) return false
+        val r = e.rect ?: return true
+        val topLimit = if (screenH > 0) (screenH * 22 / 100) else 320
+        val height = r.bottom - r.top
+        return r.bottom <= topLimit && height <= 240
+    }
+
     /**
      * Search results ranked: query alfaaz title mein, ad/sponsored/
      * mix/playlist/shorts/install kabhi nahi. Official/audio/full lambi video ko tarjeeh.
@@ -2138,6 +2180,7 @@ object GeminiLiveProtocol {
     fun pickPlayResults(
         elements: List<ElementSummary>, query: String,
         limit: Int = 3,
+        screenH: Int = 0,
     ): List<ElementSummary> {
         val cleanQuery = playQuery(query)
         val stop = setOf(
@@ -2149,19 +2192,34 @@ object GeminiLiveProtocol {
             .filter { it.length >= 2 && it !in stop }
         if (words.isEmpty()) return emptyList()
         val phrase = words.joinToString(" ")
-        // Exclusion zone: search bar ke neeche wala result hi tap
-        // hoga. Bar/suggestion row query jaisi dikhti hai, model
-        // wahi tap karke bar dobara khol deta tha.
+        // Exclusion zone: editable AND non-editable query display bars
+        // (YouTube/YouTube Gold often render the submitted query as a plain
+        // clickable TextView without "search"/"query" in its viewId).
         val searchBarBottom = elements.filter { e ->
-            e.editable && e.rect != null &&
-                (e.label.contains(cleanQuery, true) ||
-                    (e.viewId ?: "").lowercase().let {
-                        it.contains("search") || it.contains("query")
-                    })
+            e.rect != null && (
+                (e.editable &&
+                    (e.label.contains(cleanQuery, true) ||
+                        (e.viewId ?: "").lowercase().let {
+                            it.contains("search") || it.contains("query")
+                        })) ||
+                    isLikelyQueryDisplayBar(e, cleanQuery, screenH)
+                )
         }.maxOfOrNull { it.rect!!.bottom } ?: 0
         return elements.filter { e ->
             if (searchBarBottom > 0 && e.rect != null &&
                 e.rect.top < searchBarBottom + 8
+            ) return@filter false
+            if (isLikelyQueryDisplayBar(e, cleanQuery, screenH)) return@filter false
+            val trimmedLbl = e.label.trim()
+            val normalizedLbl = trimmedLbl.lowercase()
+                .replace(Regex("[^\\p{L}\\p{N} ]"), " ")
+                .replace(Regex("\\s+"), " ").trim()
+            // Bare exact-query labels without video metadata are search bars
+            // or autocomplete rows, never playable video cards.
+            if (!hasVideoResultMetadata(trimmedLbl) &&
+                (normalizedLbl == phrase ||
+                    sameNormalizedQuery(trimmedLbl, cleanQuery) ||
+                    sameNormalizedQuery(trimmedLbl, query))
             ) return@filter false
             val vid = (e.viewId ?: "").lowercase()
             val hay = (e.label + " " + vid).lowercase()
@@ -2170,7 +2228,7 @@ object GeminiLiveProtocol {
                 "search_history", "query_builder",
             ).any { vid.contains(it) }
             !isSearchSuggestion &&
-                !e.label.trim().lowercase().let {
+                !trimmedLbl.lowercase().let {
                     it.startsWith("go to channel") ||
                         it.startsWith("subscribe")
                 } &&
@@ -2239,7 +2297,8 @@ object GeminiLiveProtocol {
 
     fun pickPlayResult(
         elements: List<ElementSummary>, query: String,
-    ): ElementSummary? = pickPlayResults(elements, query, 1).firstOrNull()
+        screenH: Int = 0,
+    ): ElementSummary? = pickPlayResults(elements, query, 1, screenH).firstOrNull()
 
     /** Task play/search wala hai? (download/delete excluded) */
     fun isPlayTask(task: String): Boolean {
@@ -5029,10 +5088,18 @@ object GeminiLiveProtocol {
         tappedViewId: String?,
         tappedEditable: Boolean,
         elements: List<ElementSummary>,
+        screenH: Int = 0,
     ): String? {
         if (!isPlayCommand(instruction)) return null
-        val candidate = pickPlayResult(elements, instruction)
-        if (isSearchBarElement(tappedLabel, tappedViewId, tappedEditable)) {
+        val candidate = pickPlayResult(elements, instruction, screenH)
+        val tappedSummary = elements.firstOrNull { it.index == tappedIndex }
+            ?: ElementSummary(
+                tappedIndex, tappedLabel, "", tappedEditable, false, tappedViewId,
+                rect = null, clickable = true,
+            )
+        if (isSearchBarElement(tappedLabel, tappedViewId, tappedEditable) ||
+            isLikelyQueryDisplayBar(tappedSummary, instruction, screenH)
+        ) {
             return "PLAY GUARD: search/URL bar tap roka, search ho " +
                 "chuki hai. " + (candidate?.let {
                     "Best result index ${it.index} ('${it.label}') " +
@@ -5048,10 +5115,14 @@ object GeminiLiveProtocol {
         if (listOf("back", "skip ad", "dismiss", "close").any { label.contains(it) }) {
             return null
         }
-        val queryWords = playQuery(instruction).lowercase()
+        val query = playQuery(instruction)
+        val queryWords = query.lowercase()
             .replace(Regex("[^\\p{L}\\p{N} ]"), " ").split(" ")
             .filter { it.length >= 3 }
-        if (queryWords.isNotEmpty() &&
+        val isBareQueryEcho = !hasVideoResultMetadata(tappedLabel) &&
+            (sameNormalizedQuery(tappedLabel, query) ||
+                sameNormalizedQuery(tappedLabel, queryWords.joinToString(" ")))
+        if (!isBareQueryEcho && queryWords.isNotEmpty() &&
             queryWords.all { label.contains(it) }
         ) return null
         return "PLAY GUARD: random tap roka ('${tappedLabel.take(50)}'). " +
@@ -5113,44 +5184,55 @@ object GeminiLiveProtocol {
             "Switch sirf asal fail/ad-trap ke baad wajah ke sath."
     }
 
+    /** True if a tapped YouTube control saves/downloads a video offline inside YouTube. */
+    fun isYouTubeOfflineDownloadAction(label: String, viewId: String? = null): Boolean {
+        val l = label.lowercase().trim()
+        val v = (viewId ?: "").lowercase().trim()
+        if (l.contains("savefrom")) return false
+        return l.contains("download") ||
+            l.contains("offline") ||
+            l == "save" ||
+            l.contains("save video") ||
+            l.contains("save offline") ||
+            l.contains("save to library") ||
+            l.contains("save to playlist") ||
+            v.contains("download") ||
+            v.contains("offline")
+    }
 
     /**
-     * Command ki jagah/tareeqa lazmi: user bole "Chrome mein jaake
-     * download karo" to Chrome website se download, YouTube app ki
-     * offline saving shuru karna galat shortcut hai. Waisa hi
-     * WhatsApp bola to WhatsApp, Gmail bola to Gmail. Exact jagah
-     * jo boli wahi, apna shortcut nahi.
+     * Command ki jagah/tareeqa lazmi: user video download/gallery save
+     * bole to Chrome website se download karke Gallery mein save hoga,
+     * YouTube app ki offline saving shuru karna MANA hai (jab tak user
+     * khud explicitly "offline save/download" na bole).
      * Returns violation message ya null.
      */
     fun commandPlaceViolation(
         instruction: String,
         currentPackage: String?,
         actionLabel: String,
+        actionViewId: String? = null,
     ): String? {
         val lower = instruction.lowercase()
-        val label = actionLabel.lowercase()
-        val chromeOrdered = listOf(
-            "chrome mein", "chrome par", "chrome se", "chrome jaake",
-            "chrome ja kar", "browser mein", "browser se",
-            "website se download", "website par download",
-            "site se download", "chrome download",
-        ).any { lower.contains(it) }
         val downloadOrdered = listOf(
-            "download", "save karo", "save kar do", "video save",
+            "download", "save karo", "save kar do", "save it",
+            "save video", "video save", "save to gallery",
+            "save in gallery", "gallery", "mp3", "mp4",
         ).any { lower.contains(it) }
         val inYoutubeApp = currentPackage != null &&
             (samePackage(currentPackage, "com.google.android.youtube") ||
                 currentPackage.lowercase().contains("youtube"))
-        val offlineOrdered = lower.contains("offline save") || lower.contains("offline download") || lower.contains("youtube par") && lower.contains("offline")
+        val offlineOrdered = lower.contains("offline save") ||
+            lower.contains("offline download") ||
+            (lower.contains("youtube par") && lower.contains("offline"))
         if (!offlineOrdered && downloadOrdered && inYoutubeApp &&
-            (label.contains("download") || label.contains("offline") ||
-                label.contains("save"))
+            isYouTubeOfflineDownloadAction(actionLabel, actionViewId)
         ) {
-            return "GALAT JAGAH: download website se hoga, " +
-                "bola tha, YouTube offline saving MANA hai. Video ka " +
+            return "GALAT JAGAH: download Chrome website se karke Gallery " +
+                "mein save hoga, YouTube offline saving MANA hai. Video ka " +
                 "link copy karo, Chrome kholo, download website par " +
                 "link paste karke wahan se download karo, file " +
-                "Downloads mein verify karo. Apna shortcut mat lo."
+                "Downloads/Gallery mein verify karo. Apna shortcut mat lo."
         }
         return null
     }
@@ -7877,6 +7959,12 @@ object GeminiLiveProtocol {
     fun isToolFailureOrBlock(rawResult: String): Boolean {
         val r = toolResultHeader(rawResult).lowercase().trim()
         if (r.isEmpty()) return false
+        if (r.startsWith("auto-redirect ok") ||
+            r.startsWith("workflow ok") ||
+            r.startsWith("play ho gaya verify") ||
+            r.startsWith("link copy verify") ||
+            r.startsWith("quick tile verify")
+        ) return false
         return r.contains("fail") ||
             r.contains("nahi kiya") ||
             r.contains("nahi mila") ||
@@ -7888,10 +7976,25 @@ object GeminiLiveProtocol {
             r.startsWith("error") ||
             r.startsWith("roka:") ||
             r.startsWith("galat button") ||
+            r.startsWith("galat jagah") ||
+            r.startsWith("galat website") ||
+            r.startsWith("website switch roka") ||
+            r.startsWith("galat tile roka") ||
             r.startsWith("stale") ||
             r.startsWith("disabled") ||
             r.startsWith("expect lazmi") ||
             r.startsWith("ye ho chuka hai") ||
+            r.startsWith("download lock") ||
+            r.startsWith("final search bar guard") ||
+            r.startsWith("url/search bar tap roka") ||
+            r.startsWith("dobara search roka") ||
+            r.startsWith("search dobara roka") ||
+            r.startsWith("dobara type roka") ||
+            r.startsWith("submit ho chuka hai") ||
+            r.startsWith("camera option roka") ||
+            r.startsWith("quick tile nahi mila") ||
+            r.startsWith("quick tile tap fail") ||
+            r.startsWith("workflow running:") ||
             r.contains("done nahi") ||
             r.contains("galat field") ||
             r.contains("verify nahi hua") ||
@@ -8884,8 +8987,10 @@ object GeminiLiveProtocol {
         ) return true
         // Results screen par search bar query hi dikhata hai: wahi
         // label tap karna URL/search bar par dobara click hai.
-        val q = lastQuery.trim().lowercase()
-        return q.isNotEmpty() && l == q
+        val q = lastQuery.trim()
+        return q.isNotEmpty() &&
+            !hasVideoResultMetadata(label) &&
+            sameNormalizedQuery(label, q)
     }
 
     /** Ek task mein kitni photos mangi gayi (default 1). */
@@ -9204,6 +9309,8 @@ object GeminiLiveProtocol {
         elapsedSinceSubmitMs: Long,
         lastSubmittedText: String = "",
         bestCandidate: ElementSummary? = null,
+        targetRect: IntRect? = null,
+        screenH: Int = 0,
     ): String? {
         if (elapsedSinceSubmitMs !in 0..30000L) return null
         val lower = instruction.lowercase()
@@ -9216,9 +9323,15 @@ object GeminiLiveProtocol {
         val matchesSubmittedEditable = targetEditable &&
             cleanSubmitted.length >= 2 &&
             targetLabel.contains(cleanSubmitted.take(20), ignoreCase = true)
+        val synthetic = ElementSummary(
+            0, targetLabel, "", targetEditable, false, targetViewId, targetRect, true,
+        )
+        val matchesDisplayBar = cleanSubmitted.length >= 2 &&
+            isLikelyQueryDisplayBar(synthetic, cleanSubmitted, screenH)
         if (!isSearchBarElement(targetLabel, targetViewId, targetEditable) &&
             !isBrowserUrlBar(targetLabel, targetViewId) &&
-            !matchesSubmittedEditable
+            !matchesSubmittedEditable &&
+            !matchesDisplayBar
         ) return null
         val hint = bestCandidate?.let {
             " Best result index ${it.index} ('${it.label.take(36)}') samne hai, wahi tap karo."
@@ -9232,10 +9345,10 @@ object GeminiLiveProtocol {
      * snapshot par chaltay thay; asal tap fresh element/point par
      * lagta tha, is liye YouTube bar dobara khul jata tha. Ye check
      * tap ke bilkul pehle fresh elements ke sath chalta hai: target
-     * khud bar ho, ya tap point / target rect editable bar ke rect
-     * ke andar ho (clear/voice/search child icon samait, label ya
-     * viewId jo bhi ho), to tap roka. Bar ke neeche wala result
-     * (rect bar se neeche) hamesha allowed hai.
+     * khud bar ho (editable YA non-editable query display bar), ya
+     * tap point / target rect bar ke rect ke andar ho (clear/voice/
+     * search child icon samait, label ya viewId jo bhi ho), to tap
+     * roka. Bar ke neeche wala result hamesha allowed hai.
      */
     fun finalSearchBarTapBlock(
         instruction: String,
@@ -9248,6 +9361,7 @@ object GeminiLiveProtocol {
         elements: List<ElementSummary>,
         elapsedSinceSubmitMs: Long,
         lastSubmittedText: String = "",
+        screenH: Int = 0,
     ): String? {
         if (elapsedSinceSubmitMs !in 0..30000L) return null
         val lower = instruction.lowercase()
@@ -9258,21 +9372,27 @@ object GeminiLiveProtocol {
         ) return null
         val submitted = lastSubmittedText.trim()
         fun isBar(e: ElementSummary): Boolean {
-            if (!e.editable || e.rect == null) return false
-            if (isSearchBarElement(e.label, e.viewId, true)) return true
-            if (isBrowserUrlBar(e.label, e.viewId)) return true
-            // YouTube Gold jaise variant: viewId mein search/query
-            // nahi, label sirf submitted query hai. Editable field
-            // jiska label wahi query ho, wahi bar hai.
+            if (e.rect == null) return false
+            if (e.editable) {
+                if (isSearchBarElement(e.label, e.viewId, true)) return true
+                if (isBrowserUrlBar(e.label, e.viewId)) return true
+                return submitted.length >= 2 &&
+                    e.label.contains(submitted.take(20), ignoreCase = true)
+            }
             return submitted.length >= 2 &&
-                e.label.contains(submitted.take(20), ignoreCase = true)
+                isLikelyQueryDisplayBar(e, submitted, screenH)
         }
         val bars = elements.filter { isBar(it) }
+        val targetSummary = ElementSummary(
+            0, targetLabel, "", targetEditable, false, targetViewId, targetRect, true,
+        )
         val targetIsBar = (targetEditable &&
             (isSearchBarElement(targetLabel, targetViewId, true) ||
                 isBrowserUrlBar(targetLabel, targetViewId) ||
                 (submitted.length >= 2 &&
-                    targetLabel.contains(submitted.take(20), ignoreCase = true))))
+                    targetLabel.contains(submitted.take(20), ignoreCase = true)))) ||
+            (submitted.length >= 2 &&
+                isLikelyQueryDisplayBar(targetSummary, submitted, screenH))
         fun pointInBar(x: Int, y: Int): Boolean = bars.any { b ->
             val r = b.rect!!
             x in r.left..r.right && y in r.top..r.bottom
@@ -9292,7 +9412,7 @@ object GeminiLiveProtocol {
         }
         if (!targetIsBar && !pointHit && !rectHit) return null
         val candidate = if (submitted.isNotBlank()) {
-            pickPlayResult(elements, submitted)
+            pickPlayResult(elements, submitted, screenH)
         } else null
         val hint = candidate?.let {
             " Best result index ${it.index} ('${it.label.take(36)}') " +
