@@ -343,8 +343,13 @@ class GeminiLiveService : Service() {
     // link dobara copy nahi hoga.
     @Volatile private var lastCopiedLink = ""
     @Volatile private var lastCopiedLinkAtMs = 0L
+    // Download lock sirf observed progress par lagta hai (screen
+    // par Downloading/percent ya upar notification/DownloadManager
+    // active). Click ya time guess par lock nahi, taake two-stage
+    // sites ka dusra button allowed rahe.
     @Volatile private var downloadLockKey = ""
-    @Volatile private var downloadLockAtMs = 0L
+    @Volatile private var lastDownloadTapAtMs = 0L
+    @Volatile private var observedDownloadNotifTitle: String = ""
     @Volatile private var lastPhotoTakenAtMs = 0L
     // Shutter cooldown task reset se nahi mitta: reset par count 0
     // ho kar dobara photo ho jati thi (multiple captures).
@@ -655,7 +660,26 @@ class GeminiLiveService : Service() {
                 ).any { combined.contains(it) } &&
                     !listOf("fail", "error", "couldn't", "cannot", "cancel", "paused")
                         .any { combined.contains(it) }
+                val isProgress = isOngoing && fromBrowserOrDm &&
+                    GeminiLiveProtocol.observedDownloading(
+                        listOf(title, text),
+                    )
+                if (isProgress) {
+                    // Upar notification mein asal progress dikh raha
+                    // hai: ab lock observed hai, guess nahi.
+                    observedDownloadNotifTitle =
+                        title.ifBlank { text }.take(120)
+                    if (downloadLockKey.isBlank()) {
+                        downloadLockKey = taskLink.ifBlank { "observed" }
+                        GeminiLiveLog.log(
+                            "Download lock observed notification: " +
+                                observedDownloadNotifTitle,
+                        )
+                    }
+                }
                 if (fromBrowserOrDm && isDone) {
+                    observedDownloadNotifTitle = ""
+                    downloadLockKey = ""
                     recentDownloadNotifAtMs = System.currentTimeMillis()
                     recentDownloadNotifTitle = title.ifBlank { text }.take(120)
                     GeminiLiveLog.log(
@@ -4870,10 +4894,7 @@ class GeminiLiveService : Service() {
                         playStep
                 }
             }
-            if (name in setOf("tap_element", "tap_by_label", "tap") &&
-                downloadLockKey.isNotBlank() &&
-                System.currentTimeMillis() - downloadLockAtMs < 600_000
-            ) {
+            if (name in setOf("tap_element", "tap_by_label", "tap")) {
                 val dlLabel = args.optString("label")
                     .ifBlank { args.optString("expect") }
                     .lowercase()
@@ -4884,14 +4905,26 @@ class GeminiLiveService : Service() {
                         it.contains("download")
                     }
                 ) {
-                    GeminiLiveLog.log(
-                        "Download one-click lock: model download " +
-                            "tap roka, file ek hi hogi",
+                    // Lock sirf tab jab screen/notification par asal
+                    // download progress dikhe. Sirf button dikhna ya
+                    // pehla click ho jana lock nahi: two-stage site
+                    // ka dusra Download button allowed hai.
+                    val observed = observedDownloadingNow(
+                        snapOnce.map { it.label } + allElementTexts(),
                     )
-                    return "DOWNLOAD LOCK: download ek dafa shuru " +
-                        "ho chuka hai, Download/Downloading dobara " +
-                        "tap mat karo. wait_for_download se file " +
-                        "verify karo."
+                    if (!GeminiLiveProtocol.downloadTapAllowed(observed)) {
+                        GeminiLiveLog.log(
+                            "Download lock observed: screen/notification " +
+                                "par progress dikh raha hai, model " +
+                                "download tap roka",
+                        )
+                        return "DOWNLOAD LOCK: screen par download " +
+                            "hota dikh raha hai, Download/Downloading " +
+                            "dobara tap mat karo. wait_for_download " +
+                            "se file verify karo."
+                    }
+                    downloadLockKey = ""
+                    lastDownloadTapAtMs = System.currentTimeMillis()
                 }
             }
             toolResult = when (name) {
@@ -9757,6 +9790,56 @@ class GeminiLiveService : Service() {
      * (Downloads/Images/Video/Audio, pending flag) poll karo, progress
      * log mein, success sirf file verify honay par.
      */
+    /**
+     * Asal download observed hai ya nahi: screen text progress,
+     * upar ongoing notification, DownloadManager active/pending row,
+     * ya pending MediaStore file. Click/time se guess nahi hota.
+     * DM/file rows sirf aakhri download tap ke baad wali ginni jati
+     * hain taake purani unrelated download lock na ban jaye.
+     */
+    private fun observedDownloadingNow(
+        screenTexts: List<String> = emptyList(),
+    ): Boolean {
+        if (observedDownloadNotifTitle.isNotBlank()) return true
+        if (GeminiLiveProtocol.observedDownloading(screenTexts)) {
+            return true
+        }
+        val sinceMs = lastDownloadTapAtMs
+        if (sinceMs <= 0L) return false
+        val dmActive = runCatching {
+            val dm = getSystemService(DownloadManager::class.java)
+            var found = false
+            dm?.query(DownloadManager.Query())?.use { cursor ->
+                val statusIdx = cursor.getColumnIndex(
+                    DownloadManager.COLUMN_STATUS,
+                )
+                val modIdx = cursor.getColumnIndex(
+                    DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP,
+                )
+                while (!found && cursor.moveToNext()) {
+                    val modified = if (modIdx >= 0) {
+                        cursor.getLong(modIdx)
+                    } else 0L
+                    if (modified > 0 && modified < sinceMs - 5_000L) {
+                        continue
+                    }
+                    found = statusIdx >= 0 &&
+                        cursor.getInt(statusIdx) in setOf(
+                            DownloadManager.STATUS_RUNNING,
+                            DownloadManager.STATUS_PENDING,
+                            DownloadManager.STATUS_PAUSED,
+                        )
+                }
+            }
+            found
+        }.getOrDefault(false)
+        if (dmActive) return true
+        val sinceSec = sinceMs / 1000 - 5
+        return recentStoredFiles().any {
+            it.pending && it.addedSec >= sinceSec
+        }
+    }
+
     private fun waitForDownload(timeoutSec: Int, nameHint: String): String {
         val timeoutMs = timeoutSec.coerceIn(10, 120) * 1000L
         val startMs = System.currentTimeMillis()
@@ -9819,6 +9902,8 @@ class GeminiLiveService : Service() {
                             GeminiLiveLog.log(
                                 "Download confirm dialog: tapping '${confirmBtn.label}' index ${confirmBtn.index}",
                             )
+                            lastDownloadTapAtMs =
+                                System.currentTimeMillis()
                             performTap(confirmBtn, false, "Download confirm ${confirmBtn.index}")
                             if (!sleepCancellable(700)) break
                             continue
@@ -9920,55 +10005,93 @@ class GeminiLiveService : Service() {
                             snap.firstOrNull { it.index == pk.index }
                         }
                         if (target != null) {
-                            val sig = GeminiLiveProtocol
-                                .buttonSignature(
-                                    target.label, page.host,
-                                    target.intRect(),
+                            // Two-stage allowed: pehla submit/preparing
+                            // ke baad dusra button tab tak tap ho sakta
+                            // hai jab tak screen/notification par asal
+                            // download progress observed na ho. Click
+                            // ya time guess par lock nahi.
+                            val observed = sawActiveOrPending ||
+                                observedDownloadingNow(
+                                    texts + snap.map { it.label },
                                 )
-                            val nowMs = System.currentTimeMillis()
-                            val candidateKey = taskLink + "|" +
-                                (page.host ?: "") + "|" +
-                                target.label.lowercase().trim()
-                            val lockKey = if (readyTapSignature.isNotBlank()) {
-                                candidateKey
-                            } else if (downloadLockKey.isNotBlank() &&
-                                nowMs - downloadLockAtMs < 600_000 &&
-                                downloadLockKey.startsWith(taskLink)
-                            ) {
-                                // Submit tap ho chuka hai. Preparing
-                                // stage dekha ho tab ready button ek
-                                // dafa; warna submit hi download tha,
-                                // dobara tap = dusri file.
-                                if (sawPreparing) "" else candidateKey
-                            } else ""
-                            if (GeminiLiveProtocol.downloadTapAllowed(
-                                    lockKey, candidateKey,
-                                    sawActiveOrPending,
-                                )
+                            if (observed) {
+                                if (downloadLockKey.isBlank()) {
+                                    downloadLockKey =
+                                        taskLink.ifBlank { "observed" }
+                                    GeminiLiveLog.log(
+                                        "Download lock observed: " +
+                                            "progress dikh raha hai, " +
+                                            "ready button dobara nahi",
+                                    )
+                                }
+                            } else if (GeminiLiveProtocol
+                                    .downloadTapAllowed(observed)
                             ) {
                                 GeminiLiveLog.log(
                                     "Download page READY: " +
                                         "'${target.label}' index " +
                                         "${target.index} khud tap " +
-                                        "(preparing=$sawPreparing)",
+                                        "(preparing=$sawPreparing, " +
+                                        "observed progress nahi, " +
+                                        "lock nahi)",
                                 )
+                                lastDownloadTapAtMs =
+                                    System.currentTimeMillis()
                                 val tapRes = performTap(
                                     target, false,
                                     "Ready download ${target.index}",
                                 )
-                                if (!GeminiLiveProtocol.isToolFailureOrBlock(tapRes)) {
-                                    readyTapSignature = sig
-                                    readyTapAtMs = nowMs
-                                    downloadLockKey = candidateKey
-                                    downloadLockAtMs = nowMs
-                                    GeminiLiveLog.log(
-                                        "Download one-click lock: " +
-                                            "ek tap ho gaya, dobara " +
-                                            "download tap band",
-                                    )
+                                if (!GeminiLiveProtocol
+                                        .isToolFailureOrBlock(tapRes)
+                                ) {
+                                    readyTapSignature =
+                                        GeminiLiveProtocol
+                                            .buttonSignature(
+                                                target.label, page.host,
+                                                target.intRect(),
+                                            )
+                                    readyTapAtMs =
+                                        System.currentTimeMillis()
                                     preparingAccumMs = 0L
+                                    // Tap ke baad guess lock nahi:
+                                    // screen/notification/DM par
+                                    // asal progress dekho. Dikhe to
+                                    // lock, na dikhe to aglay loop
+                                    // mein button phir allowed hai.
+                                    var seen = false
+                                    repeat(4) {
+                                        if (!seen &&
+                                            sleepCancellable(600)
+                                        ) {
+                                            seen =
+                                                observedDownloadingNow(
+                                                    allElementTexts() +
+                                                        captureSnapshot()
+                                                            .map {
+                                                                it.label
+                                                            },
+                                                )
+                                        }
+                                    }
+                                    if (seen) {
+                                        downloadLockKey =
+                                            taskLink.ifBlank {
+                                                "observed"
+                                            }
+                                        GeminiLiveLog.log(
+                                            "Download lock observed " +
+                                                "tap ke baad: progress " +
+                                                "screen/notification " +
+                                                "par dikha",
+                                        )
+                                    } else {
+                                        GeminiLiveLog.log(
+                                            "Download tap ke baad " +
+                                                "progress abhi observed " +
+                                                "nahi, lock nahi lagaya",
+                                        )
+                                    }
                                 }
-                                if (!sleepCancellable(700)) break
                             }
                         }
                     }
@@ -10086,7 +10209,15 @@ class GeminiLiveService : Service() {
                 stablePolls = 0
             }
             if (active > 0 || pendingFiles.isNotEmpty()) {
+                if (!sawActiveOrPending) {
+                    GeminiLiveLog.log(
+                        "Download lock observed system: active=" +
+                            "$active pending=${pendingFiles.size} " +
+                            "percent=${percent ?: -1}",
+                    )
+                }
                 sawActiveOrPending = true
+                downloadLockKey = taskLink.ifBlank { "observed" }
             }
             val notifVerified = recentDownloadNotifAtMs >= startMs - 2000L
             if (verified == null && active == 0 && pendingFiles.isEmpty() &&
@@ -12106,10 +12237,11 @@ class GeminiLiveService : Service() {
                 lastResult = "PASTE EXACT NAHI: $pasteRes"
                 continue
             }
-            // One-click identity lock is link+site ke liye.
-            downloadLockKey = taskLink + "|" + host
-            downloadLockAtMs = System.currentTimeMillis()
-            // submit once
+            // Submit click par lock nahi lagta. Lock sirf tab jab
+            // screen/notification par asal download progress dikhe,
+            // taake preparing ke baad dusra button allowed rahe.
+            downloadLockKey = ""
+            lastDownloadTapAtMs = System.currentTimeMillis()
             listOf("Convert","Download","Start","Get")
                 .firstOrNull { tapLabelExact(it) }
             cursor?.setProcessingText("Video downloading...")

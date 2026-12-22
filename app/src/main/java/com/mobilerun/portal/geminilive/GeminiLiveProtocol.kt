@@ -3235,13 +3235,56 @@ object GeminiLiveProtocol {
         return inp
     }
 
-    /** Download one-click lock: ek identity par ek hi ready tap. */
-    fun downloadTapAllowed(
-        lockKey: String,
-        candidateKey: String,
-        downloadStarted: Boolean,
-    ): Boolean = !downloadStarted &&
-        (lockKey.isBlank() || lockKey != candidateKey)
+    /**
+     * Asal download screen/notification par dikh raha hai ya nahi.
+     * Guess/time lock nahi: sirf observed progress. "Download" button
+     * ya Preparing/converting progress nahi hai, is liye two-stage
+     * sites par dusra button allowed rehta hai. "Downloading",
+     * download ke sath percent, ya MB/MB progress dikhe tab lock.
+     * DownloadManager active row / pending file bhi system par
+     * dikhnay wala observed state hai (upar notification).
+     */
+    fun observedDownloading(
+        screenTexts: List<String>,
+        activeCount: Int = 0,
+        pendingFileSeen: Boolean = false,
+        progressPercent: Int? = null,
+    ): Boolean {
+        if (activeCount > 0 || pendingFileSeen) return true
+        if (progressPercent != null && progressPercent in 0..99) {
+            return true
+        }
+        val joined = screenTexts.joinToString(" ").lowercase()
+            .replace(Regex("\\s+"), " ")
+        if (joined.isBlank()) return false
+        val complete = listOf(
+            "download complete", "downloads complete",
+            "file downloaded", "downloaded successfully",
+        ).any { joined.contains(it) }
+        val progressCue = listOf(
+            "downloading", "download in progress",
+            "download progress", "downloading file",
+        ).any { joined.contains(it) } ||
+            Regex(
+                "download[^.]{0,40}\\b\\d{1,3}\\s*%|" +
+                    "\\b\\d{1,3}\\s*%[^.]{0,40}download",
+            ).containsMatchIn(joined) ||
+            Regex(
+                "\\d+(?:\\.\\d+)?\\s*(?:kb|mb|gb)\\s*/\\s*" +
+                    "\\d+(?:\\.\\d+)?\\s*(?:kb|mb|gb)",
+            ).containsMatchIn(joined)
+        // Complete text ke sath purana "downloading" reh jaye to
+        // complete jeetay, lock na lage. Percent/MB progress asal
+        // chalti download hai, wo complete par bhi observed hai.
+        if (complete && !Regex("\\d{1,3}\\s*%").containsMatchIn(joined)) {
+            return false
+        }
+        return progressCue
+    }
+
+    /** Lock sirf observed downloading par, click/time guess par nahi. */
+    fun downloadTapAllowed(observedDownloading: Boolean): Boolean =
+        !observedDownloading
 
     // ---- Brightness (pure, unit tested) ----
 

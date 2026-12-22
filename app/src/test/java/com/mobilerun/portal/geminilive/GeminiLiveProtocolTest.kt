@@ -5446,12 +5446,34 @@ class GeminiLiveProtocolTest {
         assertEquals(listOf(3),
             GeminiLiveProtocol.pickPlayResults(els, "dil ibadat")
                 .map { it.index })
-        assertTrue(GeminiLiveProtocol.downloadTapAllowed(
-            "", "link|host|download", false))
-        assertEquals(false, GeminiLiveProtocol.downloadTapAllowed(
-            "link|host|download", "link|host|download", false))
-        assertEquals(false, GeminiLiveProtocol.downloadTapAllowed(
-            "", "link|host|download", true))
+        // Lock sirf observed progress par, click/time guess par nahi.
+        // Two-stage: pehla Download, Preparing, phir dusra button
+        // allowed; Downloading/percent dikhe tab lock.
+        assertTrue(GeminiLiveProtocol.downloadTapAllowed(false))
+        assertEquals(false,
+            GeminiLiveProtocol.downloadTapAllowed(true))
+        assertEquals(false, GeminiLiveProtocol.observedDownloading(
+            listOf("Download", "MP4 720p")))
+        assertEquals(false, GeminiLiveProtocol.observedDownloading(
+            listOf("Preparing your download", "Please wait")))
+        assertEquals(false, GeminiLiveProtocol.observedDownloading(
+            listOf("Download available in 3 seconds")))
+        assertEquals(false, GeminiLiveProtocol.observedDownloading(
+            listOf("Download complete", "Open")))
+        assertTrue(GeminiLiveProtocol.observedDownloading(
+            listOf("Downloading file...")))
+        assertTrue(GeminiLiveProtocol.observedDownloading(
+            listOf("Downloading", "42%")))
+        assertTrue(GeminiLiveProtocol.observedDownloading(
+            listOf("2.5 MB / 10 MB")))
+        assertTrue(GeminiLiveProtocol.observedDownloading(
+            emptyList(), activeCount = 1))
+        assertTrue(GeminiLiveProtocol.observedDownloading(
+            emptyList(), pendingFileSeen = true))
+        assertTrue(GeminiLiveProtocol.observedDownloading(
+            emptyList(), progressPercent = 42))
+        assertEquals(false, GeminiLiveProtocol.observedDownloading(
+            emptyList(), progressPercent = 100))
     }
 
     @Test
