@@ -67,14 +67,14 @@ class AnswerOverlay(private val context: Context) {
                             0.86f).toInt()
                         background = GradientDrawable(
                             GradientDrawable.Orientation.TL_BR,
-                            intArrayOf(0xF0101922.toInt(), 0xF00D2223.toInt()),
+                            intArrayOf(0xF2181412.toInt(), 0xF20E0C0B.toInt()),
                         ).apply {
-                            cornerRadius = 20 * density
+                            cornerRadius = 22 * density
                             setStroke(
-                                (1.5f * density).toInt(), 0xFF00BFA6.toInt(),
+                                (1.2f * density).toInt(), 0x99F06423.toInt(),
                             )
                         }
-                        elevation = 12 * density
+                        elevation = 14 * density
                     }
                     val params = WindowManager.LayoutParams(
                         WindowManager.LayoutParams.WRAP_CONTENT,
@@ -125,7 +125,7 @@ class AnswerOverlay(private val context: Context) {
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
             span.setSpan(
-                ForegroundColorSpan(0xFF00C2FF.toInt()), 0, firstLineEnd,
+                ForegroundColorSpan(0xFFFF9A3C.toInt()), 0, firstLineEnd,
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
         }

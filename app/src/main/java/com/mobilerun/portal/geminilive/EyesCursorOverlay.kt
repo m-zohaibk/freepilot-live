@@ -60,21 +60,13 @@ class EyesCursorOverlay(private val context: Context) {
     private var blinkRunnable: Runnable? = null
     @Volatile private var working = false
     @Volatile private var processingText: String? = null
-    @Volatile private var checklist: List<Pair<String, Boolean>> =
-        emptyList()
-
-    /** Cursor ke sath chhoti checklist: done tick, pending loading. */
+    /** Checklist removed per user preference; single processing bar only. */
+    @Suppress("UNUSED_PARAMETER")
     fun setChecklist(items: List<Pair<String, Boolean>>) {
-        val clean = items.take(5)
-        if (checklist == clean) return
-        checklist = clean
-        mainHandler.post {
-            ensureWorkAnimator()
-            view?.invalidate()
-        }
+        // Intentionally no-op: only the single processing bar is displayed.
     }
 
-    /** Cursor ke sath chhota processing/status badge; null = gayab. */
+    /** Single compact processing/status bar beside the cursor; null = hidden. */
     fun setProcessingText(text: String?) {
         val clean = text?.let {
             GeminiLiveProtocol.sanitizeProcessingText(it)
@@ -93,11 +85,10 @@ class EyesCursorOverlay(private val context: Context) {
     @Volatile private var pendingLatch: CountDownLatch? = null
 
     private fun ensureWorkAnimator() {
-        val needAnim = (working || processingText != null ||
-            checklist.any { !it.second }) && view != null
+        val needAnim = (working || processingText != null) && view != null
         if (needAnim && workAnimator == null) {
             workAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
-                duration = 900
+                duration = 950
                 repeatCount = ValueAnimator.INFINITE
                 interpolator = android.view.animation.LinearInterpolator()
                 addUpdateListener {
@@ -392,29 +383,24 @@ class EyesCursorOverlay(private val context: Context) {
     private inner class CursorView(ctx: Context) : View(ctx) {
         private val arrowFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            // Teal -> green -> blue, same language as the app icon.
             shader = LinearGradient(
                 dp(6f), dp(6f), dp(46f), dp(56f),
                 intArrayOf(
-                    Color.rgb(0, 191, 166),
-                    Color.rgb(46, 230, 168),
-                    Color.rgb(0, 194, 255),
+                    Color.rgb(255, 162, 76),
+                    Color.rgb(240, 100, 35),
+                    Color.rgb(214, 72, 22),
                 ),
                 null, Shader.TileMode.CLAMP,
             )
         }
         private val arrowShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(110, 5, 5, 25)
-            style = Paint.Style.FILL
-        }
-        private val sparkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(0, 229, 255)
+            color = Color.argb(120, 10, 6, 4)
             style = Paint.Style.FILL
         }
         private val arrowStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(0, 255, 240)
+            color = Color.rgb(255, 226, 194)
             style = Paint.Style.STROKE
-            strokeWidth = dp(2.2f)
+            strokeWidth = dp(2f)
             strokeJoin = Paint.Join.ROUND
         }
         private val eyeWhite = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -422,16 +408,16 @@ class EyesCursorOverlay(private val context: Context) {
             style = Paint.Style.FILL
         }
         private val eyeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(6, 40, 46)
+            color = Color.rgb(32, 20, 14)
             style = Paint.Style.STROKE
             strokeWidth = dp(1.4f)
         }
         private val pupil = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(8, 32, 38)
+            color = Color.rgb(28, 18, 12)
             style = Paint.Style.FILL
         }
         private val iris = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(0, 191, 166)
+            color = Color.rgb(240, 100, 35)
             style = Paint.Style.FILL
         }
         private val highlight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -439,52 +425,44 @@ class EyesCursorOverlay(private val context: Context) {
             style = Paint.Style.FILL
         }
         private val workRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(46, 230, 168)
+            color = Color.rgb(255, 154, 60)
             style = Paint.Style.STROKE
             strokeWidth = dp(2f)
         }
         private val workDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(0, 229, 255)
+            color = Color.rgb(255, 196, 120)
             style = Paint.Style.FILL
         }
         private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(232, 9, 24, 32)
+            color = Color.argb(236, 20, 16, 14)
             style = Paint.Style.FILL
         }
         private val pillStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(46, 230, 168)
+            color = Color.argb(175, 240, 100, 35)
             style = Paint.Style.STROKE
-            strokeWidth = dp(1.3f)
+            strokeWidth = dp(1.2f)
         }
         private val pillDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(46, 230, 168)
+            color = Color.rgb(255, 154, 60)
+            style = Paint.Style.FILL
+        }
+        private val progressTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(55, 255, 255, 255)
+            style = Paint.Style.FILL
+        }
+        private val progressBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(240, 100, 35)
             style = Paint.Style.FILL
         }
         private val pillText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = dp(12.5f)
+            color = Color.rgb(250, 244, 238)
+            textSize = dp(12f)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-        }
-        private val checkText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = dp(11f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-        }
-        private val checkDonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(46, 230, 168)
-            style = Paint.Style.STROKE
-            strokeWidth = dp(2f)
-            strokeCap = Paint.Cap.ROUND
-        }
-        private val checkPendingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(160, 255, 255, 255)
-            style = Paint.Style.STROKE
-            strokeWidth = dp(1.6f)
         }
         private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(0, 229, 255)
+            color = Color.rgb(255, 154, 60)
             style = Paint.Style.STROKE
-            strokeWidth = dp(3f)
+            strokeWidth = dp(2.8f)
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -499,12 +477,10 @@ class EyesCursorOverlay(private val context: Context) {
             if (rippleAlpha > 0 && rippleRadius > 0f) {
                 ripplePaint.alpha = rippleAlpha
                 canvas.drawCircle(tip, tip, rippleRadius, ripplePaint)
-                // Soft outer glow ring.
                 ripplePaint.alpha = rippleAlpha / 3
                 canvas.drawCircle(tip, tip, rippleRadius * 1.35f, ripplePaint)
             }
             if (working) {
-                // Ghoomti hui chhoti ring + teen dots: kaam chal raha hai.
                 val cx = dp(50f)
                 val cy = dp(20f)
                 val r = dp(11f)
@@ -521,8 +497,7 @@ class EyesCursorOverlay(private val context: Context) {
                 }
             }
             canvas.save()
-            canvas.scale(pressScale * cursorScale * 0.82f, pressScale * cursorScale * 0.82f, tip, tip) // smaller neon cursor
-            // Classic arrow cursor, tip at (TIP_DP, TIP_DP).
+            canvas.scale(pressScale * cursorScale * 0.82f, pressScale * cursorScale * 0.82f, tip, tip)
             val arrow = Path().apply {
                 moveTo(dp(6f), dp(6f))
                 lineTo(dp(6f), dp(48f))
@@ -539,7 +514,7 @@ class EyesCursorOverlay(private val context: Context) {
             canvas.restore()
             canvas.drawPath(arrow, arrowFill)
             canvas.drawPath(arrow, arrowStroke)
-            // HD character art above the cursor (image resource, not code-drawn).
+            // HD character art badge above the cursor.
             val fx = dp(46f); val fy = dp(15f); val fr = dp(15f)
             canvas.drawCircle(fx, fy + dp(1.5f), fr, arrowShadow)
             val petBmp = CharacterStudio.selectedBitmap(context)
@@ -548,27 +523,28 @@ class EyesCursorOverlay(private val context: Context) {
                     addCircle(fx, fy, fr, android.graphics.Path.Direction.CW)
                 }
                 canvas.save(); canvas.clipPath(clip)
-                canvas.drawBitmap(petBmp, null,
-                    android.graphics.RectF(fx-fr, fy-fr, fx+fr, fy+fr), null)
+                canvas.drawBitmap(
+                    petBmp, null,
+                    android.graphics.RectF(fx - fr, fy - fr, fx + fr, fy + fr), null,
+                )
                 canvas.restore()
-                // Neon ring around the pet.
-                val ring = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.rgb(255, 122, 26)
-                    style = android.graphics.Paint.Style.STROKE
-                    strokeWidth = dp(1.6f)
+                val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.rgb(255, 154, 60)
+                    style = Paint.Style.STROKE
+                    strokeWidth = dp(1.8f)
                 }
                 canvas.drawCircle(fx, fy, fr, ring)
             }
             canvas.restore()
             canvas.restore()
 
-            // Skydive-style crisp status tag right beside cursor; flips left/up near edges.
+            // Single sleek processing bar beside cursor (checklist removed).
             processingText?.let { raw ->
                 val dots = ".".repeat(1 + ((workAngle / 120f).toInt() % 3))
                 val label = raw.removeSuffix("...") + dots
                 val textW = pillText.measureText(label)
-                val pillW = (textW + dp(28f)).coerceAtMost(viewWidthPx - dp(6f))
-                val pillH = dp(26f)
+                val pillW = (textW + dp(34f)).coerceIn(dp(110f), viewWidthPx - dp(6f))
+                val pillH = dp(32f)
                 val dm = context.resources.displayMetrics
                 val screenWpx = dm.widthPixels
                 val screenHpx = dm.heightPixels
@@ -576,88 +552,42 @@ class EyesCursorOverlay(private val context: Context) {
                 val leftX = tipOffsetX - dp(10f) - pillW
                 val rawLeft = if (tipX + dp(42f) + pillW > screenWpx - dp(6f)) leftX else rightX
                 val left = rawLeft.coerceIn(dp(2f), (viewWidthPx - pillW - dp(2f)).coerceAtLeast(dp(2f)))
-                val top = if (tipY + dp(42f) > screenHpx - dp(8f)) {
-                    (tipOffsetY - dp(30f)).coerceAtLeast(dp(2f))
+                val top = if (tipY + dp(46f) > screenHpx - dp(8f)) {
+                    (tipOffsetY - dp(38f)).coerceAtLeast(dp(2f))
                 } else {
                     (tipOffsetY + dp(6f)).coerceAtMost(viewHeightPx - pillH - dp(2f))
                 }
-                val rect = android.graphics.RectF(
-                    left, top, left + pillW, top + pillH,
-                )
-                canvas.drawRoundRect(rect, pillH / 2, pillH / 2, pillPaint)
-                canvas.drawRoundRect(rect, pillH / 2, pillH / 2, pillStroke)
+                val rect = android.graphics.RectF(left, top, left + pillW, top + pillH)
+                canvas.drawRoundRect(rect, dp(14f), dp(14f), pillPaint)
+                canvas.drawRoundRect(rect, dp(14f), dp(14f), pillStroke)
+
+                // Pulsing live dot + single concise status label
                 val pulse = 155 + (100f * kotlin.math.abs(
                     kotlin.math.sin(Math.toRadians(workAngle.toDouble())),
                 )).toInt()
-                pillDotPaint.alpha = pulse.coerceIn(120, 255)
-                canvas.drawCircle(left + dp(11f), top + pillH / 2f, dp(3.1f), pillDotPaint)
+                pillDotPaint.alpha = pulse.coerceIn(130, 255)
+                val textCenterY = top + dp(13.5f)
+                canvas.drawCircle(left + dp(12f), textCenterY, dp(3.1f), pillDotPaint)
                 canvas.drawText(
-                    label, left + dp(19f),
-                    top + pillH / 2 - (pillText.descent() +
-                        pillText.ascent()) / 2,
+                    label,
+                    left + dp(21f),
+                    textCenterY - (pillText.descent() + pillText.ascent()) / 2f,
                     pillText,
                 )
-            }
-            drawChecklist(canvas)
-        }
 
-        private fun drawChecklist(canvas: Canvas) {
-            val items = checklist
-            if (items.isEmpty()) return
-            val rowH = dp(19f)
-            val cardW = dp(168f)
-            val cardH = rowH * items.size + dp(10f)
-            val dm = context.resources.displayMetrics
-            val rightX = tipOffsetX + dp(42f)
-            val left = if (tipX + dp(42f) + cardW > dm.widthPixels) {
-                (tipOffsetX - dp(10f) - cardW).coerceAtLeast(dp(2f))
-            } else rightX
-            var top = tipOffsetY + dp(38f)
-            if (tipY + dp(38f) + cardH > dm.heightPixels) {
-                top = (tipOffsetY - cardH - dp(6f)).coerceAtLeast(dp(2f))
-            }
-            val rect = android.graphics.RectF(
-                left, top, left + cardW, top + cardH,
-            )
-            canvas.drawRoundRect(rect, dp(12f), dp(12f), pillPaint)
-            canvas.drawRoundRect(rect, dp(12f), dp(12f), pillStroke)
-            val firstPending = items.indexOfFirst { !it.second }
-            items.forEachIndexed { i, (label, done) ->
-                val cy = top + dp(5f) + rowH * i + rowH / 2
-                val cx = left + dp(14f)
-                when {
-                    done -> {
-                        // Tick
-                        canvas.drawLine(
-                            cx - dp(4f), cy, cx - dp(1f), cy + dp(3.5f),
-                            checkDonePaint,
-                        )
-                        canvas.drawLine(
-                            cx - dp(1f), cy + dp(3.5f),
-                            cx + dp(5f), cy - dp(4f), checkDonePaint,
-                        )
-                    }
-                    i == firstPending -> {
-                        // Animated loading arc: ye step chal raha hai.
-                        val arc = android.graphics.RectF(
-                            cx - dp(5f), cy - dp(5f),
-                            cx + dp(5f), cy + dp(5f),
-                        )
-                        canvas.drawArc(
-                            arc, workAngle, 270f, false,
-                            checkDonePaint,
-                        )
-                    }
-                    else -> canvas.drawCircle(
-                        cx, cy, dp(4.5f), checkPendingPaint,
-                    )
-                }
-                checkText.alpha = if (done) 170 else 255
-                canvas.drawText(
-                    label, left + dp(26f),
-                    cy - (checkText.descent() + checkText.ascent()) / 2,
-                    checkText,
-                )
+                // Sleek animated single progress bar along the bottom edge of the pill
+                val barLeft = left + dp(10f)
+                val barRight = left + pillW - dp(10f)
+                val barTop = top + pillH - dp(6.5f)
+                val barBottom = barTop + dp(3f)
+                val trackRect = android.graphics.RectF(barLeft, barTop, barRight, barBottom)
+                canvas.drawRoundRect(trackRect, dp(2f), dp(2f), progressTrackPaint)
+                val trackW = (barRight - barLeft).coerceAtLeast(1f)
+                val segW = trackW * 0.36f
+                val progress = (workAngle / 360f).coerceIn(0f, 1f)
+                val segStart = barLeft + (trackW - segW) * (0.5f - 0.5f * kotlin.math.cos(progress * Math.PI * 2.0)).toFloat()
+                val segRect = android.graphics.RectF(segStart, barTop, segStart + segW, barBottom)
+                canvas.drawRoundRect(segRect, dp(2f), dp(2f), progressBarPaint)
             }
         }
 

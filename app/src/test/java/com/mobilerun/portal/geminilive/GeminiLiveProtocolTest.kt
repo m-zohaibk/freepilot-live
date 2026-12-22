@@ -5791,4 +5791,66 @@ class GeminiLiveProtocolTest {
         assertTrue(GeminiLiveProtocol.isSearchBarElement(
             "lofi", "id/search_query_text", true))
     }
+
+    @Test fun singleSearchGuardAndYouTubeResultCues() {
+        assertTrue(GeminiLiveProtocol.sameNormalizedQuery("  Kesariya  Song ", "kesariya song"))
+        assertFalse(GeminiLiveProtocol.sameNormalizedQuery("kesariya", "tum hi ho"))
+        assertTrue(GeminiLiveProtocol.wantsSearchAgain("search again for kesariya"))
+        assertFalse(GeminiLiveProtocol.wantsSearchAgain("play kesariya on YouTube"))
+
+        // Already submitted via playSearchSubmittedAtMs even if lastEnterAtMs was not yet set
+        assertTrue(
+            GeminiLiveProtocol.isSearchAlreadySubmittedForTask(
+                lastEnterText = "",
+                lastEnterAtMs = 0L,
+                playSearchQuery = "kesariya",
+                playSearchSubmittedAtMs = 10_000L,
+                instruction = "play kesariya on YouTube",
+                targetQuery = "Kesariya",
+                nowMs = 45_000L,
+            ),
+        )
+        // Different song query is allowed
+        assertFalse(
+            GeminiLiveProtocol.isSearchAlreadySubmittedForTask(
+                lastEnterText = "kesariya",
+                lastEnterAtMs = 10_000L,
+                playSearchQuery = "kesariya",
+                playSearchSubmittedAtMs = 10_000L,
+                instruction = "play tum hi ho on YouTube",
+                targetQuery = "tum hi ho",
+                nowMs = 20_000L,
+            ),
+        )
+        // Explicit "search again" overrides duplicate block
+        assertFalse(
+            GeminiLiveProtocol.isSearchAlreadySubmittedForTask(
+                lastEnterText = "kesariya",
+                lastEnterAtMs = 10_000L,
+                playSearchQuery = "kesariya",
+                playSearchSubmittedAtMs = 10_000L,
+                instruction = "search again kesariya",
+                targetQuery = "kesariya",
+                nowMs = 20_000L,
+            ),
+        )
+        // Optional extended window on sameQueryRetypeBlock blocks retype at 60s for play tasks
+        assertTrue(
+            GeminiLiveProtocol.sameQueryRetypeBlock(
+                "kesariya", "kesariya", elapsedMs = 60_000L, windowMs = 90_000L,
+            ) != null,
+        )
+        // YouTube result metadata cues (duration + views/ago) verify results on first submit
+        assertTrue(
+            GeminiLiveProtocol.searchResultsVerified(
+                beforeLabels = listOf("kesariya", "Search"),
+                afterLabels = listOf("kesariya", "4:28", "1.2M views", "2 years ago"),
+                query = "kesariya",
+            ),
+        )
+        // MicRingBuffer holds full 5s by default so instant-beep speech isn't clipped
+        val buf = GeminiLiveProtocol.MicRingBuffer()
+        buf.add(ByteArray(128_000))
+        assertEquals(4000L, buf.bufferedMs())
+    }
 }

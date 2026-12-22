@@ -138,8 +138,12 @@ object CharacterStudio {
         return null
     }
 
-    private fun rounded(color: Int, radius: Float = 28f): GradientDrawable =
-        GradientDrawable().apply { setColor(color); cornerRadius = radius }
+    private fun rounded(color: Int, radius: Float = 28f, strokeColor: Int? = null, strokePx: Int = 2): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = radius
+            if (strokeColor != null) setStroke(strokePx, strokeColor)
+        }
 
     private fun text(ctx: Context, s: String, size: Float, color: Int, bold: Boolean = false) =
         TextView(ctx).apply {
@@ -149,80 +153,100 @@ object CharacterStudio {
 
     private fun buildCard(activity: Activity, apiKeyProvider: () -> String): View {
         val ctx = activity
+        val density = ctx.resources.displayMetrics.density
+        fun dp(v: Float): Int = (v * density).toInt()
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(0xfffff8f0 .toInt())
-            setPadding(36, 30, 36, 30)
+            background = rounded(0xFF171311.toInt(), dp(24f).toFloat(), 0xFF2C241F.toInt(), dp(1f))
+            setPadding(dp(18f), dp(18f), dp(18f), dp(18f))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = 28 }
+            ).apply { topMargin = dp(16f) }
         }
-        card.addView(ImageView(ctx).apply {
-            setImageResource(R.drawable.fp_hero_art)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 420).apply { gravity = Gravity.CENTER }
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            contentDescription = "FreePilot Live characters"
+        card.addView(text(ctx, "Choose your pilot", 16f, 0xFFFAF4EE.toInt(), true))
+        card.addView(text(ctx, "Pick a cursor companion or upload your own picture.", 12.5f, 0xFFB3A498.toInt()).apply {
+            setPadding(0, dp(3f), 0, 0)
         })
-        card.addView(text(ctx, "Choose your pilot", 20f, 0xff191919 .toInt(), true))
-        card.addView(text(ctx, "Pick a cute cursor pet, or upload your own picture.", 13f, 0xff5a5a5a .toInt()))
-        val status = text(ctx, "", 13f, 0xfff06423 .toInt(), true)
+        val status = text(ctx, "", 12.5f, 0xFFFF9A3C.toInt(), true)
         val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        val cellMap = LinkedHashMap<String, LinearLayout>()
         fun refreshStatus() {
             val id = selectedId(ctx)
-            status.text = if (id == "custom") "Selected: Your own character" else "Selected: ${petFor(id).name}"
+            status.text = if (id == "custom") "Selected: Your own picture" else "Selected: ${petFor(id).name}"
+            cellMap.forEach { (petId, cell) ->
+                val isSel = petId == id
+                cell.background = rounded(
+                    if (isSel) 0xFF2B1C14.toInt() else 0xFF211B18.toInt(),
+                    dp(18f).toFloat(),
+                    if (isSel) 0xFFF06423.toInt() else 0xFF332A24.toInt(),
+                    dp(if (isSel) 1.6f else 1f),
+                )
+            }
         }
         PETS.forEach { pet ->
             val cell = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-                setPadding(14, 14, 14, 14)
-                background = rounded(pet.color, 36f)
-                layoutParams = LinearLayout.LayoutParams(205, 305).apply { marginEnd = 18 }
+                setPadding(dp(10f), dp(12f), dp(10f), dp(12f))
+                layoutParams = LinearLayout.LayoutParams(dp(104f), dp(138f)).apply { marginEnd = dp(10f) }
                 isClickable = true
                 setOnClickListener {
                     ctx.getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE)
                         .edit().putString(KEY_CHARACTER, pet.id).apply()
-                    animate().scaleX(1.12f).scaleY(1.12f).setDuration(140)
-                        .withEndAction { animate().scaleX(1f).scaleY(1f).duration = 140 }
+                    animate().scaleX(1.06f).scaleY(1.06f).setDuration(110)
+                        .withEndAction { animate().scaleX(1f).scaleY(1f).duration = 110 }
                     refreshStatus()
                     Toast.makeText(ctx, "${pet.name} selected", Toast.LENGTH_SHORT).show()
                 }
             }
+            cellMap[pet.id] = cell
             cell.addView(ImageView(ctx).apply {
                 setImageResource(pet.artRes)
-                layoutParams = LinearLayout.LayoutParams(150, 150)
+                layoutParams = LinearLayout.LayoutParams(dp(64f), dp(64f))
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 contentDescription = pet.name
             })
-            cell.addView(text(ctx, pet.name, 13f, 0xff191919 .toInt(), true).apply { gravity = Gravity.CENTER })
-            cell.addView(text(ctx, pet.tagline, 10f, 0xff464646 .toInt()).apply { gravity = Gravity.CENTER })
+            cell.addView(text(ctx, pet.name, 12f, 0xFFFAF4EE.toInt(), true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(8f), 0, 0)
+            })
+            cell.addView(text(ctx, pet.tagline, 10f, 0xFF9F9085.toInt()).apply {
+                gravity = Gravity.CENTER
+                maxLines = 2
+            })
             row.addView(cell)
         }
         // Custom character cell
         val custom = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-            setPadding(14, 14, 14, 14)
-            background = rounded(0xff191919 .toInt(), 36f)
-            layoutParams = LinearLayout.LayoutParams(215, 305)
+            setPadding(dp(10f), dp(12f), dp(10f), dp(12f))
+            layoutParams = LinearLayout.LayoutParams(dp(104f), dp(138f))
             isClickable = true
             setOnClickListener { pickPhoto(activity, apiKeyProvider, status) }
         }
+        cellMap["custom"] = custom
         val customImg = ImageView(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(150, 150)
+            layoutParams = LinearLayout.LayoutParams(dp(64f), dp(64f))
             scaleType = ImageView.ScaleType.CENTER_CROP
             customBitmap(ctx)?.let { setImageBitmap(it) }
+                ?: setImageResource(R.drawable.fp_ic_more)
         }
         custom.addView(customImg)
-        custom.addView(text(ctx, "Your picture", 13f, Color.WHITE, true).apply { gravity = Gravity.CENTER })
-        custom.addView(text(ctx, "Upload as cursor", 10f, Color.LTGRAY).apply { gravity = Gravity.CENTER })
+        custom.addView(text(ctx, "Your photo", 12f, 0xFFFAF4EE.toInt(), true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8f), 0, 0)
+        })
+        custom.addView(text(ctx, "Upload custom", 10f, 0xFF9F9085.toInt()).apply {
+            gravity = Gravity.CENTER
+        })
         row.addView(custom)
         card.addView(HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false; addView(row)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = 20 }
+            ).apply { topMargin = dp(14f) }
         })
         refreshStatus()
-        card.addView(status.apply { setPadding(0, 16, 0, 0) })
+        card.addView(status.apply { setPadding(0, dp(12f), 0, 0) })
         return card
     }
 
@@ -232,30 +256,46 @@ object CharacterStudio {
         val section = activity.findViewById<ViewGroup>(R.id.section_settings) ?: return
         if (section.findViewWithTag<View>("fp_settings_extras") != null) return
         val ctx = activity
+        val density = ctx.resources.displayMetrics.density
+        fun dp(v: Float): Int = (v * density).toInt()
         val wrap = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             tag = "fp_settings_extras"
-            setPadding(36, 24, 36, 24)
-            background = rounded(0xfffff8f0 .toInt())
+            setPadding(0, dp(14f), 0, 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = 24 }
+            )
         }
-        val settings = wrap
-        settings.addView(Button(ctx).apply {
-            text = "Privacy policy"
-            setOnClickListener {
-                AlertDialog.Builder(activity).setTitle("Privacy policy")
-                    .setMessage("FreePilot Live sends your screen and microphone only to Google Gemini, using your own API key. Data is sent nowhere else. On Google free tier, data may be used to improve Google products, so do not use banking or OTP screens. Your API key, settings, character choice and uploaded picture are stored locally on your phone. " + brand() + ".")
-                    .setPositiveButton("OK", null).show()
+        wrap.addView(View(ctx).apply {
+            setBackgroundColor(0xFF2C241F.toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1f),
+            ).apply { bottomMargin = dp(14f) }
+        })
+        fun styledBtn(label: String, onClick: () -> Unit) =
+            Button(ctx).apply {
+                text = label
+                isAllCaps = false
+                setTextColor(0xFFFAF4EE.toInt())
+                textSize = 13.5f
+                typeface = Typeface.DEFAULT_BOLD
+                background = rounded(0xFF231D1A.toInt(), dp(999f).toFloat(), 0xFF3A302A.toInt(), dp(1f))
+                stateListAnimator = null
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(44f),
+                ).apply { bottomMargin = dp(8f) }
+                setOnClickListener { onClick() }
             }
+        wrap.addView(styledBtn("Privacy Policy") {
+            AlertDialog.Builder(activity).setTitle("Privacy Policy")
+                .setMessage("FreePilot Live sends your screen and microphone only to Google Gemini, using your own API key. Data is sent nowhere else. On Google free tier, data may be used to improve Google products, so do not use banking or OTP screens. Your API key, settings, character choice and uploaded picture are stored locally on your phone. " + brand() + ".")
+                .setPositiveButton("OK", null).show()
         })
-        settings.addView(Button(ctx).apply {
-            text = "How to get started"
-            setOnClickListener { showOnboarding(activity) }
+        wrap.addView(styledBtn("How to Get Started") {
+            showOnboarding(activity)
         })
-        settings.addView(text(ctx, brand(), 11f, 0xfff06423 .toInt(), true).apply {
-            gravity = Gravity.CENTER; setPadding(0, 14, 0, 0)
+        wrap.addView(text(ctx, brand(), 11f, 0xFFFF9A3C.toInt(), true).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(6f), 0, 0)
         })
         section.addView(wrap)
     }
@@ -307,46 +347,65 @@ object CharacterStudio {
             Triple("Allow permissions", "Turn on Accessibility, Display over other apps, Microphone and Photos so your pilot can see, tap and attach exact pictures.", R.drawable.char_cat),
             Triple("Choose your character", "Pick one of seven pets, or upload your own picture to use directly as the cursor character. No API generation, no bill.", R.drawable.char_bunny),
             Triple("Privacy and your data", "Your screen and microphone are sent only to Google Gemini using your own API key, nowhere else. On the free tier Google may use data to improve its products, so never use banking or OTP screens. Your key, settings and uploaded picture stay stored locally on your phone.", R.drawable.char_panda),
-            Triple("Just speak", "Tap Start Live and say a task, for example: Play a song on YouTube. Watch the cursor checklist as each step finishes.", R.drawable.char_bee),
+            Triple("Just speak", "Tap Start Live and speak right after the beep, for example: Play a song on YouTube. Watch the single status bar beside your cursor as your pilot works.", R.drawable.char_bee),
         )
+        val density = activity.resources.displayMetrics.density
+        fun dp(v: Float): Int = (v * density).toInt()
         var index = 0
         val glyph = ImageView(activity).apply {
-            layoutParams = LinearLayout.LayoutParams(340, 340).apply { gravity = Gravity.CENTER }
+            layoutParams = LinearLayout.LayoutParams(dp(120f), dp(120f)).apply { gravity = Gravity.CENTER }
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
-        val title = text(activity, "", 24f, 0xff191919 .toInt(), true).apply { gravity = Gravity.CENTER }
-        val body = text(activity, "", 15f, 0xff505050 .toInt()).apply { gravity = Gravity.CENTER; setPadding(20, 16, 20, 0) }
-        val dots = text(activity, "", 16f, 0xfff06423 .toInt(), true).apply { gravity = Gravity.CENTER; setPadding(0, 18, 0, 0) }
+        val title = text(activity, "", 20f, 0xFFFAF4EE.toInt(), true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12f), 0, 0)
+        }
+        val body = text(activity, "", 13.5f, 0xFFB3A498.toInt()).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(8f), dp(10f), dp(8f), 0)
+            setLineSpacing(0f, 1.25f)
+        }
+        val dots = text(activity, "", 14f, 0xFFFF9A3C.toInt(), true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16f), 0, 0)
+        }
         val layout = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(0xfffff8f0 .toInt(), 40f)
-            setPadding(44, 44, 44, 30)
+            background = rounded(0xFF171311.toInt(), dp(24f).toFloat(), 0xFF2C241F.toInt(), dp(1f))
+            setPadding(dp(22f), dp(24f), dp(22f), dp(16f))
             addView(glyph); addView(title); addView(body); addView(dots)
         }
         fun render() {
             val (t, b, g) = pages[index]
             glyph.setImageResource(g); title.text = t; body.text = b
-            dots.text = pages.indices.joinToString(" ") { if (it == index) "●" else "○" }
-            layout.alpha = 0f; layout.translationY = 50f
-            layout.animate().alpha(1f).translationY(0f).setDuration(380).start()
-            glyph.scaleX = 0.85f; glyph.scaleY = 0.85f; glyph.animate().scaleX(1f).scaleY(1f).setDuration(420).start()
+            dots.text = pages.indices.joinToString("  ") { if (it == index) "●" else "○" }
+            layout.alpha = 0f; layout.translationY = 28f
+            layout.animate().alpha(1f).translationY(0f).setDuration(300).start()
+            glyph.scaleX = 0.88f; glyph.scaleY = 0.88f; glyph.animate().scaleX(1f).scaleY(1f).setDuration(340).start()
         }
         render()
         val dialog = AlertDialog.Builder(activity).setView(layout)
             .setPositiveButton("Next", null)
             .setNegativeButton("Skip", null).create()
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                if (index < pages.lastIndex) { index++; render() } else {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
+                setTextColor(0xFFFF9A3C.toInt())
+                setOnClickListener {
+                    if (index < pages.lastIndex) { index++; render() } else {
+                        activity.getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE)
+                            .edit().putBoolean(KEY_ONBOARDED, true).apply()
+                        dialog.dismiss()
+                    }
+                }
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.apply {
+                setTextColor(0xFF9F9085.toInt())
+                setOnClickListener {
                     activity.getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE)
                         .edit().putBoolean(KEY_ONBOARDED, true).apply()
                     dialog.dismiss()
                 }
-            }
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
-                activity.getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE)
-                    .edit().putBoolean(KEY_ONBOARDED, true).apply()
-                dialog.dismiss()
             }
         }
         dialog.show()

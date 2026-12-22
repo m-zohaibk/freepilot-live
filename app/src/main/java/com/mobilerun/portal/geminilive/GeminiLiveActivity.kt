@@ -35,14 +35,15 @@ class GeminiLiveActivity : AppCompatActivity() {
     private lateinit var echoGateBox: CompoundButton
     private lateinit var showCursorBox: CompoundButton
     private lateinit var silentModeBox: CompoundButton
-    private var pulseAnimator: android.animation.ObjectAnimator? = null
-    private val ringAnimators = mutableListOf<android.animation.ObjectAnimator>()
-    private var orbPulseRunning = false
+    private var waveOrb: PilotWaveOrbView? = null
+    private var startStopBtn: androidx.appcompat.widget.AppCompatButton? = null
     private val permHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val permPoll = object : Runnable {
         override fun run() {
             refreshPermStatus()
-            permHandler.postDelayed(this, 1000)
+            refreshRunningIndicator()
+            val delay = if (GeminiLiveLog.running && !GeminiLiveLog.listening) 200L else 1000L
+            permHandler.postDelayed(this, delay)
         }
     }
 
@@ -56,14 +57,16 @@ class GeminiLiveActivity : AppCompatActivity() {
     private fun appendColoredLog(line: String) {
         val color = when {
             line.contains("✅") || line.contains("ho gaya") ||
-                line.contains("connected") ->
-                0xFF2EE6A8.toInt()
+                line.contains("connected", ignoreCase = true) ||
+                line.contains("Speak now", ignoreCase = true) ->
+                0xFF4ADE80.toInt()
             line.contains("fail", ignoreCase = true) ||
                 line.contains("error", ignoreCase = true) ||
-                line.contains("NAHI") -> 0xFFFF6B8A.toInt()
+                line.contains("NAHI") -> 0xFFFF6B7A.toInt()
             line.contains("Watchdog") || line.contains("Download wait") ||
-                line.contains("Ad redirect") -> 0xFF8FEFFF.toInt()
-            else -> 0xFF8FA3B8.toInt()
+                line.contains("Ad redirect") ||
+                line.contains("Search", ignoreCase = true) -> 0xFFFF9A3C.toInt()
+            else -> 0xFFB3A498.toInt()
         }
         val span = android.text.SpannableString(line + "\n")
         span.setSpan(
@@ -71,13 +74,10 @@ class GeminiLiveActivity : AppCompatActivity() {
             0, span.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
         )
         logView.append(span)
-        // Log cap: lambi session mein memory/UI slow na ho.
         val text = logView.text
         if (text.length > 60_000) {
-            logView.text = text.subSequence(text.length - 40_000,
-                text.length)
+            logView.text = text.subSequence(text.length - 40_000, text.length)
         }
-        // Auto-scroll aakhri line par.
         val scroll = logView.parent as? android.widget.ScrollView
         scroll?.post { scroll.fullScroll(android.view.View.FOCUS_DOWN) }
     }
@@ -92,6 +92,8 @@ class GeminiLiveActivity : AppCompatActivity() {
         echoGateBox = findViewById(R.id.gemini_live_echo_gate)
         showCursorBox = findViewById(R.id.gemini_live_show_cursor)
         silentModeBox = findViewById(R.id.gemini_live_silent_mode)
+        waveOrb = findViewById(R.id.pilot_wave_orb)
+        startStopBtn = findViewById(R.id.btn_start_stop)
         CharacterStudio.attach(this) { keyField.text.toString().trim() }
 
         val prefs = getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE)
@@ -284,68 +286,69 @@ class GeminiLiveActivity : AppCompatActivity() {
                     imm?.showInputMethodPicker()
                 }
             }
-        // Big mic orb = Start/Stop toggle, design reference jaisa.
-        findViewById<android.widget.ImageButton>(R.id.btn_mic_orb)
-            .setOnClickListener {
-                if (GeminiLiveLog.running) stopLive() else onStartClicked()
-            }
-        // Bottom nav: koi dead button nahi, sab asal sections par le jate hain.
-        // Bar ScrollView ke upar hai; bringToFront taake koi layer block
-        // na kare.
+        val toggleLive: () -> Unit = {
+            if (GeminiLiveLog.running) stopLive() else onStartClicked()
+        }
+        waveOrb?.setOnClickListener { toggleLive() }
+        startStopBtn?.setOnClickListener { toggleLive() }
+        // Floating bottom dock sits above ScrollView; preserve navigation bar inset.
         findViewById<android.view.View>(R.id.bottom_nav)?.let { nav ->
             nav.bringToFront()
-            val basePadBottom = nav.paddingBottom
+            val lp = nav.layoutParams as? android.widget.FrameLayout.LayoutParams
+            val baseMarginBottom = lp?.bottomMargin ?: 0
             androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(nav) { v, insets ->
                 val bars = insets.getInsets(
                     androidx.core.view.WindowInsetsCompat.Type.systemBars(),
                 )
-                v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, basePadBottom + bars.bottom)
+                (v.layoutParams as? android.widget.FrameLayout.LayoutParams)?.let { params ->
+                    params.bottomMargin = baseMarginBottom + bars.bottom
+                    v.layoutParams = params
+                }
                 insets
             }
         }
-        val navTabs = listOf(
-            Triple(
-                R.id.nav_home, R.id.nav_label_home,
-                GeminiLiveProtocol.NavTab.HOME,
-            ),
-            Triple(
-                R.id.nav_tasks, R.id.nav_label_tasks,
-                GeminiLiveProtocol.NavTab.TASKS,
-            ),
-            Triple(
-                R.id.nav_history, R.id.nav_label_history,
-                GeminiLiveProtocol.NavTab.HISTORY,
-            ),
-            Triple(
-                R.id.nav_more, R.id.nav_label_more,
-                GeminiLiveProtocol.NavTab.MORE,
-            ),
+        data class NavItem(
+            val containerId: Int,
+            val iconId: Int,
+            val labelId: Int,
+            val tab: GeminiLiveProtocol.NavTab,
         )
+        val navTabs = listOf(
+            NavItem(R.id.nav_home, R.id.nav_icon_home, R.id.nav_label_home, GeminiLiveProtocol.NavTab.HOME),
+            NavItem(R.id.nav_tasks, R.id.nav_icon_tasks, R.id.nav_label_tasks, GeminiLiveProtocol.NavTab.TASKS),
+            NavItem(R.id.nav_history, R.id.nav_icon_history, R.id.nav_label_history, GeminiLiveProtocol.NavTab.HISTORY),
+            NavItem(R.id.nav_more, R.id.nav_icon_more, R.id.nav_label_more, GeminiLiveProtocol.NavTab.MORE),
+        )
+        val activeColor = 0xFFFF9A3C.toInt()
+        val inactiveColor = 0xFF7D6E64.toInt()
         fun selectNav(selected: GeminiLiveProtocol.NavTab) {
-            navTabs.forEach { (_, labelId, tab) ->
-                findViewById<TextView>(labelId)?.apply {
-                    val active = tab == selected
-                    setTextColor(
-                        if (active) 0xFF2EE6A8.toInt() else 0xFF8FA3B8.toInt(),
+            navTabs.forEach { item ->
+                val active = item.tab == selected
+                findViewById<android.view.View>(item.containerId)?.apply {
+                    if (active) setBackgroundResource(R.drawable.fp_nav_indicator)
+                    else background = null
+                }
+                findViewById<android.widget.ImageView>(item.iconId)?.apply {
+                    imageTintList = android.content.res.ColorStateList.valueOf(
+                        if (active) activeColor else inactiveColor,
                     )
+                }
+                findViewById<TextView>(item.labelId)?.apply {
+                    setTextColor(if (active) activeColor else inactiveColor)
                     setTypeface(
                         null,
-                        if (active) {
-                            android.graphics.Typeface.BOLD
-                        } else {
-                            android.graphics.Typeface.NORMAL
-                        },
+                        if (active) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL,
                     )
                 }
             }
         }
-        navTabs.forEach { (viewId, _, tab) ->
-            findViewById<android.view.View>(viewId)?.apply {
+        navTabs.forEach { item ->
+            findViewById<android.view.View>(item.containerId)?.apply {
                 isClickable = true
                 isFocusable = true
                 setOnClickListener {
-                    selectNav(tab)
-                    showScreen(tab)
+                    selectNav(item.tab)
+                    showScreen(item.tab)
                 }
             }
         }
@@ -354,7 +357,7 @@ class GeminiLiveActivity : AppCompatActivity() {
         startEntranceAnimations()
     }
 
-    /** Premium entrance: sections fade+slide staggered, orb rings pulse. */
+    /** Crisp staggered entrance animations. */
     private fun startEntranceAnimations() {
         val sections = listOf(
             R.id.section_header, R.id.section_hero,
@@ -364,65 +367,15 @@ class GeminiLiveActivity : AppCompatActivity() {
         sections.forEachIndexed { i, id ->
             findViewById<android.view.View>(id)?.apply {
                 alpha = 0f
-                translationY = 36f
+                translationY = 24f
                 animate().alpha(1f).translationY(0f)
-                    .setDuration(420)
-                    .setStartDelay(i * 70L)
-                    .setInterpolator(
-                        android.view.animation.DecelerateInterpolator(),
-                    )
+                    .setDuration(360)
+                    .setStartDelay(i * 55L)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator())
                     .start()
             }
         }
-        ringAnimators.forEach { it.cancel() }
-        ringAnimators.clear()
-        // Orb rings ahista saans lete hue (sirf foreground mein).
-        listOf(R.id.orb_ring_outer, R.id.orb_ring_inner)
-            .forEachIndexed { i, id ->
-                findViewById<android.view.View>(id)?.let { ring ->
-                    val anim = android.animation.ObjectAnimator
-                        .ofPropertyValuesHolder(
-                            ring,
-                            android.animation.PropertyValuesHolder
-                                .ofFloat("scaleX", 1f, 1.05f),
-                            android.animation.PropertyValuesHolder
-                                .ofFloat("scaleY", 1f, 1.05f),
-                            android.animation.PropertyValuesHolder
-                                .ofFloat("alpha", 0.9f, 0.35f),
-                        ).apply {
-                            duration = 1600L + i * 350L
-                            repeatMode =
-                                android.animation.ValueAnimator.REVERSE
-                            repeatCount =
-                                android.animation.ValueAnimator.INFINITE
-                            start()
-                        }
-                    ringAnimators.add(anim)
-                }
-            }
-        startOrbPulse(running = false)
-    }
-
-    private fun startOrbPulse(running: Boolean) {
-        val orb = findViewById<android.view.View>(R.id.btn_mic_orb)
-            ?: return
-        pulseAnimator?.cancel()
-        orbPulseRunning = running
-        pulseAnimator = android.animation.ObjectAnimator
-            .ofPropertyValuesHolder(
-                orb,
-                android.animation.PropertyValuesHolder.ofFloat(
-                    "scaleX", 1f, if (running) 1.08f else 1.03f,
-                ),
-                android.animation.PropertyValuesHolder.ofFloat(
-                    "scaleY", 1f, if (running) 1.08f else 1.03f,
-                ),
-            ).apply {
-                duration = if (running) 650 else 1400
-                repeatMode = android.animation.ValueAnimator.REVERSE
-                repeatCount = android.animation.ValueAnimator.INFINITE
-                start()
-            }
+        waveOrb?.resumeLoop()
     }
 
     override fun onStart() {
@@ -438,28 +391,21 @@ class GeminiLiveActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        ringAnimators.forEach { if (it.isPaused) it.resume() else if (!it.isRunning) it.start() }
-        pulseAnimator?.let { if (it.isPaused) it.resume() else if (!it.isRunning) it.start() }
+        waveOrb?.resumeLoop()
         refreshPermStatus()
-        // Settings se wapas ate hi sahi status; service bind honay tak
-        // 1s poll taake stale OFF na dikhe.
+        refreshRunningIndicator()
         permHandler.removeCallbacks(permPoll)
         permHandler.post(permPoll)
     }
 
     override fun onPause() {
         permHandler.removeCallbacks(permPoll)
-        ringAnimators.forEach { it.pause() }
-        pulseAnimator?.pause()
+        waveOrb?.pauseLoop()
         super.onPause()
     }
 
     override fun onDestroy() {
         permHandler.removeCallbacks(permPoll)
-        ringAnimators.forEach { it.cancel() }
-        ringAnimators.clear()
-        pulseAnimator?.cancel()
-        pulseAnimator = null
         super.onDestroy()
     }
 
@@ -558,27 +504,22 @@ class GeminiLiveActivity : AppCompatActivity() {
         val view = findViewById<TextView>(R.id.gemini_live_perm_status) ?: return
         val a11y = isAccessibilityEnabled()
         val overlay = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this)
-        view.text = "Accessibility: " + (if (a11y) "ON ✅" else "OFF ❌") +
-            "   |   Overlay: " + (if (overlay) "ON ✅" else "OFF ❌") +
-            "   |   Photos: " +
-            (if (hasMediaPermission()) "ON ✅" else "OFF ❌")
-        // Task ke doran FreePilot Keyboard (chhoti patti, input
-        // location nahi hilti); user bole to uska apna wapas.
+        view.text = "Accessibility: " + (if (a11y) "ON" else "OFF") +
+            "  •  Overlay: " + (if (overlay) "ON" else "OFF") +
+            "  •  Photos: " + (if (hasMediaPermission()) "ON" else "OFF")
         val kbState = when {
-            FreePilotKeyboardIME.isSelected(this) ->
-                "FreePilot Keyboard selected ✅"
-            FreePilotKeyboardIME.isEnabled(this) ->
-                "FreePilot Keyboard ON hai, select karna baki hai"
-            else -> "FreePilot Keyboard Settings mein ON karo"
+            FreePilotKeyboardIME.isSelected(this) -> "FreePilot Keyboard active"
+            FreePilotKeyboardIME.isEnabled(this) -> "FreePilot Keyboard enabled (select it)"
+            else -> "Enable FreePilot Keyboard in Settings"
         }
         findViewById<TextView>(R.id.gemini_live_keyboard_info)?.text =
-            "Keyboard: $kbState (abhi: ${currentImeLabel()})"
+            "Keyboard: $kbState  (${currentImeLabel()})"
     }
 
     private fun currentImeLabel(): String {
         val id = Settings.Secure.getString(
             contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD,
-        ) ?: return "maloom nahi"
+        ) ?: return "unknown"
         val imm = getSystemService(
             android.view.inputmethod.InputMethodManager::class.java,
         )
@@ -589,15 +530,40 @@ class GeminiLiveActivity : AppCompatActivity() {
 
     private fun refreshRunningIndicator() {
         val running = GeminiLiveLog.running
+        val listening = GeminiLiveLog.listening
         val silent = silentModeBox.isChecked
         statusView.text = when {
-            running && silent -> "Running • Silent mode (text only)"
-            running -> "Running • Listening — bol kar task do"
-            else -> "Ready"
+            !running -> "Ready"
+            !listening -> "Connecting..."
+            silent -> "Listening • Silent mode"
+            else -> "Listening • Speak now"
         }
-        findViewById<android.view.View>(R.id.gemini_live_status_dot)
-            ?.alpha = if (running) 1f else 0.35f
-        if (running != orbPulseRunning) startOrbPulse(running)
+        val dot = findViewById<android.view.View>(R.id.gemini_live_status_dot)
+        val dotColor = when {
+            !running -> 0xFF7D6E64.toInt()
+            !listening -> 0xFFFFB347.toInt()
+            else -> 0xFF4ADE80.toInt()
+        }
+        dot?.backgroundTintList = android.content.res.ColorStateList.valueOf(dotColor)
+        dot?.alpha = if (running) 1f else 0.7f
+
+        waveOrb?.setState(
+            when {
+                !running -> PilotWaveOrbView.OrbState.READY
+                !listening -> PilotWaveOrbView.OrbState.CONNECTING
+                silent -> PilotWaveOrbView.OrbState.SILENT
+                else -> PilotWaveOrbView.OrbState.LISTENING
+            },
+        )
+        startStopBtn?.apply {
+            text = if (running) "Stop Live" else "Start Live"
+            setBackgroundResource(
+                if (running) R.drawable.fp_btn_stop else R.drawable.fp_btn_gradient,
+            )
+            setTextColor(
+                if (running) 0xFFFF6B7A.toInt() else 0xFFFFFFFF.toInt(),
+            )
+        }
     }
 
     private fun refreshStatus() {

@@ -90,6 +90,9 @@ object GeminiLiveLog {
     @Volatile
     var running: Boolean = false
 
+    @Volatile
+    var listening: Boolean = false
+
     fun log(message: String) {
         val line = message.take(500)
         synchronized(lines) {
@@ -220,6 +223,36 @@ class GeminiLiveService : Service() {
     // Task continuation watchdog state.
     @Volatile private var taskActive = false
 
+    private val readyCuePlayed = AtomicBoolean(false)
+    @Volatile private var beepSuppressUntilMs = 0L
+
+    /** Play instant ready beep + short haptic once per session when mic begins listening. */
+    private fun triggerReadyCueOnce() {
+        if (!readyCuePlayed.compareAndSet(false, true)) return
+        beepSuppressUntilMs = System.currentTimeMillis() + 130L
+        GeminiLiveLog.log("Speak now — listening")
+        runCatching {
+            val vibrator = getSystemService(android.os.Vibrator::class.java)
+            if (Build.VERSION.SDK_INT >= 26) {
+                vibrator?.vibrate(
+                    android.os.VibrationEffect.createOneShot(
+                        55, android.os.VibrationEffect.DEFAULT_AMPLITUDE,
+                    ),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator?.vibrate(55)
+            }
+        }
+        runCatching {
+            val tg = android.media.ToneGenerator(
+                AudioManager.STREAM_NOTIFICATION, 70,
+            )
+            tg.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 90)
+            mainHandler.postDelayed({ runCatching { tg.release() } }, 200L)
+        }
+    }
+
     /** Task state + cursor working indicator ek sath. */
     private fun setTaskActive(active: Boolean) {
         taskActive = active
@@ -227,39 +260,12 @@ class GeminiLiveService : Service() {
         if (!active) {
             cursor?.setProcessingText(null)
             cursor?.setChecklist(emptyList())
-        } else {
-            updateCursorChecklist()
         }
     }
 
-    /**
-     * Cursor checklist identity state se: photo/link/attach/generated
-     * ho chuka ho to tick, baqi pending loading. Task memory yahi
-     * hai, repeat isi se rukta hai.
-     */
+    /** Checklist removed per user preference: single processing bar only. */
     private fun updateCursorChecklist() {
-        if (!taskActive) return
-        val marks = checkpoints.toMutableList()
-        if (photoCountThisTask > 0 || capturedImage != null) {
-            marks += "photo le li gayi"
-        }
-        if (geminiEditSentAtMs > 0) marks += "gemini attach prompt send ho gaya"
-        if (generatedImage != null) marks += "generated image download ho gayi"
-        if (taskLink.isNotBlank()) marks += "link copy ho gaya"
-        val items = GeminiLiveProtocol.taskChecklist(
-            taskInstruction.ifBlank { lastUserInstruction }, marks,
-        )
-        cursor?.setChecklist(items)
-        if (items.isNotEmpty()) {
-            GeminiLiveLog.log(
-                "Checklist: " + items.joinToString(" | ") {
-                    (if (it.second) "done:" else "pending:") + it.first
-                } + " identity photoId=${capturedImage?.id} " +
-                    "originalId=$originalImageId " +
-                    "generatedId=${generatedImage?.id} " +
-                    "link=${taskLink.isNotBlank()}",
-            )
-        }
+        cursor?.setChecklist(emptyList())
     }
 
     /** Cursor processing text asal kaam ke hisaab se badlo. */
@@ -659,6 +665,9 @@ class GeminiLiveService : Service() {
         downloadNotifListener = notifCb
         com.mobilerun.portal.events.EventHub.subscribe(notifCb)
         startForegroundWithNotification()
+        readyCuePlayed.set(false)
+        beepSuppressUntilMs = 0L
+        GeminiLiveLog.listening = false
         running.set(true)
         GeminiLiveLog.running = true
         sessionStartMs = System.currentTimeMillis()
@@ -703,6 +712,9 @@ class GeminiLiveService : Service() {
         refreshAppCacheAsync()
         registerPackageReceiver()
         try {
+            // Start mic + WebSocket first so the beep and audio capture happen immediately.
+            startMicThread()
+            connectWebSocket()
             startProjection(resultCode, data)
             cursorScale = GeminiLiveProtocol.clampCursorScale(
                 prefs.getFloat(KEY_CURSOR_SCALE, 1f),
@@ -722,8 +734,6 @@ class GeminiLiveService : Service() {
             answerBox = AnswerOverlay(this)
             gifOverlay = GifOverlay(this)
             startAudioPlayback()
-            connectWebSocket()
-            startMicThread()
             startFrameThread()
             startWatchdogThread()
             GeminiLiveLog.log("Live session shuru ho raha hai (model: $model)...")
@@ -1167,29 +1177,9 @@ class GeminiLiveService : Service() {
                             "(connect ke doran boli baat)",
                     )
                 }
-                GeminiLiveLog.log("Ab bolo, sun raha hun")
-                runCatching {
-                    val vibrator = getSystemService(
-                        android.os.Vibrator::class.java,
-                    )
-                    if (Build.VERSION.SDK_INT >= 26) {
-                        vibrator?.vibrate(
-                            android.os.VibrationEffect.createOneShot(
-                                80, android.os.VibrationEffect.DEFAULT_AMPLITUDE,
-                            ),
-                        )
-                    } else {
-                        @Suppress("DEPRECATION")
-                        vibrator?.vibrate(80)
-                    }
-                }
-                runCatching {
-                    val tg = android.media.ToneGenerator(
-                        AudioManager.STREAM_NOTIFICATION, 60,
-                    )
-                    tg.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 120)
-                    mainHandler.postDelayed({ runCatching { tg.release() } }, 250L)
-                }
+                GeminiLiveLog.listening = true
+                triggerReadyCueOnce()
+                GeminiLiveLog.log("Connected — listening now")
                 sendElementList(
                     GeminiLiveProtocol.ElementUpdateTrigger.SETUP, force = true,
                 )
@@ -2011,6 +2001,8 @@ class GeminiLiveService : Service() {
                     "(speaker awaz user nahi samjhi jayegi)",
             )
             record.startRecording()
+            GeminiLiveLog.listening = true
+            triggerReadyCueOnce()
             val buffer = ByteArray(1600) // 50ms of 16kHz PCM16 mono
             val silenceB64 = Base64.encodeToString(ByteArray(buffer.size), Base64.NO_WRAP)
             var wasGated = false
@@ -2035,6 +2027,10 @@ class GeminiLiveService : Service() {
                     val read = record.read(buffer, 0, buffer.size)
                     if (read <= 0) {
                         Thread.sleep(20L)
+                        continue
+                    }
+                    // Skip the short ready beep tone so it doesn't bleed into Gemini audio.
+                    if (System.currentTimeMillis() < beepSuppressUntilMs) {
                         continue
                     }
                     // Song state pehle check karo: music par cleaner bypass
@@ -3352,6 +3348,24 @@ class GeminiLiveService : Service() {
         val task = taskInstruction.ifBlank { lastUserInstruction }
         val query = GeminiLiveProtocol.playQuery(task)
         if (query.isBlank()) return "query khali"
+        if (GeminiLiveProtocol.isSearchAlreadySubmittedForTask(
+                lastEnterText = lastEnterText,
+                lastEnterAtMs = lastEnterAtMs,
+                playSearchQuery = playSearchQuery,
+                playSearchSubmittedAtMs = playSearchSubmittedAtMs,
+                instruction = task,
+                targetQuery = query,
+                nowMs = System.currentTimeMillis(),
+            )
+        ) {
+            GeminiLiveLog.log(
+                "Deterministic play search skipped: '$query' pehle hi search ho chuka hai",
+            )
+            return deterministicPlayAfterSearch(
+                lastEnterText.ifBlank { playSearchQuery.ifBlank { query } },
+                true,
+            )
+        }
         val snap = captureSnapshotFresh()
         val searchBtn = snap.firstOrNull { e ->
             val l = e.label.lowercase()
@@ -3472,8 +3486,19 @@ class GeminiLiveService : Service() {
             playSearchDoneForTask != task.lowercase()
         ) return ""
         playSearchDoneForTask = task.lowercase()
-        playSearchSubmittedAtMs = System.currentTimeMillis()
+        val nowSubmit = System.currentTimeMillis()
+        if (playSearchSubmittedAtMs == 0L ||
+            !GeminiLiveProtocol.sameNormalizedQuery(playSearchQuery, query)
+        ) {
+            playSearchSubmittedAtMs = nowSubmit
+        }
         playSearchQuery = query
+        if (lastEnterAtMs == 0L ||
+            !GeminiLiveProtocol.sameNormalizedQuery(lastEnterText, query)
+        ) {
+            lastEnterText = query
+            lastEnterAtMs = nowSubmit
+        }
         GeminiLiveLog.log(
             "Deterministic play: query='$query' pkg=$pkg, " +
                 "results ka wait karke best result khud tap karunga",
@@ -3515,11 +3540,13 @@ class GeminiLiveService : Service() {
                 runCatching { scrollTool("down", -1, "chhota") }
                 continue
             }
-            // Enter asal mein laga hi nahi tha (suggestions/search
-            // field abhi samne hai): code khud ek dafa enter dabaye,
-            // model ka URL tap + 5s wait wala chakkar khatam.
-            if (!enterRetried &&
-                System.currentTimeMillis() - startedAt > 1200
+            // Enter sirf tab ek dafa dabao jab search submit kabhi
+            // record hi na hua ho aur editable field abhi focus ho.
+            // Warna YouTube par search submit hone ke baad dobara
+            // search ho jata tha.
+            if (!enterRetried && lastEnterAtMs == 0L &&
+                System.currentTimeMillis() - startedAt > 1800 &&
+                isSoftKeyboardOpen()
             ) {
                 val stillSearching = sums.any {
                     it.editable && it.label.contains(
@@ -3532,7 +3559,7 @@ class GeminiLiveService : Service() {
                         "Deterministic play: search submit nahi " +
                             "hua tha, code khud enter daba raha hai",
                     )
-                    pressEnter("search")
+                    pressEnter("search", query)
                     continue
                 }
             }
@@ -4910,15 +4937,24 @@ class GeminiLiveService : Service() {
                     )
                     if (ok) "tapped" else "tap failed (gesture cancelled)"
                 }
-                "type_text" -> GeminiLiveProtocol.sameQueryRetypeBlock(
-                    args.optString("text"), lastEnterText,
-                    System.currentTimeMillis() - lastEnterAtMs,
-                ) ?: GeminiLiveProtocol.retypeBlock(taskInstruction, args.optString("text"), currentPackage(), playSearchSubmittedAtMs>0)
-                    ?: typeText(
-                    args.optString("text"),
-                    if (args.has("submit")) args.optBoolean("submit") else null,
-                    if (args.has("clear")) args.optBoolean("clear") else true,
-                )
+                "type_text" -> {
+                    val typedArg = args.optString("text")
+                    val activeTask = taskInstruction.ifBlank { lastUserInstruction }
+                    val lastQ = lastEnterText.ifBlank { playSearchQuery }
+                    val lastAt = maxOf(lastEnterAtMs, playSearchSubmittedAtMs)
+                    val window = if (GeminiLiveProtocol.isPlayCommand(activeTask)) 90_000L else 30_000L
+                    GeminiLiveProtocol.sameQueryRetypeBlock(
+                        typedArg, lastQ, System.currentTimeMillis() - lastAt,
+                        windowMs = window,
+                    ) ?: GeminiLiveProtocol.retypeBlock(
+                        activeTask, typedArg, currentPackage(),
+                        playSearchSubmittedAtMs > 0 || lastEnterAtMs > 0,
+                    ) ?: typeText(
+                        typedArg,
+                        if (args.has("submit")) args.optBoolean("submit") else null,
+                        if (args.has("clear")) args.optBoolean("clear") else true,
+                    )
+                }
                 "tap_send" -> tapSend()
                 "press_enter" -> {
                     val enterRes = pressEnter("search")
@@ -5040,8 +5076,13 @@ class GeminiLiveService : Service() {
                 "clipboard_set" -> clipboardSet(args.optString("text"))
                 "clipboard_get" -> clipboardGet()
                 "paste" -> GeminiLiveProtocol.sameQueryRetypeBlock(
-                    args.optString("text"), lastEnterText,
-                    System.currentTimeMillis() - lastEnterAtMs,
+                    args.optString("text"),
+                    lastEnterText.ifBlank { playSearchQuery },
+                    System.currentTimeMillis() - maxOf(lastEnterAtMs, playSearchSubmittedAtMs),
+                    windowMs = if (GeminiLiveProtocol.isPlayCommand(
+                            taskInstruction.ifBlank { lastUserInstruction },
+                        )
+                    ) 90_000L else 30_000L,
                 ) ?: pasteIntoField(args.optString("text"))
                 "select_all" -> selectAllInField()
                 "copy_selection" -> fieldAction(
@@ -6743,13 +6784,30 @@ class GeminiLiveService : Service() {
             return "type verify fail: field mein ab '${actual ?: ""}' hai, " +
                 "chahiye tha '$text'. Clear karke dobara type karo."
         }
-        val autoSubmit = GeminiLiveProtocol.shouldAutoSubmit(
-            submitArg, fieldLabel, node.viewIdResourceName,
-        ) || (GeminiLiveProtocol.isVerifiedSearchApp(currentPackage()) &&
-            GeminiLiveProtocol.isSearchField(
-                fieldLabel, node.viewIdResourceName,
-            ))
+        val taskTextForSubmit = taskInstruction.ifBlank { lastUserInstruction }
+        val alreadySearchedThisQuery = GeminiLiveProtocol.isSearchAlreadySubmittedForTask(
+            lastEnterText = lastEnterText,
+            lastEnterAtMs = lastEnterAtMs,
+            playSearchQuery = playSearchQuery,
+            playSearchSubmittedAtMs = playSearchSubmittedAtMs,
+            instruction = taskTextForSubmit,
+            targetQuery = actual ?: text,
+            nowMs = System.currentTimeMillis(),
+        )
+        val autoSubmit = !alreadySearchedThisQuery && (
+            GeminiLiveProtocol.shouldAutoSubmit(
+                submitArg, fieldLabel, node.viewIdResourceName,
+            ) || (GeminiLiveProtocol.isVerifiedSearchApp(currentPackage()) &&
+                GeminiLiveProtocol.isSearchField(
+                    fieldLabel, node.viewIdResourceName,
+                ))
+        )
         if (!autoSubmit) {
+            if (alreadySearchedThisQuery) {
+                GeminiLiveLog.log("Auto-submit skipped: '$text' pehle hi search ho chuka hai")
+                return "already searched '$text' — dobara search mat karo, results mein se sahi item tap karo." +
+                    deterministicPlayAfterSearch(text, false)
+            }
             // Calculator mein expression paste/type ho to = khud
             // dabao, warna hal nahi hota.
             if (GeminiLiveProtocol.isCalculatorPackage(currentPackage()) &&
@@ -6782,11 +6840,7 @@ class GeminiLiveService : Service() {
         // result khud tap + playing verify, model wait nahi.
         val playStep = deterministicPlayAfterSearch(text, true)
             .ifBlank {
-                if (GeminiLiveProtocol.isPlayTask(
-                        taskInstruction.ifBlank {
-                            lastUserInstruction
-                        })
-                ) {
+                if (GeminiLiveProtocol.isPlayTask(taskTextForSubmit)) {
                     " SEARCH HO GAYI, AB RUKNA MANA: results " +
                         "load hotay hi best non-ad result tap " +
                         "karke play karo, playing verify tab done."
@@ -7322,18 +7376,31 @@ class GeminiLiveService : Service() {
         val textToSubmit = expectedText?.trim()?.takeIf { it.isNotEmpty() }
             ?: focusedText.orEmpty()
         val now = System.currentTimeMillis()
-        if ((normalized == "search" || normalized == "go") &&
-            GeminiLiveProtocol.duplicateSearchSubmit(
+        val isSearch = normalized == "search" || normalized == "go"
+        val taskText = taskInstruction.ifBlank { lastUserInstruction }
+        val alreadySubmittedForPlay = isSearch &&
+            GeminiLiveProtocol.isSearchAlreadySubmittedForTask(
+                lastEnterText = lastEnterText,
+                lastEnterAtMs = lastEnterAtMs,
+                playSearchQuery = playSearchQuery,
+                playSearchSubmittedAtMs = playSearchSubmittedAtMs,
+                instruction = taskText,
+                targetQuery = textToSubmit.ifBlank { playSearchQuery.ifBlank { lastEnterText } },
+                nowMs = now,
+            )
+        if (alreadySubmittedForPlay ||
+            (isSearch && GeminiLiveProtocol.duplicateSearchSubmit(
                 lastEnterText, textToSubmit, now - lastEnterAtMs,
-            ) || GeminiLiveProtocol.isDuplicateSubmit(
+            )) ||
+            GeminiLiveProtocol.isDuplicateSubmit(
                 lastEnterText, textToSubmit, now - lastEnterAtMs,
             )
         ) {
-            GeminiLiveLog.log("Press enter blocked (duplicate submit): '$textToSubmit'")
-            return "already submitted '$textToSubmit' — dobara press_enter mat karo, " +
+            val prevQuery = textToSubmit.ifBlank { lastEnterText.ifBlank { playSearchQuery } }
+            GeminiLiveLog.log("Press enter blocked (duplicate submit): '$prevQuery'")
+            return "already submitted '$prevQuery' — dobara press_enter mat karo, " +
                 "screen/results par agla step dekho."
         }
-        val isSearch = normalized == "search" || normalized == "go"
         val verifiedApp = GeminiLiveProtocol.isVerifiedSearchApp(currentPackage())
         val beforeLabels = runCatching {
             captureSnapshotFresh().map { it.label }
@@ -7342,8 +7409,9 @@ class GeminiLiveService : Service() {
 
         // Verified submit chain, dono keyboards par: FreePilot IME
         // ho ya user ka apna, har qadam ke baad results verify.
-        // Enter dabna hi kaafi nahi (TikTok ignore kar deta tha aur
-        // duplicate guard retry bhi band kar deta tha).
+        // Enter dabne ke baad agar screen transition/keyboard band
+        // ho jaye ya results aa jayen to agli fallback kabhi mat
+        // chalao (warna YouTube par dobara search ho jati thi).
         val attempts = mutableListOf<Pair<String, () -> Boolean>>()
         attempts += "freepilot-ime-$normalized" to {
             val ime = FreePilotKeyboardIME.getInstance()
@@ -7388,34 +7456,52 @@ class GeminiLiveService : Service() {
         }
         var method: String? = null
         var verified = false
+        var transitionedLoading = false
         for ((name, attempt) in attempts) {
             val dispatched = runCatching { attempt() }.getOrDefault(false)
             if (!dispatched) continue
             if (method == null) method = name
             if (!isSearch) { verified = true; method = name; break }
-            // Results settle ka mauqa do, phir verify.
-            val deadline = System.currentTimeMillis() + 1400
+            // Results settle ka mauqa do (2.2s tak), phir verify.
+            val deadline = System.currentTimeMillis() + 2200
             while (System.currentTimeMillis() < deadline) {
-                Thread.sleep(250)
-                val after = runCatching {
-                    captureSnapshotFresh().map { it.label }
-                }.getOrDefault(emptyList())
+                Thread.sleep(220)
+                val afterSnap = runCatching { captureSnapshotFresh() }
+                    .getOrDefault(emptyList())
+                val after = afterSnap.map { it.label }
                 if (GeminiLiveProtocol.searchResultsVerified(
                         beforeLabels, after, textToSubmit,
                     )
                 ) { verified = true; break }
-                if (!verifiedApp && screenHash() != before &&
-                    after != beforeLabels
-                ) { verified = true; break }
+                val hashChanged = screenHash() != before
+                val stillFocusedEditable = runCatching {
+                    val f = focusedNode()
+                    val isEd = f?.isEditable == true
+                    runCatching { f?.recycle() }
+                    isEd
+                }.getOrDefault(false)
+                if (!verifiedApp && hashChanged && after != beforeLabels) {
+                    verified = true
+                    break
+                }
+                // YouTube/TikTok search submit ho chuka aur app loading /
+                // results screen par chali gayi (keyboard band ya focus
+                // editable field se hat gaya): dobara submit bilkul mat karo.
+                if (verifiedApp && hashChanged && (!isSoftKeyboardOpen() || !stillFocusedEditable)) {
+                    transitionedLoading = true
+                }
+            }
+            if (!verified && transitionedLoading) {
+                verified = true
             }
             GeminiLiveLog.log(
                 "Search submit attempt $name verified=$verified " +
-                    "pkg=${currentPackage()}",
+                    "loadingTransition=$transitionedLoading pkg=${currentPackage()}",
             )
             if (verified) { method = name; break }
         }
         val changed = screenHash() != before
-        if (verified) {
+        if (verified || (isSearch && method != null && changed)) {
             if (textToSubmit.isNotBlank()) lastEnterText = textToSubmit
             lastEnterAtMs = System.currentTimeMillis()
             if (isSearch) waitSearchSettle(lastEnterText)
@@ -7425,8 +7511,9 @@ class GeminiLiveService : Service() {
                 "verified=$verified screenChanged=$changed",
         )
         return when {
-            verified -> "enter pressed via $method, search verified " +
-                "(screenChanged=$changed)"
+            verified || (isSearch && method != null && changed) ->
+                "enter pressed via $method, search verified " +
+                    "(screenChanged=$changed)"
             method != null -> "SEARCH VERIFY NAHI HUA: enter bheja " +
                 "($method) lekin results nahi aye. Submit record " +
                 "nahi kiya, dobara press_enter ya screen wala " +
@@ -12180,6 +12267,9 @@ class GeminiLiveService : Service() {
         previousOverlayVisible = null
         running.set(false)
         setupDone.set(false)
+        readyCuePlayed.set(false)
+        beepSuppressUntilMs = 0L
+        GeminiLiveLog.listening = false
         GeminiLiveLog.running = false
         runCatching { webSocket?.close(1000, "stop") }
         webSocket = null

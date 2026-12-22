@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- FreePilot Live premium UI 1.0.5: saaf glass/gradient, mic orb, kam text. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -9,16 +8,19 @@
         android:id="@+id/gemini_live_scroll"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:fillViewport="true">
+        android:clipToPadding="false"
+        android:fillViewport="true"
+        android:overScrollMode="never"
+        android:scrollbars="none">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingStart="20dp"
-            android:paddingTop="20dp"
+            android:paddingTop="18dp"
             android:paddingEnd="20dp"
-            android:paddingBottom="112dp">
+            android:paddingBottom="120dp">
 
             <!-- Header -->
             <LinearLayout
@@ -26,11 +28,13 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:orientation="horizontal"
+                android:paddingTop="4dp"
+                android:paddingBottom="6dp">
 
                 <ImageView
-                    android:layout_width="52dp"
-                    android:layout_height="52dp"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
                     android:contentDescription="FreePilot Live logo"
                     android:src="@drawable/fp_fp_logo" />
 
@@ -49,140 +53,155 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:fontFamily="@font/geist_sans"
+                            android:letterSpacing="-0.02"
                             android:text="FreePilot "
-                            android:textColor="#FFFFFF"
-                            android:textSize="27sp"
+                            android:textColor="@color/fp_text_primary"
+                            android:textSize="22sp"
                             android:textStyle="bold" />
 
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:fontFamily="@font/geist_sans"
+                            android:letterSpacing="-0.02"
                             android:text="Live"
-                            android:textColor="#F06423"
-                            android:textSize="27sp"
+                            android:textColor="@color/fp_accent_cyan"
+                            android:textSize="22sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:fontFamily="@font/geist_sans"
+                        android:letterSpacing="0.01"
                         android:text="Created by Zohaib"
-                        android:textColor="#F06423"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
+                        android:textColor="@color/fp_text_muted"
+                        android:textSize="11.5sp" />
                 </LinearLayout>
 
             </LinearLayout>
 
-            <!-- Hero orb -->
+            <!-- Hero Stage (Home) -->
             <LinearLayout
                 android:id="@+id/section_hero"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="22dp"
-                android:gravity="center"
+                android:layout_marginTop="10dp"
+                android:gravity="center_horizontal"
                 android:orientation="vertical">
 
-                <ImageView
-                    android:layout_width="match_parent"
-                    android:layout_height="190dp"
-                    android:contentDescription="FreePilot Live characters"
-                    android:scaleType="centerCrop"
-                    android:src="@drawable/fp_hero_art" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Just Speak..."
-                    android:textColor="#FFFFFF"
-                    android:textSize="30sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Let Your Pilot Handle It!"
-                    android:textColor="#F06423"
-                    android:textSize="16sp"
-                    android:textStyle="bold" />
-
+                <!-- Seamless hero artwork with vignette fade -->
                 <FrameLayout
-                    android:layout_width="210dp"
-                    android:layout_height="210dp"
-                    android:layout_marginTop="18dp">
+                    android:layout_width="match_parent"
+                    android:layout_height="196dp">
+
+                    <ImageView
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:contentDescription="FreePilot Live mascot"
+                        android:scaleType="centerCrop"
+                        android:src="@drawable/fp_hero_art" />
 
                     <View
-                        android:id="@+id/orb_ring_outer"
-                        android:layout_width="210dp"
-                        android:layout_height="210dp"
-                        android:background="@drawable/fp_orb_ring" />
-
-                    <View
-                        android:id="@+id/orb_ring_inner"
-                        android:layout_width="176dp"
-                        android:layout_height="176dp"
-                        android:layout_gravity="center"
-                        android:background="@drawable/fp_orb_ring" />
-
-                    <ImageButton
-                        android:id="@+id/btn_mic_orb"
-                        android:layout_width="148dp"
-                        android:layout_height="148dp"
-                        android:layout_gravity="center"
-                        android:background="@drawable/fp_orb_bg"
-                        android:contentDescription="Start or stop Live"
-                        android:elevation="16dp"
-                        android:padding="50dp"
-                        android:src="@drawable/fp_ic_mic" />
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:background="@drawable/fp_hero_vignette" />
                 </FrameLayout>
 
-                <LinearLayout
+                <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="-6dp"
+                    android:fontFamily="@font/geist_sans"
+                    android:letterSpacing="-0.03"
+                    android:text="Just Speak."
+                    android:textColor="@color/fp_text_primary"
+                    android:textSize="32sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:fontFamily="@font/geist_sans"
+                    android:text="Your AI pilot handles the screen for you"
+                    android:textColor="@color/fp_text_secondary"
+                    android:textSize="14sp" />
+
+                <!-- Living harmonic wave orb (replaces static speaker/mic icon) -->
+                <com.mobilerun.portal.geminilive.PilotWaveOrbView
+                    android:id="@+id/pilot_wave_orb"
+                    android:layout_width="216dp"
+                    android:layout_height="216dp"
                     android:layout_marginTop="14dp"
+                    android:contentDescription="Start or stop Live" />
+
+                <!-- Status pill -->
+                <LinearLayout
+                    android:id="@+id/status_pill"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
                     android:background="@drawable/fp_ready_badge"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingStart="14dp"
-                    android:paddingTop="7dp"
+                    android:paddingTop="8dp"
                     android:paddingEnd="16dp"
-                    android:paddingBottom="7dp">
+                    android:paddingBottom="8dp">
 
                     <View
                         android:id="@+id/gemini_live_status_dot"
-                        android:layout_width="11dp"
-                        android:layout_height="11dp"
+                        android:layout_width="9dp"
+                        android:layout_height="9dp"
                         android:background="@drawable/fp_dot" />
 
                     <TextView
                         android:id="@+id/gemini_live_status"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
+                        android:layout_marginStart="9dp"
+                        android:fontFamily="@font/geist_sans"
+                        android:letterSpacing="0.01"
                         android:text="Ready"
-                        android:textColor="#F5A623"
-                        android:textSize="15sp"
+                        android:textColor="@color/fp_text_primary"
+                        android:textSize="13.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <LinearLayout
+                <!-- Primary Start / Stop CTA pill -->
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btn_start_stop"
+                    style="@style/Widget.FreePilot.Button.Primary"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
+                    android:layout_height="54dp"
+                    android:layout_marginStart="16dp"
                     android:layout_marginTop="18dp"
-                    android:orientation="horizontal">
+                    android:layout_marginEnd="16dp"
+                    android:elevation="6dp"
+                    android:text="Start Live"
+                    android:textColor="@color/fp_text_on_accent"
+                    android:textSize="16sp" />
 
-
-                </LinearLayout>
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:fontFamily="@font/geist_sans"
+                    android:text="Tap Start Live and speak right after the beep"
+                    android:textColor="@color/fp_text_muted"
+                    android:textSize="12sp" />
             </LinearLayout>
 
-            <!-- Permissions -->
+            <!-- Permissions Card (More) -->
             <LinearLayout
                 android:id="@+id/section_permissions"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="22dp"
+                android:layout_marginTop="18dp"
                 android:background="@drawable/fp_card"
-                android:elevation="4dp"
                 android:orientation="vertical"
                 android:padding="18dp">
 
@@ -193,19 +212,17 @@
                     android:orientation="horizontal">
 
                     <ImageView
-                        android:layout_width="30dp"
-                        android:layout_height="30dp"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
                         android:contentDescription="Permissions"
                         android:src="@drawable/fp_ic_shield" />
 
                     <TextView
+                        style="@style/TextAppearance.FreePilot.CardTitle"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="10dp"
-                        android:text="Permissions"
-                        android:textColor="#FFFFFF"
-                        android:textSize="17sp"
-                        android:textStyle="bold" />
+                        android:text="Permissions" />
                 </LinearLayout>
 
                 <TextView
@@ -213,63 +230,63 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:text="Accessibility: checking..."
-                    android:textColor="#FFF1E4"
-                    android:textSize="14sp" />
+                    android:fontFamily="@font/geist_sans"
+                    android:lineSpacingExtra="2dp"
+                    android:text="Checking permissions..."
+                    android:textColor="@color/fp_text_secondary"
+                    android:textSize="13sp" />
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
+                    android:layout_marginTop="14dp"
                     android:orientation="horizontal">
 
-                    <Button
+                    <androidx.appcompat.widget.AppCompatButton
                         android:id="@+id/btn_accessibility_settings"
+                        style="@style/Widget.FreePilot.Button.Secondary"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                        android:layout_height="44dp"
                         android:layout_marginEnd="6dp"
                         android:layout_weight="1"
-                        android:background="@drawable/fp_pill_dark"
-                        android:text="Accessibility"
-                        android:textColor="#FFFFFF" />
+                        android:text="Accessibility" />
 
-                    <Button
+                    <androidx.appcompat.widget.AppCompatButton
                         android:id="@+id/btn_overlay_settings"
+                        style="@style/Widget.FreePilot.Button.Secondary"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                        android:layout_height="44dp"
                         android:layout_marginStart="6dp"
                         android:layout_weight="1"
-                        android:background="@drawable/fp_pill_dark"
-                        android:text="Overlay"
-                        android:textColor="#FFFFFF" />
+                        android:text="Overlay" />
                 </LinearLayout>
 
                 <TextView
                     android:id="@+id/gemini_live_keyboard_info"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="12dp"
+                    android:fontFamily="@font/geist_sans"
                     android:text=""
-                    android:textColor="#A08B7C"
+                    android:textColor="@color/fp_text_muted"
                     android:textSize="12sp" />
 
-                <Button
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/gemini_live_keyboard_btn"
+                    style="@style/Widget.FreePilot.Button.Secondary"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
+                    android:layout_height="44dp"
                     android:layout_marginTop="8dp"
-                    android:text="Select FreePilot Keyboard"
-                    android:textAllCaps="false" />
+                    android:text="Select FreePilot Keyboard" />
             </LinearLayout>
 
-            <!-- API Key -->
+            <!-- API Key Card (More) -->
             <LinearLayout
                 android:id="@+id/section_api"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
+                android:layout_marginTop="14dp"
                 android:background="@drawable/fp_card"
-                android:elevation="4dp"
                 android:orientation="vertical"
                 android:padding="18dp">
 
@@ -280,19 +297,17 @@
                     android:orientation="horizontal">
 
                     <ImageView
-                        android:layout_width="28dp"
-                        android:layout_height="28dp"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
                         android:contentDescription="API key"
                         android:src="@drawable/fp_ic_key" />
 
                     <TextView
+                        style="@style/TextAppearance.FreePilot.CardTitle"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="10dp"
-                        android:text="Gemini API Key"
-                        android:textColor="#FFFFFF"
-                        android:textSize="17sp"
-                        android:textStyle="bold" />
+                        android:text="Gemini API Key" />
                 </LinearLayout>
 
                 <LinearLayout
@@ -305,64 +320,67 @@
                     <EditText
                         android:id="@+id/gemini_api_key"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                        android:layout_height="48dp"
                         android:layout_weight="1"
                         android:background="@drawable/fp_input"
-                        android:hint="AI Studio wali key"
+                        android:fontFamily="@font/ibm_plex_mono"
+                        android:hint="Paste Google AI Studio key"
                         android:inputType="textPassword"
-                        android:padding="14dp"
-                        android:textColor="#FFFFFF"
-                        android:textColorHint="#A08B7C" />
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
+                        android:singleLine="true"
+                        android:textColor="@color/fp_text_primary"
+                        android:textColorHint="@color/fp_text_muted"
+                        android:textSize="13sp" />
 
-                    <Button
+                    <androidx.appcompat.widget.AppCompatButton
                         android:id="@+id/btn_key_show_hide"
+                        style="@style/Widget.FreePilot.Button.Ghost"
                         android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        android:layout_height="48dp"
                         android:layout_marginStart="8dp"
-                        android:background="@drawable/fp_btn_gradient"
-                        android:paddingStart="22dp"
-                        android:paddingEnd="22dp"
-                        android:text="Show"
-                        android:textColor="#FFFFFF"
-                        android:textStyle="bold" />
+                        android:paddingStart="16dp"
+                        android:paddingEnd="16dp"
+                        android:text="Show" />
                 </LinearLayout>
 
                 <TextView
                     android:id="@+id/gemini_live_key_state"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
+                    android:layout_marginTop="8dp"
+                    android:fontFamily="@font/geist_sans"
                     android:text=""
-                    android:textColor="#F5A623"
-                    android:textSize="13sp" />
+                    android:textColor="@color/fp_accent_cyan"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
 
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Screen and voice go to Gemini. Do not use on banking or OTP screens."
-                    android:textColor="#A08B7C"
+                    android:fontFamily="@font/geist_sans"
+                    android:lineSpacingExtra="2dp"
+                    android:text="Screen and voice go only to Gemini with your key. Avoid banking or OTP screens."
+                    android:textColor="@color/fp_text_muted"
                     android:textSize="12sp" />
             </LinearLayout>
 
-            <!-- Settings -->
+            <!-- Settings Card (More) -->
             <LinearLayout
                 android:id="@+id/section_settings"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
+                android:layout_marginTop="14dp"
                 android:background="@drawable/fp_card"
-                android:elevation="4dp"
                 android:orientation="vertical"
                 android:padding="18dp">
 
                 <TextView
+                    style="@style/TextAppearance.FreePilot.CardTitle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Frame Mode"
-                    android:textColor="#FFFFFF"
-                    android:textSize="17sp"
-                    android:textStyle="bold" />
+                    android:text="Frame Mode" />
 
                 <RadioGroup
                     android:id="@+id/gemini_live_frame_modes"
@@ -373,141 +391,178 @@
 
                     <RadioButton
                         android:id="@+id/gemini_live_frame_auto"
+                        style="@style/Widget.FreePilot.Chip.Selectable"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                        android:layout_height="42dp"
                         android:layout_marginEnd="6dp"
                         android:layout_weight="1"
-                        android:text="Auto ★"
-                        android:textColor="#FFFFFF" />
+                        android:gravity="center"
+                        android:paddingStart="4dp"
+                        android:paddingTop="0dp"
+                        android:paddingEnd="4dp"
+                        android:paddingBottom="0dp"
+                        android:text="Auto"
+                        android:textSize="12.5sp" />
 
                     <RadioButton
                         android:id="@+id/gemini_live_frame_smart"
+                        style="@style/Widget.FreePilot.Chip.Selectable"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                        android:layout_height="42dp"
                         android:layout_marginEnd="6dp"
                         android:layout_weight="1"
-                        android:background="@drawable/fp_chip"
-                        android:button="@null"
                         android:checked="true"
                         android:gravity="center"
-                        android:padding="10dp"
-                        android:text="Smart ★"
-                        android:textColor="#FFFFFF"
-                        android:textStyle="bold" />
+                        android:paddingStart="4dp"
+                        android:paddingTop="0dp"
+                        android:paddingEnd="4dp"
+                        android:paddingBottom="0dp"
+                        android:text="Smart"
+                        android:textSize="12.5sp" />
 
                     <RadioButton
                         android:id="@+id/gemini_live_frame_fps1"
+                        style="@style/Widget.FreePilot.Chip.Selectable"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                        android:layout_height="42dp"
                         android:layout_marginEnd="6dp"
                         android:layout_weight="1"
-                        android:background="@drawable/fp_chip"
-                        android:button="@null"
                         android:gravity="center"
-                        android:padding="10dp"
+                        android:paddingStart="4dp"
+                        android:paddingTop="0dp"
+                        android:paddingEnd="4dp"
+                        android:paddingBottom="0dp"
                         android:text="1fps"
-                        android:textColor="#FFFFFF" />
+                        android:textSize="12.5sp" />
 
                     <RadioButton
                         android:id="@+id/gemini_live_frame_elements"
+                        style="@style/Widget.FreePilot.Chip.Selectable"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                        android:layout_height="42dp"
                         android:layout_weight="1"
-                        android:background="@drawable/fp_chip"
-                        android:button="@null"
                         android:gravity="center"
-                        android:padding="10dp"
-                        android:text="Elements"
-                        android:textColor="#FFFFFF" />
+                        android:paddingStart="4dp"
+                        android:paddingTop="0dp"
+                        android:paddingEnd="4dp"
+                        android:paddingBottom="0dp"
+                        android:text="UI"
+                        android:textSize="12.5sp" />
                 </RadioGroup>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="16dp"
+                    android:layout_marginBottom="6dp"
+                    android:background="@color/fp_border" />
 
                 <Switch
                     android:id="@+id/gemini_live_silent_mode"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
+                    android:layout_height="48dp"
                     android:checked="true"
+                    android:fontFamily="@font/geist_sans"
                     android:text="Silent mode (text only)"
-                    android:textColor="#FFF6EC" />
+                    android:textColor="@color/fp_text_primary"
+                    android:textSize="14sp"
+                    android:thumbTint="@color/fp_switch_thumb"
+                    android:trackTint="@color/fp_switch_track" />
+
+                <Switch
+                    android:id="@+id/gemini_live_show_cursor"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:checked="true"
+                    android:fontFamily="@font/geist_sans"
+                    android:text="Cursor companion"
+                    android:textColor="@color/fp_text_primary"
+                    android:textSize="14sp"
+                    android:thumbTint="@color/fp_switch_thumb"
+                    android:trackTint="@color/fp_switch_track" />
+
+                <Switch
+                    android:id="@+id/gemini_live_echo_gate"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:checked="true"
+                    android:fontFamily="@font/geist_sans"
+                    android:text="Echo protection"
+                    android:textColor="@color/fp_text_primary"
+                    android:textSize="14sp"
+                    android:thumbTint="@color/fp_switch_thumb"
+                    android:trackTint="@color/fp_switch_track" />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="10dp"
+                    android:layout_marginBottom="14dp"
+                    android:background="@color/fp_border" />
 
                 <TextView
+                    style="@style/TextAppearance.FreePilot.CardTitle"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    android:text="Language"
-                    android:textColor="#FFF6EC" />
+                    android:text="Language" />
 
                 <RadioGroup
                     android:id="@+id/gemini_live_language_group"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
                     android:orientation="vertical">
 
                     <RadioButton
                         android:id="@+id/gemini_live_lang_auto"
-                        android:layout_width="wrap_content"
+                        style="@style/Widget.FreePilot.Chip.Selectable"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:layout_marginBottom="8dp"
                         android:checked="true"
-                        android:text="Auto (reply in my language)"
-                        android:textColor="#FFFFFF" />
+                        android:text="Auto (match my language)" />
 
                     <RadioButton
                         android:id="@+id/gemini_live_lang_roman_urdu"
-                        android:layout_width="wrap_content"
+                        style="@style/Widget.FreePilot.Chip.Selectable"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Roman Urdu"
-                        android:textColor="#FFFFFF" />
+                        android:layout_marginBottom="8dp"
+                        android:text="Roman Urdu" />
 
                     <RadioButton
                         android:id="@+id/gemini_live_lang_urdu"
-                        android:layout_width="wrap_content"
+                        style="@style/Widget.FreePilot.Chip.Selectable"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Urdu (اردو)"
-                        android:textColor="#FFFFFF" />
+                        android:layout_marginBottom="8dp"
+                        android:text="Urdu (اردو)" />
 
                     <RadioButton
                         android:id="@+id/gemini_live_lang_hindi"
-                        android:layout_width="wrap_content"
+                        style="@style/Widget.FreePilot.Chip.Selectable"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Hindi (हिन्दी)"
-                        android:textColor="#FFFFFF" />
+                        android:layout_marginBottom="8dp"
+                        android:text="Hindi (हिन्दी)" />
 
                     <RadioButton
                         android:id="@+id/gemini_live_lang_english"
-                        android:layout_width="wrap_content"
+                        style="@style/Widget.FreePilot.Chip.Selectable"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="English"
-                        android:textColor="#FFFFFF" />
+                        android:text="English" />
                 </RadioGroup>
-
-                <Switch
-                    android:id="@+id/gemini_live_show_cursor"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    android:checked="true"
-                    android:text="Cursor pet"
-                    android:textColor="#FFF6EC" />
-
-                <Switch
-                    android:id="@+id/gemini_live_echo_gate"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:checked="true"
-                    android:text="Echo protection"
-                    android:textColor="#FFF6EC" />
 
             </LinearLayout>
 
-            <!-- Log -->
+            <!-- Live Activity / Log Card (Tasks & History) -->
             <LinearLayout
                 android:id="@+id/section_log"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:background="@drawable/fp_card"
-                android:elevation="4dp"
                 android:orientation="vertical"
                 android:padding="18dp">
 
@@ -518,183 +573,212 @@
                     android:orientation="horizontal">
 
                     <TextView
+                        style="@style/TextAppearance.FreePilot.CardTitle"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="Live Log"
-                        android:textColor="#FFFFFF"
-                        android:textSize="17sp"
-                        android:textStyle="bold" />
+                        android:text="Live Activity" />
 
-                    <Button
+                    <androidx.appcompat.widget.AppCompatButton
                         android:id="@+id/btn_log_copy"
+                        style="@style/Widget.FreePilot.Button.Ghost"
                         android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:background="@drawable/fp_chip"
-                        android:text="Copy"
-                        android:textColor="#FFFFFF" />
+                        android:layout_height="36dp"
+                        android:minHeight="36dp"
+                        android:text="Copy" />
 
-                    <Button
+                    <androidx.appcompat.widget.AppCompatButton
                         android:id="@+id/btn_log_clear"
+                        style="@style/Widget.FreePilot.Button.Ghost"
                         android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        android:layout_height="36dp"
                         android:layout_marginStart="8dp"
-                        android:background="@drawable/fp_chip"
-                        android:text="Clear"
-                        android:textColor="#FFFFFF" />
+                        android:minHeight="36dp"
+                        android:text="Clear" />
                 </LinearLayout>
 
                 <TextView
                     android:id="@+id/gemini_live_log"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:fontFamily="monospace"
-                    android:textColor="#B8A696"
-                    android:textSize="12sp" />
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/fp_input"
+                    android:fontFamily="@font/ibm_plex_mono"
+                    android:lineSpacingExtra="3dp"
+                    android:minHeight="160dp"
+                    android:padding="14dp"
+                    android:textColor="@color/fp_text_secondary"
+                    android:textSize="11.5sp" />
             </LinearLayout>
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="24dp"
+                android:fontFamily="@font/geist_sans"
                 android:gravity="center"
                 android:text="Created by Zohaib"
-                android:textColor="#FFFFFF"
-                android:textSize="14sp"
+                android:textColor="@color/fp_text_secondary"
+                android:textSize="13sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="3dp"
+                android:fontFamily="@font/geist_sans"
                 android:gravity="center"
                 android:text="Accessibility engine: Mobilerun Portal (AGPL-3.0)"
-                android:textColor="#8A7A6E"
+                android:textColor="@color/fp_text_muted"
                 android:textSize="11sp" />
         </LinearLayout>
     </ScrollView>
 
-    <!-- Bottom nav -->
+    <!-- Floating pill bottom navigation dock -->
     <LinearLayout
         android:id="@+id/bottom_nav"
         android:layout_width="match_parent"
-        android:layout_height="76dp"
+        android:layout_height="68dp"
         android:layout_gravity="bottom"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="14dp"
         android:background="@drawable/fp_nav_bg"
         android:clickable="false"
-        android:elevation="12dp"
+        android:elevation="16dp"
+        android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="12dp"
-        android:paddingEnd="12dp">
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp">
 
         <LinearLayout
             android:id="@+id/nav_home"
             android:layout_width="0dp"
-            android:layout_height="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginStart="2dp"
+            android:layout_marginEnd="2dp"
             android:layout_weight="1"
+            android:background="@drawable/fp_nav_indicator"
             android:clickable="true"
             android:focusable="true"
-            android:foreground="?attr/selectableItemBackgroundBorderless"
             android:gravity="center"
             android:orientation="vertical">
 
             <ImageView
-                android:layout_width="26dp"
-                android:layout_height="26dp"
+                android:id="@+id/nav_icon_home"
+                android:layout_width="21dp"
+                android:layout_height="21dp"
                 android:contentDescription="Home"
-                android:src="@drawable/fp_ic_home" />
+                android:src="@drawable/fp_ic_home"
+                android:tint="@color/fp_accent_cyan" />
 
             <TextView
                 android:id="@+id/nav_label_home"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
                 android:clickable="false"
+                android:fontFamily="@font/geist_sans"
                 android:text="Home"
-                android:textColor="#F5A623"
-                android:textSize="12sp"
+                android:textColor="@color/fp_accent_cyan"
+                android:textSize="10.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/nav_tasks"
             android:layout_width="0dp"
-            android:layout_height="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginStart="2dp"
+            android:layout_marginEnd="2dp"
             android:layout_weight="1"
             android:clickable="true"
             android:focusable="true"
-            android:foreground="?attr/selectableItemBackgroundBorderless"
             android:gravity="center"
             android:orientation="vertical">
 
             <ImageView
-                android:layout_width="26dp"
-                android:layout_height="26dp"
-                android:contentDescription="Tasks"
-                android:src="@drawable/fp_ic_tasks" />
+                android:id="@+id/nav_icon_tasks"
+                android:layout_width="21dp"
+                android:layout_height="21dp"
+                android:contentDescription="Activity"
+                android:src="@drawable/fp_ic_tasks"
+                android:tint="@color/fp_text_muted" />
 
             <TextView
                 android:id="@+id/nav_label_tasks"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
                 android:clickable="false"
-                android:text="Tasks"
-                android:textColor="#B8A696"
-                android:textSize="12sp" />
+                android:fontFamily="@font/geist_sans"
+                android:text="Activity"
+                android:textColor="@color/fp_text_muted"
+                android:textSize="10.5sp" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/nav_history"
             android:layout_width="0dp"
-            android:layout_height="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginStart="2dp"
+            android:layout_marginEnd="2dp"
             android:layout_weight="1"
             android:clickable="true"
             android:focusable="true"
-            android:foreground="?attr/selectableItemBackgroundBorderless"
             android:gravity="center"
             android:orientation="vertical">
 
             <ImageView
-                android:layout_width="26dp"
-                android:layout_height="26dp"
+                android:id="@+id/nav_icon_history"
+                android:layout_width="21dp"
+                android:layout_height="21dp"
                 android:contentDescription="History"
-                android:src="@drawable/fp_ic_history" />
+                android:src="@drawable/fp_ic_history"
+                android:tint="@color/fp_text_muted" />
 
             <TextView
                 android:id="@+id/nav_label_history"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
                 android:clickable="false"
+                android:fontFamily="@font/geist_sans"
                 android:text="History"
-                android:textColor="#B8A696"
-                android:textSize="12sp" />
+                android:textColor="@color/fp_text_muted"
+                android:textSize="10.5sp" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/nav_more"
             android:layout_width="0dp"
-            android:layout_height="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginStart="2dp"
+            android:layout_marginEnd="2dp"
             android:layout_weight="1"
             android:clickable="true"
             android:focusable="true"
-            android:foreground="?attr/selectableItemBackgroundBorderless"
             android:gravity="center"
             android:orientation="vertical">
 
             <ImageView
-                android:layout_width="26dp"
-                android:layout_height="26dp"
-                android:contentDescription="More"
-                android:src="@drawable/fp_ic_more" />
+                android:id="@+id/nav_icon_more"
+                android:layout_width="21dp"
+                android:layout_height="21dp"
+                android:contentDescription="Settings"
+                android:src="@drawable/fp_ic_more"
+                android:tint="@color/fp_text_muted" />
 
             <TextView
                 android:id="@+id/nav_label_more"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
                 android:clickable="false"
-                android:text="More"
-                android:textColor="#B8A696"
-                android:textSize="12sp" />
+                android:fontFamily="@font/geist_sans"
+                android:text="Settings"
+                android:textColor="@color/fp_text_muted"
+                android:textSize="10.5sp" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>

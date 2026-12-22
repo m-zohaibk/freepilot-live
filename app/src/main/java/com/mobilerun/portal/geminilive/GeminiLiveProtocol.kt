@@ -6208,7 +6208,7 @@ object GeminiLiveProtocol {
      * dropped, so the agent heard only the middle of the first sentence.
      * Capture starts on Start press; on setupComplete the last ~3s flush.
      */
-    class MicRingBuffer(private val capacityBytes: Int = 96_000) {
+    class MicRingBuffer(private val capacityBytes: Int = 160_000) {
         private val chunks = ArrayDeque<ByteArray>()
         private var totalBytes = 0
 
@@ -7065,13 +7065,58 @@ object GeminiLiveProtocol {
      * search mein 5s baad dobara type ho jata tha). Mukhtalif query
      * (user correction/refine) jaiz hai.
      */
+    /** Normalized query comparison (case/whitespace-insensitive). */
+    fun sameNormalizedQuery(a: String?, b: String?): Boolean {
+        val na = a?.trim()?.lowercase()?.replace(Regex("\\s+"), " ").orEmpty()
+        val nb = b?.trim()?.lowercase()?.replace(Regex("\\s+"), " ").orEmpty()
+        return na.isNotEmpty() && na == nb
+    }
+
+    /** True if the user explicitly asked to search again / retry search. */
+    fun wantsSearchAgain(instruction: String): Boolean {
+        val lower = instruction.lowercase()
+        return listOf(
+            "dobara search", "search again", "naya search", "retry search",
+            "phir se search", "again search",
+        ).any { lower.contains(it) }
+    }
+
+    /**
+     * Play/search guard across all submission trackers (lastEnter* and
+     * playSearch*). Prevents searching the same song name again on YouTube
+     * once it has already been submitted for this task.
+     */
+    fun isSearchAlreadySubmittedForTask(
+        lastEnterText: String,
+        lastEnterAtMs: Long,
+        playSearchQuery: String,
+        playSearchSubmittedAtMs: Long,
+        instruction: String,
+        targetQuery: String,
+        nowMs: Long,
+        windowMs: Long = 90_000L,
+    ): Boolean {
+        if (wantsSearchAgain(instruction)) return false
+        val q = targetQuery.trim()
+        if (q.isEmpty()) return false
+        val enterRecent = lastEnterAtMs > 0L && (nowMs - lastEnterAtMs) in 0..windowMs
+        val playRecent = playSearchSubmittedAtMs > 0L &&
+            (nowMs - playSearchSubmittedAtMs) in 0..windowMs
+        if (enterRecent && (lastEnterText.isBlank() || sameNormalizedQuery(lastEnterText, q))) {
+            return true
+        }
+        if (playRecent && (playSearchQuery.isBlank() || sameNormalizedQuery(playSearchQuery, q))) {
+            return true
+        }
+        return false
+    }
+
     fun sameQueryRetypeBlock(
         text: String, lastQuery: String, elapsedMs: Long,
+        windowMs: Long = 30_000L,
     ): String? {
-        if (lastQuery.isBlank() || elapsedMs !in 0..30_000L) return null
-        val a = text.trim().lowercase().replace(Regex("\\s+"), " ")
-        val b = lastQuery.trim().lowercase().replace(Regex("\\s+"), " ")
-        if (a.isEmpty() || a != b) return null
+        if (lastQuery.isBlank() || elapsedMs !in 0..windowMs) return null
+        if (!sameNormalizedQuery(text, lastQuery)) return null
         return "DOBARA SEARCH ROKA: '$lastQuery' search submit ho chuki " +
             "hai, wahi dobara type mat karo. Results screen par hain, " +
             "best result tap karo ya fresh list dekho."
@@ -8877,9 +8922,11 @@ object GeminiLiveProtocol {
                 words.isNotEmpty() && words.any { label.contains(it) } &&
                 !label.contains("search")
         }
+        val ytMetaRegex = Regex("""\b\d{1,2}:\d{2}\b|\b\d+(\.\d+)?[kmb]?\s+views?\b|\bago\b|\bsubscribe\b""")
+        val ytMetaHits = after.count { ytMetaRegex.containsMatchIn(it) }
         val before = beforeLabels.map { it.trim().lowercase() }.toSet()
         val changed = after.any { it !in before }
-        return changed && (tabHits >= 2 || resultTitles >= 1)
+        return changed && (tabHits >= 2 || resultTitles >= 1 || ytMetaHits >= 2)
     }
 
     fun recentSubmitBarTapBlock(
