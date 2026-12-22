@@ -4870,7 +4870,8 @@ object GeminiLiveProtocol {
         val v = (viewId ?: "").lowercase()
         if (v.contains("omnibox") || v.contains("url_bar") ||
             v.contains("search_box") || v.contains("search_edit") ||
-            v.contains("search_src_text") || v.contains("location_bar")
+            v.contains("search_src_text") || v.contains("location_bar") ||
+            v.contains("search") || v.contains("query") || v.contains("keyword")
         ) return true
         if (!editable) return false
         val l = label.lowercase().trim()
@@ -8837,6 +8838,50 @@ object GeminiLiveProtocol {
         return jaccard >= 0.65
     }
 
+
+    /** YouTube/TikTok jaisi app jahan Enter aksar ignore hota hai. */
+    fun isVerifiedSearchApp(pkg: String?): Boolean {
+        val p = pkg?.lowercase().orEmpty()
+        return p.contains("youtube") || p.contains("tiktok") ||
+            p.contains("musically") || p.contains("trill")
+    }
+
+    /**
+     * Search asal mein submit hui? Sirf Enter dabna kaafi nahi:
+     * results wali nishani chahiye (filter tabs, no-results, ya
+     * query se lamba result title). Suggestion list par query
+     * wale jumlay results nahi hain.
+     */
+    fun searchResultsVerified(
+        beforeLabels: List<String>,
+        afterLabels: List<String>,
+        query: String,
+    ): Boolean {
+        val after = afterLabels.map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+        if (after.isEmpty()) return false
+        if (after.any {
+                it.contains("no results") || it.contains("no result") ||
+                    it.contains("not found") || it.contains("try different")
+            }
+        ) return true
+        val tabs = setOf(
+            "all", "videos", "shorts", "users", "sounds", "live",
+            "top", "photos", "hashtags",
+        )
+        val tabHits = after.count { it in tabs }
+        val q = query.trim().lowercase()
+        val words = q.split(Regex("\\s+")).filter { it.length >= 3 }
+        val resultTitles = after.count { label ->
+            label.length > q.length + 8 &&
+                words.isNotEmpty() && words.any { label.contains(it) } &&
+                !label.contains("search")
+        }
+        val before = beforeLabels.map { it.trim().lowercase() }.toSet()
+        val changed = after.any { it !in before }
+        return changed && (tabHits >= 2 || resultTitles >= 1)
+    }
+
     fun recentSubmitBarTapBlock(
         instruction: String,
         targetLabel: String,
@@ -8846,7 +8891,7 @@ object GeminiLiveProtocol {
         lastSubmittedText: String = "",
         bestCandidate: ElementSummary? = null,
     ): String? {
-        if (elapsedSinceSubmitMs !in 0..6000L) return null
+        if (elapsedSinceSubmitMs !in 0..30000L) return null
         val lower = instruction.lowercase()
         if (listOf(
                 "dobara search", "search again", "address bar", "url bar",

@@ -30,17 +30,14 @@ import com.mobilerun.portal.input.FreePilotKeyboardIME
 class GeminiLiveActivity : AppCompatActivity() {
 
     private lateinit var keyField: EditText
-    private lateinit var modelField: EditText
     private lateinit var statusView: TextView
     private lateinit var logView: TextView
-    private lateinit var showBoxesBox: CompoundButton
     private lateinit var echoGateBox: CompoundButton
     private lateinit var showCursorBox: CompoundButton
     private lateinit var silentModeBox: CompoundButton
     private var pulseAnimator: android.animation.ObjectAnimator? = null
     private val ringAnimators = mutableListOf<android.animation.ObjectAnimator>()
     private var orbPulseRunning = false
-    private val REQ_IMPORT_MEMORY = 4712
     private val permHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val permPoll = object : Runnable {
         override fun run() {
@@ -90,10 +87,8 @@ class GeminiLiveActivity : AppCompatActivity() {
         setContentView(R.layout.activity_gemini_live)
         CharacterStudio.verifyAndRestoreBranding(this)
         keyField = findViewById(R.id.gemini_api_key)
-        modelField = findViewById(R.id.gemini_live_model)
         statusView = findViewById(R.id.gemini_live_status)
         logView = findViewById(R.id.gemini_live_log)
-        showBoxesBox = findViewById(R.id.gemini_live_show_boxes)
         echoGateBox = findViewById(R.id.gemini_live_echo_gate)
         showCursorBox = findViewById(R.id.gemini_live_show_cursor)
         silentModeBox = findViewById(R.id.gemini_live_silent_mode)
@@ -115,40 +110,6 @@ class GeminiLiveActivity : AppCompatActivity() {
                 "Default model: gemini-live-1, limit par auto next 4-live",
             )
         }
-        modelField.setText(
-            prefs.getString(GeminiLiveService.KEY_MODEL, GeminiLiveProtocol.DEFAULT_MODEL),
-        )
-        val presetGroup = findViewById<RadioGroup>(R.id.gemini_live_model_presets)
-        fun reflectPreset(model: String) {
-            val id = when (model.trim()) {
-                GeminiLiveProtocol.MODEL_GEMINI_4_LIVE -> R.id.gemini_live_preset_4
-                GeminiLiveProtocol.MODEL_GEMINI_3_8_LIVE -> R.id.gemini_live_preset_3_8
-                GeminiLiveProtocol.MODEL_GEMINI_LIVE_1 -> R.id.gemini_live_preset_1
-                else -> -1
-            }
-            if (presetGroup.checkedRadioButtonId != id) {
-                if (id == -1) presetGroup.clearCheck() else presetGroup.check(id)
-            }
-        }
-        reflectPreset(modelField.text.toString())
-        presetGroup.setOnCheckedChangeListener { _, checkedId ->
-            val model = when (checkedId) {
-                R.id.gemini_live_preset_4 -> GeminiLiveProtocol.MODEL_GEMINI_4_LIVE
-                R.id.gemini_live_preset_3_8 -> GeminiLiveProtocol.MODEL_GEMINI_3_8_LIVE
-                R.id.gemini_live_preset_1 -> GeminiLiveProtocol.MODEL_GEMINI_LIVE_1
-                else -> null
-            }
-            if (model != null && modelField.text.toString() != model) {
-                modelField.setText(model)
-            }
-        }
-        modelField.addTextChangedListener(object : TextWatcher {
-            override fun afterTextChanged(e: Editable?) {
-                reflectPreset(e?.toString().orEmpty())
-            }
-            override fun beforeTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {}
-            override fun onTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {}
-        })
         val frameGroup = findViewById<RadioGroup>(R.id.gemini_live_frame_modes)
         frameGroup.check(
             when (
@@ -187,13 +148,6 @@ class GeminiLiveActivity : AppCompatActivity() {
                     )
                 }
             }
-        }
-        showBoxesBox.isChecked =
-            prefs.getBoolean(GeminiLiveService.KEY_SHOW_BOXES, false)
-        showBoxesBox.setOnCheckedChangeListener { _, checked ->
-            getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE).edit()
-                .putBoolean(GeminiLiveService.KEY_SHOW_BOXES, checked).apply()
-            notifyRunningConfig()
         }
         echoGateBox.isChecked =
             prefs.getBoolean(GeminiLiveService.KEY_ECHO_GATE, true)
@@ -330,10 +284,6 @@ class GeminiLiveActivity : AppCompatActivity() {
                     imm?.showInputMethodPicker()
                 }
             }
-        findViewById<Button>(R.id.btn_live_start).setOnClickListener { onStartClicked() }
-        findViewById<Button>(R.id.btn_live_stop).setOnClickListener {
-            stopLive()
-        }
         // Big mic orb = Start/Stop toggle, design reference jaisa.
         findViewById<android.widget.ImageButton>(R.id.btn_mic_orb)
             .setOnClickListener {
@@ -389,11 +339,6 @@ class GeminiLiveActivity : AppCompatActivity() {
                 }
             }
         }
-        findViewById<android.widget.ImageButton>(R.id.btn_header_settings)
-            .setOnClickListener {
-                selectNav(GeminiLiveProtocol.NavTab.MORE)
-                showScreen(GeminiLiveProtocol.NavTab.MORE)
-            }
         navTabs.forEach { (viewId, _, tab) ->
             findViewById<android.view.View>(viewId)?.apply {
                 isClickable = true
@@ -406,7 +351,6 @@ class GeminiLiveActivity : AppCompatActivity() {
         }
         selectNav(GeminiLiveProtocol.NavTab.HOME)
         showScreen(GeminiLiveProtocol.NavTab.HOME)
-        setupMemorySection()
         startEntranceAnimations()
     }
 
@@ -415,8 +359,7 @@ class GeminiLiveActivity : AppCompatActivity() {
         val sections = listOf(
             R.id.section_header, R.id.section_hero,
             R.id.section_permissions, R.id.section_api,
-            R.id.section_model, R.id.section_settings,
-            R.id.section_memory, R.id.section_log,
+            R.id.section_settings, R.id.section_log,
         )
         sections.forEachIndexed { i, id ->
             findViewById<android.view.View>(id)?.apply {
@@ -498,7 +441,6 @@ class GeminiLiveActivity : AppCompatActivity() {
         ringAnimators.forEach { if (it.isPaused) it.resume() else if (!it.isRunning) it.start() }
         pulseAnimator?.let { if (it.isPaused) it.resume() else if (!it.isRunning) it.start() }
         refreshPermStatus()
-        renderMemories()
         // Settings se wapas ate hi sahi status; service bind honay tak
         // 1s poll taake stale OFF na dikhe.
         permHandler.removeCallbacks(permPoll)
@@ -524,223 +466,6 @@ class GeminiLiveActivity : AppCompatActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) refreshPermStatus()
-    }
-
-    // ---- Learned Memory (Settings/More section) ----
-    private fun loadMemoriesUi(): List<GeminiLiveProtocol.LearnedMemory> =
-        GeminiLiveProtocol.decodeMemories(
-            getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE)
-                .getString(GeminiLiveService.KEY_LEARNED_MEMORY, null),
-        )
-
-    private fun storeMemoriesUi(
-        memories: List<GeminiLiveProtocol.LearnedMemory>,
-    ) {
-        getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE)
-            .edit().putString(
-                GeminiLiveService.KEY_LEARNED_MEMORY,
-                GeminiLiveProtocol.encodeMemories(memories),
-            ).apply()
-        renderMemories()
-    }
-
-    private fun setupMemorySection() {
-        findViewById<Button>(R.id.btn_memory_export)?.setOnClickListener {
-            val memories = loadMemoriesUi()
-            val md = GeminiLiveProtocol.memoriesToMarkdown(memories)
-            val json = GeminiLiveProtocol.encodeMemories(memories)
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(
-                    Intent.EXTRA_SUBJECT,
-                    "FreePilot Live Memory (.md + .json)",
-                )
-                putExtra(
-                    Intent.EXTRA_TEXT,
-                    md + "\n\n<!-- JSON backup -->\n" + json,
-                )
-            }
-            runCatching {
-                startActivity(Intent.createChooser(send, "Memory export karo"))
-            }.onFailure {
-                Toast.makeText(this, "Export share app nahi mili", Toast.LENGTH_SHORT).show()
-            }
-        }
-        findViewById<Button>(R.id.btn_memory_import)?.setOnClickListener {
-            val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-            }
-            @Suppress("DEPRECATION")
-            runCatching {
-                startActivityForResult(pick, REQ_IMPORT_MEMORY)
-            }.onFailure {
-                Toast.makeText(this, "File picker nahi khul saka", Toast.LENGTH_SHORT).show()
-            }
-        }
-        renderMemories()
-    }
-
-    private fun renderMemories() {
-        val container = findViewById<android.widget.LinearLayout>(
-            R.id.gemini_live_memory_list,
-        ) ?: return
-        val memories = loadMemoriesUi()
-        findViewById<TextView>(R.id.gemini_live_memory_count)?.text =
-            "Seekhi hui yaadein: ${memories.size} / " +
-                "${GeminiLiveProtocol.MAX_MEMORIES}"
-        container.removeAllViews()
-        if (memories.isEmpty()) {
-            container.addView(TextView(this).apply {
-                text = "Abhi koi memory nahi. Kaam success hoga to " +
-                    "khud seekh kar yahan save karega."
-                setTextColor(0xFF8FA3B8.toInt())
-                textSize = 12f
-            })
-            return
-        }
-        memories.forEach { memory ->
-            val row = android.widget.LinearLayout(this).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                setPadding(0, 6, 0, 6)
-            }
-            row.addView(TextView(this).apply {
-                text = "${memory.key}: ${memory.detail} " +
-                    "(x${memory.successCount})"
-                setTextColor(0xFFD9F2EC.toInt())
-                textSize = 12f
-                layoutParams = android.widget.LinearLayout.LayoutParams(
-                    0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
-                    1f,
-                )
-            })
-            row.addView(Button(this).apply {
-                text = "Edit"
-                setOnClickListener { editMemoryDialog(memory) }
-            })
-            row.addView(Button(this).apply {
-                text = "Delete"
-                setOnClickListener {
-                    storeMemoriesUi(
-                        GeminiLiveProtocol.forgetMemory(
-                            loadMemoriesUi(), memory.key,
-                        ),
-                    )
-                    Toast.makeText(
-                        this@GeminiLiveActivity, "Memory delete ho gayi",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
-            })
-            container.addView(row)
-        }
-    }
-
-    private fun editMemoryDialog(memory: GeminiLiveProtocol.LearnedMemory) {
-        val keyField = EditText(this).apply { setText(memory.key) }
-        val detailField = EditText(this).apply { setText(memory.detail) }
-        val box = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            setPadding(40, 20, 40, 10)
-            addView(keyField)
-            addView(detailField)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Memory edit karo")
-            .setView(box)
-            .setPositiveButton("Save") { _, _ ->
-                val k = keyField.text.toString().trim()
-                val d = detailField.text.toString().trim()
-                if (k.isEmpty() || d.isEmpty()) {
-                    Toast.makeText(
-                        this, "Key aur detail dono zaroori hain",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                } else {
-                    val rest = GeminiLiveProtocol.forgetMemory(
-                        loadMemoriesUi(), memory.key,
-                    )
-                    val updated = GeminiLiveProtocol.upsertMemory(
-                        rest, k, d, System.currentTimeMillis(),
-                    )
-                    if (updated == null) {
-                        Toast.makeText(
-                            this, "Private data save nahi hota",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    } else {
-                        storeMemoriesUi(updated)
-                    }
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun handleMemoryImport(
-        requestCode: Int, resultCode: Int, data: Intent?,
-    ) {
-        if (requestCode != REQ_IMPORT_MEMORY ||
-            resultCode != Activity.RESULT_OK
-        ) {
-            return
-        }
-        val uri = data?.data ?: return
-        Thread({
-            val maxBytes = 2 * 1024 * 1024
-            val text = runCatching {
-                contentResolver.openInputStream(uri)?.use { input ->
-                    val buf = ByteArray(maxBytes + 1)
-                    var total = 0
-                    while (total < buf.size) {
-                        val n = input.read(buf, total, buf.size - total)
-                        if (n <= 0) break
-                        total += n
-                    }
-                    if (total > maxBytes) null else String(buf, 0, total, Charsets.UTF_8)
-                }
-            }.getOrNull()
-            val imported = GeminiLiveProtocol.parseMemoryImport(text)
-                .filter {
-                    !GeminiLiveProtocol.containsPrivateData(it.key) &&
-                        !GeminiLiveProtocol.containsPrivateData(it.detail)
-                }
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                if (text == null) {
-                    Toast.makeText(
-                        this, "Import fail: file 2MB se bari hai ya parhi nahi gayi",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                    return@runOnUiThread
-                }
-                if (imported.isEmpty()) {
-                    Toast.makeText(
-                        this, "Import fail: sahi memory JSON nahi mila",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                    return@runOnUiThread
-                }
-                var merged = loadMemoriesUi()
-                var savedCount = 0
-                imported.forEach { entry ->
-                    val next = GeminiLiveProtocol.upsertMemory(
-                        merged, entry.key, entry.detail,
-                        System.currentTimeMillis(),
-                    )
-                    if (next != null) {
-                        merged = next
-                        savedCount++
-                    }
-                }
-                storeMemoriesUi(merged)
-                Toast.makeText(
-                    this, "$savedCount yaadein import ho gayin",
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
-        }, "MemoryImport").apply { isDaemon = true }.start()
     }
 
     private fun stopLive() {
@@ -784,20 +509,17 @@ class GeminiLiveActivity : AppCompatActivity() {
             GeminiLiveProtocol.NavTab.TASKS ->
                 setOf(R.id.section_header, R.id.section_log)
             GeminiLiveProtocol.NavTab.HISTORY -> setOf(
-                R.id.section_header, R.id.section_memory,
-                R.id.section_log,
+                R.id.section_header, R.id.section_log,
             )
             GeminiLiveProtocol.NavTab.MORE -> setOf(
                 R.id.section_header, R.id.section_permissions,
-                R.id.section_api, R.id.section_model,
-                R.id.section_settings, R.id.section_memory,
+                R.id.section_api, R.id.section_settings,
             )
         }
         listOf(
             R.id.section_header, R.id.section_hero,
             R.id.section_permissions, R.id.section_api,
-            R.id.section_model, R.id.section_settings,
-            R.id.section_memory, R.id.section_log,
+            R.id.section_settings, R.id.section_log,
         ).forEach { id ->
             findViewById<android.view.View>(id)?.visibility =
                 if (id in visible) {
@@ -806,6 +528,14 @@ class GeminiLiveActivity : AppCompatActivity() {
                     android.view.View.GONE
                 }
         }
+        // Character picker sirf More screen par.
+        findViewById<android.view.ViewGroup>(android.R.id.content)
+            ?.findViewWithTag<android.view.View>("fp_character_card")
+            ?.visibility = if (tab == GeminiLiveProtocol.NavTab.MORE) {
+                android.view.View.VISIBLE
+            } else {
+                android.view.View.GONE
+            }
         findViewById<android.widget.ScrollView>(
             R.id.gemini_live_scroll,
         )?.scrollTo(0, 0)
@@ -883,13 +613,13 @@ class GeminiLiveActivity : AppCompatActivity() {
         }
         getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE).edit()
             .putString(GeminiLiveService.KEY_API_KEY, key)
-            .putBoolean(GeminiLiveService.KEY_SHOW_BOXES, showBoxesBox.isChecked)
+            .putBoolean(GeminiLiveService.KEY_SHOW_BOXES, false)
             .putBoolean(GeminiLiveService.KEY_ECHO_GATE, echoGateBox.isChecked)
             .putBoolean(GeminiLiveService.KEY_SHOW_CURSOR, showCursorBox.isChecked)
             .putBoolean(GeminiLiveService.KEY_SILENT_MODE, silentModeBox.isChecked)
             .putString(
                 GeminiLiveService.KEY_MODEL,
-                modelField.text.toString().trim().ifEmpty { GeminiLiveProtocol.DEFAULT_MODEL },
+                GeminiLiveProtocol.DEFAULT_MODEL,
             )
             .apply()
         return true
@@ -1019,10 +749,6 @@ class GeminiLiveActivity : AppCompatActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (CharacterStudio.handlePickResult(this, requestCode, resultCode, data)) return
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_IMPORT_MEMORY) {
-            handleMemoryImport(requestCode, resultCode, data)
-            return
-        }
         if (requestCode != REQ_PROJECTION) return
         if (resultCode != Activity.RESULT_OK || data == null) {
             Toast.makeText(this, "Screen recording permission nahi mili",

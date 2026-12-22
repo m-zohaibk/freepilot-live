@@ -72,14 +72,6 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <ImageButton
-                    android:id="@+id/btn_header_settings"
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
-                    android:background="@drawable/fp_pill_dark"
-                    android:contentDescription="Settings"
-                    android:padding="12dp"
-                    android:src="@drawable/fp_ic_gear" />
             </LinearLayout>
 
             <!-- Hero orb -->
@@ -90,6 +82,13 @@
                 android:layout_marginTop="22dp"
                 android:gravity="center"
                 android:orientation="vertical">
+
+                <ImageView
+                    android:layout_width="match_parent"
+                    android:layout_height="190dp"
+                    android:contentDescription="FreePilot Live characters"
+                    android:scaleType="centerCrop"
+                    android:src="@drawable/fp_hero_art" />
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -172,31 +171,7 @@
                     android:layout_marginTop="18dp"
                     android:orientation="horizontal">
 
-                    <Button
-                        android:id="@+id/btn_live_start"
-                        android:layout_width="0dp"
-                        android:layout_height="60dp"
-                        android:layout_marginEnd="8dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/fp_btn_gradient"
-                        android:elevation="8dp"
-                        android:text="▶  Start Live"
-                        android:textColor="#FFFFFF"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
 
-                    <Button
-                        android:id="@+id/btn_live_stop"
-                        android:layout_width="0dp"
-                        android:layout_height="60dp"
-                        android:layout_marginStart="8dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/fp_pill_dark"
-                        android:elevation="6dp"
-                        android:text="■  Stop"
-                        android:textColor="#FFFFFF"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
 
@@ -370,81 +345,6 @@
                     android:textSize="12sp" />
             </LinearLayout>
 
-            <!-- Model -->
-            <LinearLayout
-                android:id="@+id/section_model"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:background="@drawable/fp_card"
-                android:elevation="4dp"
-                android:orientation="vertical"
-                android:padding="18dp">
-
-                <TextView
-                    android:id="@+id/gemini_live_best_way"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="Model"
-                    android:textColor="#FFFFFF"
-                    android:textSize="17sp"
-                    android:textStyle="bold" />
-
-                <RadioGroup
-                    android:id="@+id/gemini_live_model_presets"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:orientation="vertical">
-
-                    <RadioButton
-                        android:id="@+id/gemini_live_preset_4"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="8dp"
-                        android:background="@drawable/fp_chip"
-                        android:button="@null"
-                        android:padding="14dp"
-                        android:text="Gemini 4 Live  ★ Best • Free Unlimited"
-                        android:textColor="#FFFFFF"
-                        android:textStyle="bold" />
-
-                    <RadioButton
-                        android:id="@+id/gemini_live_preset_3_8"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="8dp"
-                        android:background="@drawable/fp_chip"
-                        android:button="@null"
-                        android:padding="14dp"
-                        android:text="Gemini 3.8 Live  •  Free Unlimited"
-                        android:textColor="#FFFFFF" />
-
-                    <RadioButton
-                        android:id="@+id/gemini_live_preset_1"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:background="@drawable/fp_chip"
-                        android:button="@null"
-                        android:padding="14dp"
-                        android:text="Gemini Live 1  •  20/day free"
-                        android:textColor="#FFFFFF" />
-                </RadioGroup>
-
-                <EditText
-                    android:id="@+id/gemini_live_model"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/fp_input"
-                    android:hint="Custom model"
-                    android:inputType="text"
-                    android:padding="14dp"
-                    android:text="gemini-4-live"
-                    android:textColor="#FFFFFF"
-                    android:textColorHint="#A08B7C" />
-            </LinearLayout>
-
             <!-- Settings -->
             <LinearLayout
                 android:id="@+id/section_settings"
@@ -598,75 +498,6 @@
                     android:text="Echo protection"
                     android:textColor="#FFF6EC" />
 
-                <Switch
-                    android:id="@+id/gemini_live_show_boxes"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="Show screen boxes"
-                    android:textColor="#FFF6EC" />
-            </LinearLayout>
-
-            <!-- Memory -->
-            <LinearLayout
-                android:id="@+id/section_memory"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:background="@drawable/fp_card"
-                android:elevation="4dp"
-                android:orientation="vertical"
-                android:padding="18dp">
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="Memory"
-                    android:textColor="#FFFFFF"
-                    android:textSize="17sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/gemini_live_memory_count"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="Saved items: 0"
-                    android:textColor="#B8A696"
-                    android:textSize="12sp" />
-
-                <LinearLayout
-                    android:id="@+id/gemini_live_memory_list"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:orientation="vertical" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:orientation="horizontal">
-
-                    <Button
-                        android:id="@+id/btn_memory_export"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:background="@drawable/fp_chip"
-                        android:text="Export"
-                        android:textColor="#FFFFFF" />
-
-                    <Button
-                        android:id="@+id/btn_memory_import"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/fp_chip"
-                        android:text="Import"
-                        android:textColor="#FFFFFF" />
-                </LinearLayout>
             </LinearLayout>
 
             <!-- Log -->

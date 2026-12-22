@@ -87,10 +87,17 @@ class FreePilotKeyboardIME : InputMethodService() {
         super.onDestroy()
     }
 
+    @Volatile var fieldImeActionId: Int = 0
+        private set
+
     override fun onStartInput(
         attribute: android.view.inputmethod.EditorInfo?,
         restarting: Boolean,
     ) {
+        fieldImeActionId = attribute?.let {
+            it.imeOptions and android.view.inputmethod.EditorInfo.IME_MASK_ACTION
+        } ?: 0
+        if (fieldImeActionId == 0) fieldImeActionId = attribute?.actionId ?: 0
         inputGeneration++
         super.onStartInput(attribute, restarting)
     }
@@ -175,9 +182,29 @@ class FreePilotKeyboardIME : InputMethodService() {
     /** Execute an IME editor action (search/go/done/send/next) directly on the active field. */
     fun performEditorAction(actionId: Int): Boolean {
         val ic = currentInputConnection ?: return false
-        return runCatching { ic.performEditorAction(actionId) }
+        // Field ka apna action (TikTok Search) pehle, manga gaya baad mein.
+        val effective = if (fieldImeActionId != 0 &&
+            actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+        ) fieldImeActionId else actionId
+        return runCatching { ic.performEditorAction(effective) }
             .onFailure { Log.w(TAG, "IME editor action $actionId fail", it) }
             .getOrDefault(false)
+    }
+
+    /** Hardware ENTER key event, kuch apps sirf yehi sunti hain. */
+    fun sendEnterKey(): Boolean {
+        val ic = currentInputConnection ?: return false
+        return runCatching {
+            val down = android.view.KeyEvent(
+                android.view.KeyEvent.ACTION_DOWN,
+                android.view.KeyEvent.KEYCODE_ENTER,
+            )
+            val up = android.view.KeyEvent(
+                android.view.KeyEvent.ACTION_UP,
+                android.view.KeyEvent.KEYCODE_ENTER,
+            )
+            ic.sendKeyEvent(down) && ic.sendKeyEvent(up)
+        }.getOrDefault(false)
     }
 
     /**

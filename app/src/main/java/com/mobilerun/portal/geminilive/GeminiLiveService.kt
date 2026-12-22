@@ -4389,7 +4389,12 @@ class GeminiLiveService : Service() {
                         System.currentTimeMillis() -
                             (playAttemptedAt[key] ?: 0L) <= 60000
                     } ?: false
-                    if (!candidateAttempted) {
+                    val tappedIsBar = GeminiLiveProtocol.isSearchBarElement(
+                        tapped.label,
+                        tapped.node.nodeInfo.viewIdResourceName,
+                        tapped.node.nodeInfo.isEditable,
+                    ) || tapped.label.equals(playSearchQuery, true)
+                    if (!candidateAttempted || tappedIsBar) {
                         GeminiLiveProtocol.playTapRedirect(
                             taskInstruction.ifBlank {
                                 lastUserInstruction
@@ -4732,6 +4737,48 @@ class GeminiLiveService : Service() {
                     }
                 }
             }
+            // recentSubmitBarTapBlock asal mein call karo (pehle
+            // bana hua tha, call nahi hota tha: YouTube bar dobara
+            // khul kar atak jata tha).
+            if (name in setOf("tap_element", "tap_by_label", "tap")) {
+                val submitAt = maxOf(lastEnterAtMs, playSearchSubmittedAtMs)
+                val submittedText = lastEnterText.ifBlank { playSearchQuery }
+                val el = snapOnce.firstOrNull {
+                    it.index == args.optInt("index", -1)
+                } ?: GeminiLiveProtocol.resolveLabel(
+                    args.optString("label"), summaries(snapOnce),
+                )?.let { s -> snapOnce.firstOrNull { it.index == s.index } }
+                val argLabel = args.optString("label")
+                    .ifBlank { args.optString("expect") }
+                val barEl = el ?: snapOnce.firstOrNull {
+                    it.node.nodeInfo.isEditable &&
+                        (it.label.equals(submittedText, true) ||
+                            GeminiLiveProtocol.isSearchBarElement(
+                                it.label,
+                                it.node.nodeInfo.viewIdResourceName,
+                                true,
+                            ))
+                }
+                if (submitAt > 0 && barEl != null &&
+                    (el != null || argLabel.equals(submittedText, true) ||
+                        argLabel.equals("search", true))
+                ) {
+                    GeminiLiveProtocol.recentSubmitBarTapBlock(
+                        taskInstruction.ifBlank { lastUserInstruction },
+                        barEl.label,
+                        barEl.node.nodeInfo.viewIdResourceName,
+                        barEl.node.nodeInfo.isEditable,
+                        System.currentTimeMillis() - submitAt,
+                        submittedText,
+                        GeminiLiveProtocol.pickPlayResult(
+                            summaries(snapOnce), submittedText,
+                        ),
+                    )?.let { block ->
+                        GeminiLiveLog.log("Search bar guard: $block")
+                        return block + deterministicPlayAfterSearch("", false)
+                    }
+                }
+            }
             // Search submit ke foran baad URL/search bar par tap
             // wahi second mein purana chakkar hai: roko, results
             // ka wait / deterministic play khud hoga.
@@ -4769,7 +4816,7 @@ class GeminiLiveService : Service() {
                 } else null
                 val sinceEnter = System.currentTimeMillis() - lastEnterAtMs
                 if (tappedEl != null && lastEnterAtMs > 0 &&
-                    sinceEnter in 0..12000 &&
+                    sinceEnter in 0..30000 &&
                     (tappedEl.node.nodeInfo.isEditable ||
                         GeminiLiveProtocol.isUrlOrSearchBarTap(
                             tappedEl.label,
@@ -6698,7 +6745,10 @@ class GeminiLiveService : Service() {
         }
         val autoSubmit = GeminiLiveProtocol.shouldAutoSubmit(
             submitArg, fieldLabel, node.viewIdResourceName,
-        )
+        ) || (GeminiLiveProtocol.isVerifiedSearchApp(currentPackage()) &&
+            GeminiLiveProtocol.isSearchField(
+                fieldLabel, node.viewIdResourceName,
+            ))
         if (!autoSubmit) {
             // Calculator mein expression paste/type ho to = khud
             // dabao, warna hal nahi hota.
@@ -7260,15 +7310,15 @@ class GeminiLiveService : Service() {
             "next" -> EditorInfo.IME_ACTION_NEXT
             else -> EditorInfo.IME_ACTION_SEARCH
         }
-        val focused = runCatching {
+        fun focusedNode(): AccessibilityNodeInfo? = runCatching {
             MobilerunAccessibilityService.getInstance()
                 ?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         }.getOrNull()
-        val focusedText = if (focused != null && !focused.isShowingHintText) {
-            focused.text?.toString()?.trim()
-        } else {
-            null
-        }
+        val focused0 = focusedNode()
+        val focusedText = if (focused0 != null && !focused0.isShowingHintText) {
+            focused0.text?.toString()?.trim()
+        } else null
+        runCatching { focused0?.recycle() }
         val textToSubmit = expectedText?.trim()?.takeIf { it.isNotEmpty() }
             ?: focusedText.orEmpty()
         val now = System.currentTimeMillis()
@@ -7279,65 +7329,110 @@ class GeminiLiveService : Service() {
                 lastEnterText, textToSubmit, now - lastEnterAtMs,
             )
         ) {
-            runCatching { focused?.recycle() }
             GeminiLiveLog.log("Press enter blocked (duplicate submit): '$textToSubmit'")
             return "already submitted '$textToSubmit' — dobara press_enter mat karo, " +
                 "screen/results par agla step dekho."
         }
+        val isSearch = normalized == "search" || normalized == "go"
+        val verifiedApp = GeminiLiveProtocol.isVerifiedSearchApp(currentPackage())
+        val beforeLabels = runCatching {
+            captureSnapshotFresh().map { it.label }
+        }.getOrDefault(emptyList())
         val before = screenHash()
-        var method: String? = null
-        try {
+
+        // Verified submit chain, dono keyboards par: FreePilot IME
+        // ho ya user ka apna, har qadam ke baad results verify.
+        // Enter dabna hi kaafi nahi (TikTok ignore kar deta tha aur
+        // duplicate guard retry bhi band kar deta tha).
+        val attempts = mutableListOf<Pair<String, () -> Boolean>>()
+        attempts += "freepilot-ime-$normalized" to {
             val ime = FreePilotKeyboardIME.getInstance()
-            if (ime != null && ime.hasInputConnection() && ime.performEditorAction(actionId)) {
-                method = "freepilot-ime-$normalized"
+            ime != null && ime.hasInputConnection() &&
+                ime.performEditorAction(actionId)
+        }
+        if (isSearch) {
+            attempts += "ime-enter-key" to {
+                FreePilotKeyboardIME.getInstance()?.sendEnterKey() == true
             }
-            if (method == null && Build.VERSION.SDK_INT >= 30 && focused != null) {
-                if (runCatching {
-                        focused.performAction(
-                            AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id,
+            attempts += "ime-enter-action" to {
+                if (Build.VERSION.SDK_INT < 30) false else {
+                    val f = focusedNode()
+                    val ok = f != null && runCatching {
+                        f.performAction(
+                            AccessibilityNodeInfo.AccessibilityAction
+                                .ACTION_IME_ENTER.id,
                         )
                     }.getOrDefault(false)
-                ) {
-                    method = "ime-enter"
+                    runCatching { f?.recycle() }
+                    ok
                 }
             }
-        } finally {
-            runCatching { focused?.recycle() }
-        }
-        if (method == null && normalized == "search") {
-            val btn = captureSnapshotFresh().firstOrNull { el ->
-                val v = (el.node.nodeInfo.viewIdResourceName ?: "").lowercase()
-                val l = el.label.trim().lowercase()
-                !el.node.nodeInfo.isEditable &&
-                    el.node.nodeInfo.isClickable &&
-                    el.node.nodeInfo.isEnabled &&
-                    (l == "search" || l == "enter" ||
-                        v.contains("search_button") ||
-                        v.contains("search_icon") ||
-                        v.endsWith(":id/search"))
-            }
-            if (btn != null && !GeminiLiveProtocol.isToolFailureOrBlock(
+            attempts += "search-button-tap" to {
+                val btn = captureSnapshotFresh().firstOrNull { el ->
+                    val v = (el.node.nodeInfo.viewIdResourceName ?: "")
+                        .lowercase()
+                    val l = el.label.trim().lowercase()
+                    !el.node.nodeInfo.isEditable &&
+                        el.node.nodeInfo.isClickable &&
+                        el.node.nodeInfo.isEnabled &&
+                        (l == "search" || l == "enter" ||
+                            l.startsWith("search ") ||
+                            v.contains("search_button") ||
+                            v.contains("search_icon") ||
+                            v.endsWith(":id/search"))
+                }
+                btn != null && !GeminiLiveProtocol.isToolFailureOrBlock(
                     performTap(btn, false, "Press enter fallback"),
                 )
-            ) {
-                method = "search-button-tap"
             }
         }
-        val changed = waitForScreenChange(before, 450)
-        if (method != null) {
+        var method: String? = null
+        var verified = false
+        for ((name, attempt) in attempts) {
+            val dispatched = runCatching { attempt() }.getOrDefault(false)
+            if (!dispatched) continue
+            if (method == null) method = name
+            if (!isSearch) { verified = true; method = name; break }
+            // Results settle ka mauqa do, phir verify.
+            val deadline = System.currentTimeMillis() + 1400
+            while (System.currentTimeMillis() < deadline) {
+                Thread.sleep(250)
+                val after = runCatching {
+                    captureSnapshotFresh().map { it.label }
+                }.getOrDefault(emptyList())
+                if (GeminiLiveProtocol.searchResultsVerified(
+                        beforeLabels, after, textToSubmit,
+                    )
+                ) { verified = true; break }
+                if (!verifiedApp && screenHash() != before &&
+                    after != beforeLabels
+                ) { verified = true; break }
+            }
+            GeminiLiveLog.log(
+                "Search submit attempt $name verified=$verified " +
+                    "pkg=${currentPackage()}",
+            )
+            if (verified) { method = name; break }
+        }
+        val changed = screenHash() != before
+        if (verified) {
             if (textToSubmit.isNotBlank()) lastEnterText = textToSubmit
             lastEnterAtMs = System.currentTimeMillis()
-            if (normalized == "search" || normalized == "go") {
-                waitSearchSettle(lastEnterText)
-            }
+            if (isSearch) waitSearchSettle(lastEnterText)
         }
         GeminiLiveLog.log(
-            "Press enter ($normalized) method=${method ?: "fail"} screenChanged=$changed",
+            "Press enter ($normalized) method=${method ?: "fail"} " +
+                "verified=$verified screenChanged=$changed",
         )
-        return if (method != null) {
-            "enter pressed via $method (screenChanged=$changed)"
-        } else {
-            "enter fail: focused field nahi mila ya keyboard action support nahi"
+        return when {
+            verified -> "enter pressed via $method, search verified " +
+                "(screenChanged=$changed)"
+            method != null -> "SEARCH VERIFY NAHI HUA: enter bheja " +
+                "($method) lekin results nahi aye. Submit record " +
+                "nahi kiya, dobara press_enter ya screen wala " +
+                "Search button tap karo, query dobara type mat karo."
+            else -> "enter fail: focused field nahi mila ya keyboard " +
+                "action support nahi"
         }
     }
 

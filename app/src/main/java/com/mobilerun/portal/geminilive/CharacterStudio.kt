@@ -115,7 +115,11 @@ object CharacterStudio {
         val scroll = root.getChildAt(0) as? ViewGroup ?: return
         // Insert studio card into the main scrolling column when possible.
         val column = findColumn(scroll) ?: return
-        column.addView(buildCard(activity, apiKeyProvider), 2.coerceAtMost(column.childCount))
+        val card = buildCard(activity, apiKeyProvider)
+        // Character sirf More screen par, har screen par nahi.
+        card.tag = "fp_character_card"
+        card.visibility = View.GONE
+        column.addView(card, 2.coerceAtMost(column.childCount))
         attachSettingsExtras(activity)
         val prefs = activity.getSharedPreferences(GeminiLiveService.PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_ONBOARDED, false)) {
@@ -154,10 +158,10 @@ object CharacterStudio {
             ).apply { topMargin = 28 }
         }
         card.addView(ImageView(ctx).apply {
-            setImageResource(R.drawable.fp_logo_art)
-            layoutParams = LinearLayout.LayoutParams(150, 150).apply { gravity = Gravity.CENTER }
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "FreePilot Live logo"
+            setImageResource(R.drawable.fp_hero_art)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 420).apply { gravity = Gravity.CENTER }
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            contentDescription = "FreePilot Live characters"
         })
         card.addView(text(ctx, "Choose your pilot", 20f, 0xff191919 .toInt(), true))
         card.addView(text(ctx, "Pick a cute cursor pet, or upload your own picture.", 13f, 0xff5a5a5a .toInt()))

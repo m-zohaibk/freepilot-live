@@ -5380,7 +5380,7 @@ class GeminiLiveProtocolTest {
                 targetLabel = "surah rehman",
                 targetViewId = "com.google.android.youtube:id/search_edit_text",
                 targetEditable = true,
-                elapsedSinceSubmitMs = 7500L,
+                elapsedSinceSubmitMs = 31000L,
                 lastSubmittedText = "surah rehman",
             ),
         )
@@ -5760,5 +5760,35 @@ class GeminiLiveProtocolTest {
         org.junit.Assert.assertEquals(7, CharacterStudio.PETS.size)
         org.junit.Assert.assertEquals("Created by Zohaib", CharacterStudio.brand())
         org.junit.Assert.assertEquals("pilot", CharacterStudio.PETS[0].id)
+    }
+
+    @Test fun searchSubmitVerifiedAurBarGuard() {
+        // TikTok: sirf naam likha, suggestion list = submit NAHI.
+        assertTrue(!GeminiLiveProtocol.searchResultsVerified(
+            listOf("dil ibadat", "Search"),
+            listOf("dil ibadat", "dil ibadat song", "Search"),
+            "dil ibadat"))
+        // Results tabs aa gaye = submit verified.
+        assertTrue(GeminiLiveProtocol.searchResultsVerified(
+            listOf("dil ibadat", "Search"),
+            listOf("Top", "Users", "Videos", "Sounds",
+                "Dil Ibadat Tere Paas Official Video"),
+            "dil ibadat"))
+        // YouTube results title = verified.
+        assertTrue(GeminiLiveProtocol.searchResultsVerified(
+            listOf("lofi", "Search"),
+            listOf("All", "Videos", "Shorts",
+                "lofi hip hop radio beats to relax study"),
+            "lofi"))
+        assertTrue(GeminiLiveProtocol.isVerifiedSearchApp(
+            "com.zhiliaoapp.musically"))
+        assertTrue(GeminiLiveProtocol.isVerifiedSearchApp(
+            "com.google.android.youtube"))
+        // Search bar dobara tap 20s baad bhi roka (pehle 6s tha).
+        assertTrue(GeminiLiveProtocol.recentSubmitBarTapBlock(
+            "play lofi", "lofi", "com.google.android.youtube:id/search_edit",
+            true, 20_000, "lofi") != null)
+        assertTrue(GeminiLiveProtocol.isSearchBarElement(
+            "lofi", "id/search_query_text", true))
     }
 }
