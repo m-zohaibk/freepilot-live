@@ -339,6 +339,18 @@ object GeminiLiveProtocol {
             ),
             fn("open_notifications", "Open the notification shade.", JSONObject(), emptyList()),
             fn("open_quick_settings", "Open Quick Settings tiles.", JSONObject(), emptyList()),
+            fn(
+                "toggle_quick_setting",
+                "Mobile data / Bluetooth / Airplane mode / Wi-Fi on ya off " +
+                    "karne ka EK tool. tile=mobile_data|bluetooth|airplane|wifi, " +
+                    "on=true/false. Code Quick Settings khol kar EXACT label " +
+                    "wala tile tap karke state verify karta hai. Data bola ho " +
+                    "to Bluetooth/Wi-Fi kabhi nahi, icon guess kabhi nahi.",
+                JSONObject()
+                    .put("tile", prop("STRING", "mobile_data, bluetooth, airplane, wifi"))
+                    .put("on", prop("BOOLEAN", "true=on, false=off")),
+                listOf("tile", "on"),
+            ),
             fn("press_recents", "Open the recent apps screen.", JSONObject(), emptyList()),
             fn(
                 "press_power",
@@ -971,12 +983,15 @@ object GeminiLiveProtocol {
             "size set karke canvas par drag strokes, galti undo. " +
             "Painting app ke andar drawing aur screen overlay draw_text " +
             "alag: screen par likho=draw_text, painting app=app andar.",
-        listOf("settings", "wifi", "bluetooth", "brightness", "wallpaper", "ringtone") to
-            "KB SETTINGS: open_settings section use karo (wifi/bluetooth/" +
-            "display/sound/wallpaper/battery/apps). Toggle state dekh " +
-            "kar badlo, value verify karo sirf slider kholna kaafi nahi. " +
-            "Factory reset/data delete confirm gate. Har brand Settings " +
-            "thoda alag, screen parh kar chalo.",
+        listOf("settings", "wifi", "bluetooth", "brightness", "wallpaper", "ringtone", "data", "airplane") to
+            "KB SETTINGS + QUICK SETTINGS: Mobile data/Data connection, " +
+            "Bluetooth, Airplane mode, Wi-Fi on/off = toggle_quick_setting " +
+            "tool EK call, khud tile guess-tap kabhi nahi. Exact labels: " +
+            "'Mobile data' alag hai, 'Wi-Fi' alag, 'Bluetooth' alag, " +
+            "'Airplane mode' alag, 'Internet' tile dono mila hua hai wo " +
+            "Mobile data nahi. Data bola ho to Bluetooth on karna galti " +
+            "hai. Baqi Settings open_settings section se, toggle state " +
+            "verify karo. Factory reset/data delete confirm gate.",
         listOf("download", "file", "folder", "pdf", "document", "link se", "video save", "gana save", "mp3", "mp4") to
             "KB DOWNLOAD PLAYBOOK (FORAN SHURU KARO, inkaar kabhi nahi): " +
             "1) Purani fixed memory par mat atko; fresh kaam tezi se shuru karo. " +
@@ -2155,6 +2170,10 @@ object GeminiLiveProtocol {
                 "search_history", "query_builder",
             ).any { vid.contains(it) }
             !isSearchSuggestion &&
+                !e.label.trim().lowercase().let {
+                    it.startsWith("go to channel") ||
+                        it.startsWith("subscribe")
+                } &&
                 e.enabled && e.label.length >= 4 && !e.editable &&
                 (e.clickable || (e.rect?.let {
                     it.right - it.left >= 300 &&
@@ -2191,10 +2210,28 @@ object GeminiLiveProtocol {
                         !it.first.label.trim().equals(phrase, true)
                 }
             }
-        }.sortedWith(compareByDescending<Pair<ElementSummary, Int>> {
-                it.second
-            }.thenBy { it.first.rect?.top ?: it.first.index }
-                .thenBy { it.first.index })
+        }.sortedWith(
+            // Pehli video hi original hoti hai: bar ke neeche
+            // sab se upar wala matching result pehle, score sirf
+            // tie-break. Pehle score position se upar tha, is liye
+            // "Official" wali dusri video pehli ko hara deti thi.
+            // Sirf saaf kharab (status/remix/short) peeche jata hai.
+            compareBy<Pair<ElementSummary, Int>> {
+                val h = it.first.label.lowercase()
+                val dur = DURATION_RX.find(it.first.label)
+                val secs = dur?.let { d ->
+                    (d.groupValues[1].toIntOrNull() ?: 0) * 3600 +
+                        d.groupValues[2].toInt() * 60 +
+                        d.groupValues[3].toInt()
+                }
+                if (PLAY_DEMOTE_WORDS_RX.containsMatchIn(h) ||
+                    h.contains("status") ||
+                    (secs != null && secs in 1 until 75)
+                ) 1 else 0
+            }.thenBy { it.first.rect?.top ?: Int.MAX_VALUE }
+                .thenByDescending { it.second }
+                .thenBy { it.first.index },
+        )
             .distinctBy { it.first.label.lowercase().trim() }
             .take(limit.coerceAtLeast(1))
             .map { it.first }
@@ -6994,6 +7031,132 @@ object GeminiLiveProtocol {
         val l = label.trim().lowercase()
         return l.contains("quick share") || l == "nearby" ||
             l.contains("nearby share")
+    }
+
+    /**
+     * Quick Share tap kab rokna hai. Pehle ye guard sirf browser
+     * package ke andar tha, YouTube app ki share sheet mein chalta
+     * hi nahi tha, is liye model Quick Share dabakar atak jata tha.
+     * Ab: user ne khud Quick Share/Nearby na manga ho, aur task
+     * copy/link/download/share ka ho ya sheet mein Copy link maujood
+     * ho, to redirect exact Copy link par.
+     */
+    fun quickShareRedirect(
+        task: String, tappedLabel: String, labels: List<String>,
+    ): Boolean {
+        if (!isQuickShareLabel(tappedLabel)) return false
+        val t = task.lowercase()
+        if (t.contains("quick share") || t.contains("nearby")) {
+            return false
+        }
+        val copyTask = listOf(
+            "copy", "link", "download", "share", "bhej",
+        ).any { t.contains(it) }
+        return copyTask || labels.any { isCopyLinkLabel(it) }
+    }
+
+    /** Download/copy task mein Share tap = deterministic copy. */
+    fun shareTapIsCopyTask(task: String, tappedLabel: String): Boolean {
+        if (!tappedLabel.trim().equals("share", true)) return false
+        val t = task.lowercase()
+        if (listOf("whatsapp", "gmail", "email", "telegram")
+                .any { t.contains(it) }
+        ) return false
+        return listOf("copy", "link", "download")
+            .any { t.contains(it) }
+    }
+
+    data class QuickTileCommand(val tile: String, val on: Boolean?)
+
+    /** "data connection on karo" / "bluetooth band" / airplane. */
+    fun parseQuickTileCommand(task: String): QuickTileCommand? {
+        val t = " " + task.lowercase() + " "
+        val tile = when {
+            t.contains("airplane") || t.contains("flight mode") ->
+                "airplane"
+            t.contains("bluetooth") || t.contains("blue tooth") ->
+                "bluetooth"
+            t.contains("mobile data") ||
+                t.contains("data connection") ||
+                t.contains("cellular data") ||
+                t.contains("sim data") ||
+                Regex("""\bdata\s+(on|off|band|chalu|chalao)""")
+                    .containsMatchIn(t) -> "mobile_data"
+            t.contains("wifi") || t.contains("wi-fi") -> "wifi"
+            else -> return null
+        }
+        val on = when {
+            Regex("""\b(off|band|disable|band karo)\b""")
+                .containsMatchIn(t) -> false
+            Regex("""\b(on|chalu|chalao|enable|on karo)\b""")
+                .containsMatchIn(t) -> true
+            else -> null
+        }
+        return QuickTileCommand(tile, on)
+    }
+
+    /** Exact tile label pehchan, icon guess nahi. Internet tile
+     *  Mobile data/Wi-Fi dono mila hua hai, exact nahi mana. */
+    fun quickTileLabelMatches(tile: String, label: String): Boolean {
+        val l = label.trim().lowercase()
+        return when (tile) {
+            "mobile_data" -> l.contains("mobile data") ||
+                l.contains("cellular data") ||
+                l == "data" || l.startsWith("data,") ||
+                l.startsWith("data ")
+            "bluetooth" -> l.contains("bluetooth")
+            "airplane" -> l.contains("airplane") ||
+                l.contains("flight mode")
+            "wifi" -> l.contains("wi-fi") || l.contains("wifi")
+            else -> false
+        }
+    }
+
+    fun knownQuickTile(label: String): String? {
+        val l = label.trim().lowercase()
+        return when {
+            quickTileLabelMatches("mobile_data", l) -> "mobile_data"
+            quickTileLabelMatches("bluetooth", l) -> "bluetooth"
+            quickTileLabelMatches("airplane", l) -> "airplane"
+            quickTileLabelMatches("wifi", l) -> "wifi"
+            l.contains("hotspot") -> "hotspot"
+            l.contains("flashlight") || l.contains("torch") ->
+                "flashlight"
+            l.contains("do not disturb") -> "dnd"
+            l.contains("auto-rotate") || l.contains("auto rotate") ->
+                "auto_rotate"
+            l.contains("battery saver") -> "battery_saver"
+            l.contains("dark mode") -> "dark_mode"
+            l == "location" || l.startsWith("location,") -> "location"
+            else -> null
+        }
+    }
+
+    /** Galat tile tap: data bola, Bluetooth dab raha hai. */
+    fun wrongQuickTileBlock(
+        task: String, tappedLabel: String,
+    ): String? {
+        val cmd = parseQuickTileCommand(task) ?: return null
+        val tapped = knownQuickTile(tappedLabel) ?: return null
+        if (tapped == cmd.tile) return null
+        return "GALAT TILE ROKA: user ne ${cmd.tile} bola tha, " +
+            "'$tappedLabel' ($tapped) tap nahi hoga. " +
+            "toggle_quick_setting se exact ${cmd.tile} tile hoga."
+    }
+
+    /** Tile state label/checked se, guess nahi. null=maloom nahi. */
+    fun quickTileState(
+        label: String, checkable: Boolean, checked: Boolean,
+    ): Boolean? {
+        val l = label.trim().lowercase()
+        if (Regex("""(,|\s)(off|disabled|band)$""")
+                .containsMatchIn(l) || l.contains(", off")
+        ) return false
+        if (Regex("""(,|\s)(on|enabled)$""")
+                .containsMatchIn(l) || l.contains(", on")
+        ) return true
+        if (checkable) return checked
+        return null
     }
 
     /**

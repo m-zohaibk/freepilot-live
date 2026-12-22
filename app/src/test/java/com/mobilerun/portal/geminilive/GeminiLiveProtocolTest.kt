@@ -5412,6 +5412,81 @@ class GeminiLiveProtocolTest {
 
 
     @Test
+    fun quickShareGuardAndFirstResult() {
+        // YouTube download task: Quick Share hamesha redirect,
+        // chahe sheet mein Copy link abhi dikhe ya na.
+        assertTrue(GeminiLiveProtocol.quickShareRedirect(
+            "gaane ko download karo YouTube se", "Quick Share",
+            listOf("Quick Share", "WhatsApp")))
+        assertTrue(GeminiLiveProtocol.quickShareRedirect(
+            "video share karo", "Nearby Share",
+            listOf("Copy link", "Nearby Share")))
+        // User khud Quick Share mange to allowed.
+        assertFalse(GeminiLiveProtocol.quickShareRedirect(
+            "quick share se bhej do", "Quick Share",
+            listOf("Copy link")))
+        assertTrue(GeminiLiveProtocol.shareTapIsCopyTask(
+            "song download karo", "Share"))
+        assertFalse(GeminiLiveProtocol.shareTapIsCopyTask(
+            "WhatsApp par share karo", "Share"))
+        // Pehli video original: dusri Official wali score se
+        // pehli ko nahi harayegi, bar ke neeche topmost pehle.
+        fun el(i: Int, label: String, top: Int) =
+            GeminiLiveProtocol.ElementSummary(
+                i, label, "android.view.ViewGroup", false, false,
+                null, GeminiLiveProtocol.IntRect(0, top, 1080, top + 280),
+                true)
+        val els = listOf(
+            el(1, "Dil Ibadat Tere Paas Chuma 4:20", 400),
+            el(2, "Dil Ibadat Official Audio Full Lyrics 4:20", 800),
+            el(3, "Go to channel Dil Ibadat", 350),
+        )
+        assertEquals(1, GeminiLiveProtocol.pickPlayResult(
+            els, "Dil Ibadat play karo")?.index)
+        // Status/short pehli ho to official baad wali jeetegi.
+        val els2 = listOf(
+            el(1, "Safari song status 0:30", 400),
+            el(2, "Safari Official Audio 3:42", 800),
+        )
+        assertEquals(2, GeminiLiveProtocol.pickPlayResult(
+            els2, "Safari play")?.index)
+    }
+
+    @Test
+    fun quickTileExactLabelsAndWrongTileGuard() {
+        assertEquals("mobile_data", GeminiLiveProtocol
+            .parseQuickTileCommand("data connection on karo")?.tile)
+        assertEquals(true, GeminiLiveProtocol
+            .parseQuickTileCommand("data connection on karo")?.on)
+        assertEquals("bluetooth", GeminiLiveProtocol
+            .parseQuickTileCommand("bluetooth band karo")?.tile)
+        assertEquals(false, GeminiLiveProtocol
+            .parseQuickTileCommand("bluetooth band karo")?.on)
+        assertEquals("airplane", GeminiLiveProtocol
+            .parseQuickTileCommand("airplane mode on karo")?.tile)
+        assertEquals("wifi", GeminiLiveProtocol
+            .parseQuickTileCommand("wifi off karo")?.tile)
+        // Data bola, Bluetooth tap = roka. Sahi tile allowed.
+        assertTrue(GeminiLiveProtocol.wrongQuickTileBlock(
+            "data connection on karo", "Bluetooth, Off") != null)
+        assertEquals(null, GeminiLiveProtocol.wrongQuickTileBlock(
+            "data connection on karo", "Mobile data, Off"))
+        assertTrue(GeminiLiveProtocol.wrongQuickTileBlock(
+            "airplane mode off karo", "Wi-Fi, On") != null)
+        // Internet tile Mobile data nahi mana jata.
+        assertFalse(GeminiLiveProtocol.quickTileLabelMatches(
+            "mobile_data", "Internet"))
+        assertTrue(GeminiLiveProtocol.quickTileLabelMatches(
+            "mobile_data", "Mobile data, On"))
+        assertEquals(true, GeminiLiveProtocol.quickTileState(
+            "Bluetooth, On", false, false))
+        assertEquals(false, GeminiLiveProtocol.quickTileState(
+            "Airplane mode, Off", false, false))
+        assertEquals(null, GeminiLiveProtocol.quickTileState(
+            "Mobile data", false, false))
+    }
+
+    @Test
     fun exactLinkResultZoneAndDownloadLock() {
         val exact = "https://youtu.be/abc123XYZ"
         assertEquals(exact, GeminiLiveProtocol.exactPasteText(

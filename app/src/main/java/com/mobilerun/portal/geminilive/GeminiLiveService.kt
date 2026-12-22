@@ -4581,6 +4581,86 @@ class GeminiLiveService : Service() {
                 )
                 return tapSend()
             }
+            // Quick Share guard HAR app mein, har tap raste par.
+            // Pehle ye sirf browser-package block ke andar tha:
+            // YouTube share sheet mein guard chalta hi nahi tha,
+            // model Quick Share dabakar wahin atak jata tha.
+            // Coordinate tap bhi point ke neeche sab se chhote
+            // node se pehchana jata hai.
+            if (name in setOf(
+                    "tap_element", "tap_by_label", "tap",
+                    "long_press_element",
+                )
+            ) {
+                val qsSnap = snapOnce
+                val qsEl = qsSnap.firstOrNull {
+                    it.index == args.optInt("index", -1)
+                } ?: GeminiLiveProtocol.resolveLabel(
+                    args.optString("label"), summaries(qsSnap),
+                )?.let { t -> qsSnap.firstOrNull { it.index == t.index } }
+                    ?: qsSnap.firstOrNull {
+                        it.label.equals(
+                            args.optString("label"), true,
+                        ) || it.label.equals(
+                            args.optString("expect"), true,
+                        )
+                    } ?: if (name == "tap") {
+                        val tx = GeminiLiveProtocol.relativeToPixel(
+                            args.optInt("x"), screenW,
+                        )
+                        val ty = GeminiLiveProtocol.relativeToPixel(
+                            args.optInt("y"), screenH,
+                        )
+                        qsSnap.filter {
+                            val r = it.intRect()
+                            tx in r.left..r.right &&
+                                ty in r.top..r.bottom
+                        }.minByOrNull {
+                            val r = it.intRect()
+                            (r.right - r.left).toLong() *
+                                (r.bottom - r.top).toLong()
+                        }
+                    } else null
+                val qsLabel = qsEl?.label
+                    ?: args.optString("label")
+                        .ifBlank { args.optString("expect") }
+                val qsTask = taskInstruction
+                    .ifBlank { lastUserInstruction }
+                if (GeminiLiveProtocol.quickShareRedirect(
+                        qsTask, qsLabel, qsSnap.map { it.label },
+                    )
+                ) {
+                    GeminiLiveLog.log(
+                        "Quick Share guard: '$qsLabel' roka " +
+                            "(tool=$name pkg=${currentPackage()}), " +
+                            "exact Copy link khud",
+                    )
+                    return copyLinkFromSheet()
+                }
+                if (GeminiLiveProtocol.shareTapIsCopyTask(
+                        qsTask, qsLabel,
+                    )
+                ) {
+                    GeminiLiveLog.log(
+                        "Share tap download/copy task mein: " +
+                            "deterministic copyVideoLink khud",
+                    )
+                    return copyVideoLink()
+                }
+                // Galat quick tile: data bola, Bluetooth dab raha.
+                GeminiLiveProtocol.wrongQuickTileBlock(
+                    qsTask, qsLabel,
+                )?.let { block ->
+                    GeminiLiveLog.log("Wrong tile guard: $block")
+                    val cmd = GeminiLiveProtocol
+                        .parseQuickTileCommand(qsTask)
+                    return if (cmd != null) {
+                        block + " " + toggleQuickSetting(
+                            cmd.tile, cmd.on,
+                        )
+                    } else block
+                }
+            }
             // Per-site workflow guard (1.2.4): download button
             // samne ho to code khud wahi tap; nayi site/refresh
             // ke baad submit se pehle code khud paste.
@@ -5163,6 +5243,10 @@ class GeminiLiveService : Service() {
                     args.optInt("seconds", 0), args.optString("label"),
                 )
                 "wake_screen" -> wakeScreen()
+                "toggle_quick_setting" -> toggleQuickSetting(
+                    args.optString("tile"),
+                    if (args.has("on")) args.optBoolean("on") else null,
+                )
                 "wifi_panel" -> openWifiPanel()
                 "bluetooth_panel" -> openBluetoothPanel()
                 "dismiss_popup" -> dismissPopup()
@@ -7676,6 +7760,98 @@ class GeminiLiveService : Service() {
             "flashlight fail: ${GeminiLiveProtocol.errorText(e)} (camera use mein ho sakta hai)"
         } finally {
             runCatching { cm.unregisterTorchCallback(callback) }
+        }
+    }
+
+    /**
+     * Mobile data/Bluetooth/Airplane/Wi-Fi exact tile toggle.
+     * Pehle koi deterministic tool nahi tha, model Quick Settings
+     * mein icon guess karke data ki jagah Bluetooth on kar deta
+     * tha. Ab exact label, state pehle parho, zaroorat ho tab tap,
+     * phir fresh state verify. Guess kabhi nahi.
+     */
+    private fun toggleQuickSetting(
+        tileArg: String, onArg: Boolean?,
+    ): String {
+        val task = taskInstruction.ifBlank { lastUserInstruction }
+        val parsed = GeminiLiveProtocol.parseQuickTileCommand(task)
+        val tile = tileArg.trim().lowercase()
+            .ifBlank { parsed?.tile ?: "" }
+        val desired = onArg ?: parsed?.on
+        if (tile !in setOf(
+                "mobile_data", "bluetooth", "airplane", "wifi",
+            )
+        ) return "toggle_quick_setting: tile mobile_data/bluetooth/" +
+            "airplane/wifi mein se do"
+        fun findTile(): SnapshotElement? =
+            captureSnapshotFresh().firstOrNull {
+                GeminiLiveProtocol.quickTileLabelMatches(tile, it.label)
+            }
+        var el: SnapshotElement? = null
+        // Pehla swipe notifications, dusra poori tiles. Tile na
+        // mile to side page swipe, phir bhi na mile to saaf fail,
+        // dusra tile kabhi nahi dabega.
+        for (attempt in 0 until 4) {
+            if (attempt < 2) {
+                GestureController.performGlobalAction(
+                    AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS,
+                )
+            } else {
+                dispatchGestureAwait(
+                    (screenW * 0.85).toInt(), (screenH * 0.3).toInt(),
+                    (screenW * 0.15).toInt(), (screenH * 0.3).toInt(),
+                    350,
+                )
+            }
+            sleepCancellable(700)
+            el = findTile()
+            if (el != null) break
+        }
+        val tileEl = el ?: return "QUICK TILE NAHI MILA: exact " +
+            "'$tile' label wala tile Quick Settings mein nahi dikha, " +
+            "guess karke dusra tile nahi dabaya. Tile add karke " +
+            "phir bolo."
+        fun stateOf(e: SnapshotElement): Boolean? =
+            GeminiLiveProtocol.quickTileState(
+                e.label, e.node.nodeInfo.isCheckable,
+                e.node.nodeInfo.isChecked,
+            )
+        val before = stateOf(tileEl)
+        GeminiLiveLog.log(
+            "Quick tile exact: '$tile' label='${tileEl.label}' " +
+                "stateBefore=$before desired=$desired",
+        )
+        if (desired != null && before == desired) {
+            return "QUICK TILE VERIFY: $tile pehle se " +
+                (if (desired) "ON" else "OFF") +
+                " hai ('${tileEl.label}'), tap nahi kiya"
+        }
+        val tapRes = performTap(tileEl, false, "Quick tile $tile")
+        if (GeminiLiveProtocol.isToolFailureOrBlock(tapRes)) {
+            return "QUICK TILE TAP FAIL: $tile '$tapRes'"
+        }
+        sleepCancellable(900)
+        val afterEl = findTile()
+        val after = afterEl?.let { stateOf(it) }
+        GeminiLiveLog.log(
+            "Quick tile after: label='${afterEl?.label}' state=$after",
+        )
+        return when {
+            desired != null && after == desired ->
+                "QUICK TILE VERIFY: $tile ab " +
+                    (if (desired) "ON" else "OFF") +
+                    " hai ('${afterEl?.label}')"
+            desired == null && after != null ->
+                "QUICK TILE VERIFY: $tile ab " +
+                    (if (after) "ON" else "OFF") +
+                    " hai ('${afterEl?.label}')"
+            after != null && before != null && after != before ->
+                "QUICK TILE: $tile state badal gaya " +
+                    "$before -> $after ('${afterEl?.label}')"
+            else ->
+                "QUICK TILE TAP HUA lekin state verify nahi hua: " +
+                    "$tile label='${afterEl?.label}' state=$after, " +
+                    "dobara guess tap mat karo"
         }
     }
 
@@ -12162,7 +12338,17 @@ class GeminiLiveService : Service() {
                     "Copy tap hua lekin clipboard verify nahi: $clip"
                 }
             }
-            scrollTool("down", -1, "chhota")
+            // YouTube sheet mein Copy link aksar side wali row
+            // mein hota hai: ek dafa neeche, ek dafa side swipe.
+            if (it % 2 == 0) {
+                scrollTool("down", -1, "chhota")
+            } else {
+                dispatchGestureAwait(
+                    (screenW * 0.85).toInt(), (screenH * 0.82).toInt(),
+                    (screenW * 0.2).toInt(), (screenH * 0.82).toInt(),
+                    350,
+                )
+            }
             sleepCancellable(500)
         }
         return "Copy link sheet mein nahi mila, Quick Share mat " +
@@ -12202,7 +12388,13 @@ class GeminiLiveService : Service() {
                 return if (taskLink.isNotBlank()) "LINK COPY VERIFY: $taskLink agla step download/paste karo, dobara copy nahi"
                        else "Copy tap hua lekin clipboard verify nahi: $clip"
             }
-            scrollTool("down",-1,"chhota")
+            if (it % 2 == 0) scrollTool("down",-1,"chhota") else {
+                dispatchGestureAwait(
+                    (screenW * 0.85).toInt(), (screenH * 0.82).toInt(),
+                    (screenW * 0.2).toInt(), (screenH * 0.82).toInt(), 350,
+                )
+            }
+            sleepCancellable(400)
         }
         return "Copy link sheet mein nahi mila, Quick Share mat dabao, sheet scroll karke exact Copy link dhundo"
     }
