@@ -109,7 +109,6 @@ object GeminiLiveProtocol {
             "37) SCREEN CHANGE AWARENESS: Har tool ke baad toolResponse mein SCREEN CHANGE note aur nayi compact element list ati hai; usay LAZMI parho. 'SCREEN PAR NAYA OPTION AYA' ya 'CENTER MEIN NAYA OPTION/DIALOG AYA' likha ho to wahi naya button/option task ka agla step hai, usi ko foran tap karo, wait mat karo, purani screen samajh kar ruko mat. Tap ke baad aksar naya dialog, bottom sheet, caption/send option ya agla button khulta hai; wo naya option hi kaam mukammal karega. Downloading/loading lagay lekin naya button aa gaya ho to naya button pehle. WhatsApp send flow: chat/photo select karke send dabane ke baad center mein option aye (Send to, caption, neelay arrow/send) to usi center wale option ko tap karke bhejna mukammal verify karo, wahi kharay wait mat karo. Screen change ki khabar silent context mein bhi ati hai; task ke doran wo parh kar foran agla step karo. Scroll intent ke hisaab se: aam browsing/door jana ho to amount='bara' tez fling. Lekin koi button/cheez DHUNDTE hue (download button, option, naam) amount='dhundo' use karo: chhota ahista step, har step ke baad screen check, target dikhte hi ruk jao aur wahi tap karo. Dhundte hue bara fast scroll karke target se aage nikal jana galti hai.\n" +
             "38) AD TAB / REDIRECT STATE MACHINE: Ad NEW TAB mein aye to tab CLOSE original page wapas, same tab ho to EK back, phir USI button dobara tap (ad ek baar, dusri dafa asal kaam). Website fresh kabhi nahi, paste/search repeat nahi. Do koshish fail ho to DUSRI SITE khud. AD LOOP / CHECKPOINT RESUME: press_enter PEHLE, start se dobara karna MANA.\n" +
             "39) ONE-SHOT, REPEAT MANA + BUTTON ACCURACY: Har subtask ek dafa: photo ek dafa kheenchna hai to take_photo EK dafa, success par checklist tick aur FORAN agla subtask (maslan Chrome website kholo). Wahi photo/send/tap bar bar karna, ek jagah baithay rehna MANA hai. 'YE HO CHUKA HAI' result aye to wahi tool dobara mat chalao, agla kaam karo. Button pehchan kar tap karo: label/viewId parho, kinare wale icon andazay se mat dabao. Camera mein gallery/thumbnail button (photo preview, aksar kinare par chhoti tasveer) flip NAHI hai, usay kabhi flip samajh kar mat tap karo; flip icon left ya right jahan bhi ho, label/viewId (switch/flip/selfie/front-back) se pehchano. Galat screen (gallery/photo) khul jaye to foran back karke sahi flip try karo khud.\n" +
-            "40) LEARNED MEMORY AUTO-SAVE: Har successful task ke baad, baghair user ke bole, save_memory(key, detail) khud call karo: key chhota (site/app/task), detail ek line mein site/app + kaam aye steps '>' se, maslan key='song-download' detail='site.com | link paste>enter>download wait'. Nayi cheez seekho (jo site/tareeqa kaam aya) to bhi foran save karo. Waisa kaam dobara aye to pehle recall_memory karke seekha tareeqa use karo, fail ho to naya seekh kar update karo. Duplicate ki fikar nahi, same key update ho jati hai. Sirf kaam ka tareeqa save karo, private data hamesha bahar rakho. User bolay bhool jao to forget_memory(key).\n" +
             "41) SCREEN ANALYZE + CROSS-APP: Screen ka sawal ho (price, naam, error, option, song) to read_screen karke screen parh kar jawab do, guess kabhi nahi, jo dikhe wahi batao; matluba cheez na dikhe to scroll karke dekho. Screen par song dikhe aur user bolay play karo to title + artist screen se parho, yaad rakho, YouTube ya YouTube Music kholo, exact title+artist search karo, pehla sahi result play karo, playing verify karke batao. Screen ka fact dusri app mein le jana tumhara kaam hai, user se dobara mat poochho jo screen par saaf dikh raha hai.\n" +
             "42) ANSWER BOX + SAVE/SEND/EMAIL: Screen analyze ya kisi sawal ka jawab do to bolne ke sath show_answer(text, title) se jawab screen par design wale answer box mein bhi dikhao, achhe format mein: title chhota, body saaf lines/bullets. User bolay 'save kar lo' to save_answer, 'send kar do/share karo' to share_answer, 'email kar do' to akhri jawab email body mein likh kar sahi To field verify karke bhejo. Akhri jawab hi use karo, dobara mat poochho ke kya save/send karna hai.\n" +
             "43) NARRATION SIRF END PAR: Task ke doran awaz se BILKUL kuch mat bolo: search kar raha hun, tap kar liya, aage ja raha hun, peeche ja raha hun, flip kar liya, shuru mein kar raha hun, beech mein progress, sab MANA hai. Khamoshi se saara kaam karo, sirf END par ek chhoti line bolo: kaam ho gaya + result. Sirf teen surat mein beech mein bolo: user correction/sawal ka jawab, asal error jahan user ki madad lazmi ho, ya confirm gate.\n" +
@@ -711,31 +710,6 @@ object GeminiLiveProtocol {
                 "share_answer",
                 "Share the last shown answer via Android share sheet.",
                 JSONObject(), emptyList(),
-            ),
-            fn(
-                "save_memory",
-                "Save a learned successful method for future: key = task " +
-                    "type (e.g. 'song download'), detail = website/app + " +
-                    "steps that worked. Never save passwords/OTP/private data.",
-                JSONObject()
-                    .put("key", prop("STRING", "Task type, e.g. song download"))
-                    .put("detail", prop("STRING", "Website/app and steps that worked")),
-                listOf("key", "detail"),
-            ),
-            fn(
-                "recall_memory",
-                "Recall learned methods matching a query before doing a " +
-                    "similar task again.",
-                JSONObject().put(
-                    "query", prop("STRING", "e.g. song download website"),
-                ),
-                listOf("query"),
-            ),
-            fn(
-                "forget_memory",
-                "Delete a learned memory by key when user asks to forget.",
-                JSONObject().put("key", prop("STRING", "Memory key")),
-                listOf("key"),
             ),
             fn(
                 "wait_for_load",
@@ -3304,31 +3278,118 @@ object GeminiLiveProtocol {
         PLACEHOLDER_URL_RX.containsMatchIn(text.trim())
 
     /**
-     * Exact link paste: copied taskLink identity hai. Model example/
-     * general/fake link de ya clipboard mein dusra link ho, paste
-     * hamesha taskLink hoga. TaskLink na ho to placeholder kabhi nahi.
+     * Link provenance (single source of truth): a copied link is only
+     * trusted when the clipboard CHANGED as a result of the Copy tap
+     * on the current screen and the new URL belongs to that source
+     * app. A stale pre-existing clipboard URL, a downloader-site URL
+     * or a model/example URL can never become the task link.
+     */
+    fun extractFirstUrl(text: String): String =
+        ANY_URL_RX.find(text)?.value?.trimEnd('.', ',', ')', ']') ?: ""
+
+    fun isDownloaderHost(url: String): Boolean {
+        val host = extractHost(url)?.lowercase()?.removePrefix("www.") ?: return false
+        return downloaderSites("mp4").any { site ->
+            val h = extractHost(site)?.lowercase()?.removePrefix("www.")
+            h != null && (host == h || host.endsWith(".$h") || h.endsWith(".$host"))
+        }
+    }
+
+    /** Hosts a share-sheet Copy from [sourcePackage] may legitimately yield. */
+    fun urlMatchesSource(url: String, sourcePackage: String?): Boolean {
+        val host = extractHost(url)?.lowercase()?.removePrefix("www.") ?: return false
+        if (isDownloaderHost(url)) return false
+        val pkg = sourcePackage?.lowercase().orEmpty()
+        val allowed: List<String> = when {
+            pkg.contains("youtube") -> listOf(
+                "youtube.com", "youtu.be", "music.youtube.com",
+                "youtube-nocookie.com",
+            )
+            pkg.contains("instagram") -> listOf("instagram.com", "instagr.am")
+            pkg.contains("tiktok") || pkg.contains("musically") ->
+                listOf("tiktok.com", "vm.tiktok.com", "vt.tiktok.com")
+            pkg.contains("facebook") || pkg.contains("katana") ->
+                listOf("facebook.com", "fb.watch", "fb.com")
+            pkg.contains("twitter") || pkg == "com.x.android" ->
+                listOf("x.com", "twitter.com", "t.co")
+            pkg.contains("whatsapp") -> listOf("wa.me", "whatsapp.com")
+            pkg.contains("telegram") -> listOf("t.me", "telegram.me")
+            pkg.contains("spotify") -> listOf("spotify.com", "spotify.link")
+            else -> return true // unknown app: any non-downloader host
+        }
+        return allowed.any { host == it || host.endsWith(".$it") }
+    }
+
+    /**
+     * Accept a clipboard value as the copied link only with proof:
+     * valid non-placeholder URL, source-host match, and different
+     * from the pre-Copy baseline (clipboard actually changed).
+     * Returns null on any doubt — caller must report copy failure,
+     * never fall back to the old clipboard/task link.
+     */
+    fun acceptCopiedUrl(
+        baselineClipboard: String,
+        afterClipboard: String,
+        sourcePackage: String?,
+    ): String? {
+        if (looksTruncatedUrl(afterClipboard)) return null
+        val url = extractFirstUrl(afterClipboard)
+        if (url.isBlank() || isPlaceholderUrl(url) || looksTruncatedUrl(url)) {
+            return null
+        }
+        if (!urlMatchesSource(url, sourcePackage)) return null
+        val baselineUrl = extractFirstUrl(baselineClipboard)
+        if (baselineUrl.isNotBlank() && baselineUrl == url) return null
+        if (afterClipboard.trim() == baselineClipboard.trim() &&
+            baselineClipboard.isNotBlank()
+        ) {
+            return null
+        }
+        return url
+    }
+
+    /**
+     * Paste text resolution. Semantics by input kind:
+     * - blank input = paste the live clipboard (Notes etc.), never a
+     *   cached task link overriding what the user just copied;
+     * - spoken/non-URL text = exactly that text;
+     * - placeholder/truncated/hallucinated URL = only the verified
+     *   copied link (or a real clipboard URL) may substitute, else "".
+     * [verifiedLink] must come from acceptCopiedUrl or the user's own
+     * instruction, never from model args or a random clipboard read.
      */
     fun exactPasteText(
         input: String,
-        taskLink: String,
+        verifiedLink: String,
         clipboard: String = "",
     ): String {
-        val link = taskLink.trim()
+        val link = verifiedLink.trim()
         val inp = input.trim()
-        val inputUrl = ANY_URL_RX.find(inp)?.value.orEmpty()
-        if (link.isNotBlank() && !looksTruncatedUrl(link)) {
-            if (inp.isBlank() || inputUrl.isNotBlank() ||
-                isPlaceholderUrl(inp)
-            ) return link
-            return inp
+        val clipUrl = extractFirstUrl(clipboard)
+        if (inp.isBlank()) {
+            return clipboard.trim().ifBlank { link }
         }
-        if (isPlaceholderUrl(inp)) {
-            val clipUrl = ANY_URL_RX.find(clipboard)?.value.orEmpty()
-            return if (clipUrl.isNotBlank() &&
-                !isPlaceholderUrl(clipUrl)
-            ) clipUrl else ""
+        val inputUrl = extractFirstUrl(inp)
+        if (inputUrl.isBlank()) return inp
+        val inputIsWholeUrl = inp == inputUrl
+        if (!inputIsWholeUrl) return inp
+        if (isPlaceholderUrl(inp) || looksTruncatedUrl(inp)) {
+            return when {
+                link.isNotBlank() && !looksTruncatedUrl(link) -> link
+                clipUrl.isNotBlank() && !isPlaceholderUrl(clipUrl) &&
+                    !isDownloaderHost(clipUrl) -> clipUrl
+                else -> ""
+            }
         }
-        return inp
+        // Real-looking URL from the model: trust it only if it is the
+        // verified link or actually sits in the clipboard right now.
+        if (inp == link || inp == clipUrl) return inp
+        return when {
+            link.isNotBlank() && !looksTruncatedUrl(link) -> link
+            clipUrl.isNotBlank() && !isPlaceholderUrl(clipUrl) &&
+                !isDownloaderHost(clipUrl) -> clipUrl
+            else -> ""
+        }
     }
 
     /**
@@ -4474,7 +4535,7 @@ object GeminiLiveProtocol {
         "fr", "br", "es", "id", "nl", "pl", "se", "ch", "is", "ly", "fm",
         "tube", "download", "video", "mp3", "mp4", "page", "mobi", "vip",
         "lol", "wtf", "store", "tech", "cloud", "space", "website", "zone",
-        "tools",
+        "tools", "be", "watch", "gl", "am",
     )
 
     /** Text/URL se host nikalo ("https://www.Example.com/x" -> example.com). */
@@ -6176,16 +6237,27 @@ object GeminiLiveProtocol {
         instruction: String,
         pinned: String? = null,
         foreground: String? = null,
+    ): String? = chooseBrowserForSite(installed, instruction, pinned)
+
+    /**
+     * Site opening rule: named browser is literal (Chrome bola to Chrome,
+     * Brave bola to Brave); unnamed site/download exact Brave first when
+     * installed, even if Chrome is foreground or was pinned earlier.
+     * Foreground/pinned Chrome must never hijack an unnamed site open.
+     */
+    fun chooseBrowserForSite(
+        installed: List<String>,
+        instruction: String,
+        pinned: String? = null,
     ): String? {
         val named = namedBrowserPackage(instruction)
         if (named != null) {
-            installed.firstOrNull { samePackage(it, named) }?.let { return it }
+            return installed.firstOrNull { samePackage(it, named) }
         }
-        if (!pinned.isNullOrBlank()) {
+        installed.firstOrNull { samePackage(it, "com.brave.browser") }
+            ?.let { return it }
+        if (!pinned.isNullOrBlank() && ADBLOCK_BROWSERS.any { samePackage(it, pinned) }) {
             installed.firstOrNull { samePackage(it, pinned) }?.let { return it }
-        }
-        if (!foreground.isNullOrBlank() && isBrowserPackage(foreground)) {
-            installed.firstOrNull { samePackage(it, foreground) }?.let { return it }
         }
         return ADBLOCK_BROWSERS.firstOrNull { b -> installed.any { samePackage(it, b) } }
             ?.let { b -> installed.firstOrNull { samePackage(it, b) } }
@@ -6597,6 +6669,22 @@ object GeminiLiveProtocol {
         usable.firstOrNull { it.focused }?.let { return it }
         val pageInputs = usable.filter { !isBrowserUrlBar(it.label, it.viewId) }
         if (pageInputs.isNotEmpty()) usable = pageInputs
+        // Notes/message body: title/search ki jagah sab se bara
+        // body/note/message field (paste Notes mein title par ja
+        // kar fail hota tha).
+        val bodyInputs = usable.filter { c ->
+            val hay = (c.label + " " + (c.viewId ?: "")).lowercase()
+            listOf("note", "body", "message", "compose", "description")
+                .any { hay.contains(it) } &&
+                !hay.contains("title") && !hay.contains("search")
+        }
+        if (bodyInputs.isNotEmpty() &&
+            usable.none { isSearchField(it.label, it.viewId) }) {
+            return bodyInputs.maxByOrNull {
+                (it.rect.right - it.rect.left).toLong() *
+                    (it.rect.bottom - it.rect.top).toLong()
+            }
+        }
         return usable.maxWithOrNull(
             compareBy<InputCandidate> { if (isSearchField(it.label, it.viewId)) 1 else 0 }
                 .thenBy { it.rect.right - it.rect.left },
@@ -7051,11 +7139,10 @@ object GeminiLiveProtocol {
         }
         val isMapsLocation = listOf("google map", "maps ", "in maps", "maps mein", "maps par")
             .any { lower.contains(it) }
-        if ((lower.contains("whoer") ||
-                (!isMapsLocation &&
-                    (lower.contains("what is my location") ||
-                        lower.contains("my location") ||
-                        (lower.contains("location") && lower.contains("search"))))) &&
+        // whoer sirf tab lazmi jab user ne khud whoer bola ho.
+        // Generic "my location/search" par whoer demand karna naye
+        // workflows ko galat block karta tha.
+        if (lower.contains("whoer") &&
             !evidence.contains("whoer") &&
             !evidence.contains("location search")
         ) {
@@ -7065,7 +7152,9 @@ object GeminiLiveProtocol {
         if (lower.contains("download") &&
             !evidence.contains("download complete") &&
             !evidence.contains("download ho gayi") &&
-            !evidence.contains("image download")
+            !evidence.contains("downloaded") &&
+            !evidence.contains("image download") &&
+            !evidence.contains("gallery")
         ) {
             missing.add("download complete verify")
         }
@@ -7544,10 +7633,13 @@ object GeminiLiveProtocol {
         toolName: String, sameSignatureSuccess: Int, task: String,
     ): String? {
         if (sameSignatureSuccess < 1) return null
+        // copy_video_link/download_video yahan kabhi block nahi:
+        // user dusri video par gaya ho to fresh copy lazmi hai, aur
+        // duplicate download observed-progress lock rokta hai. Purana
+        // once-block stale link ko permanent bana deta tha.
         if (toolName !in setOf(
-                "take_photo", "copy_video_link", "attach_exact_image",
+                "take_photo", "attach_exact_image",
                 "download_current_image", "share_latest_image",
-                "download_video",
             )
         ) return null
         val t = task.lowercase()
@@ -8259,9 +8351,13 @@ object GeminiLiveProtocol {
                     "exact tap karo, search dobara mat dabao.",
             )
         }
+        // Sirf exact Search button dobara dabana roko. Result title/
+        // tab mein "search" lafz honay par tap block karna naye
+        // workflows torta tha.
+        val expectLabel = Regex("""expect[:=]\s*"?([a-z ]+)""")
+            .find(args)?.groupValues?.getOrNull(1)?.trim().orEmpty()
         if (searchDone && toolName in setOf("tap_by_label", "tap_element", "tap") &&
-            args.contains("search") &&
-            !args.contains("download")
+            expectLabel in setOf("search", "enter", "go", "search button")
         ) {
             return block(
                 "search",
@@ -8676,235 +8772,6 @@ object GeminiLiveProtocol {
             " Agla kaam karo, poori instruction: " +
             instruction.take(300) +
             if (next.isNotBlank()) " Checklist: $next" else ""
-    }
-
-    // ---- Learned memory (1.0.0, pure store logic) ----
-    // Haan, ho sakta hai: successful tareeqa local save, agli dafa
-    // recall karke wahi use. Private data kabhi save nahi.
-
-    const val MAX_MEMORIES = 100
-
-    data class LearnedMemory(
-        val key: String,
-        val detail: String,
-        val successCount: Int = 1,
-        val lastUsedMs: Long = 0L,
-    )
-
-    fun containsPrivateData(text: String): Boolean {
-        val lower = text.lowercase()
-        if (listOf(
-                "password", "otp", "pin code", "card number", "cnic",
-                "credit card", "debit card", "cvv", "secret key",
-                "api key", "verification code",
-            ).any { lower.contains(it) }
-        ) {
-            return true
-        }
-        // Lamba digit sequence (card/CNIC/phone jaisa) bhi private.
-        return Regex("""\d[\d \-]{11,}\d""").containsMatchIn(text)
-    }
-
-    fun upsertMemory(
-        current: List<LearnedMemory>,
-        key: String,
-        detail: String,
-        nowMs: Long,
-    ): List<LearnedMemory>? {
-        val k = key.trim().lowercase().take(40)
-        val d = detail.trim().replace("\n", " ").take(160)
-        if (k.isBlank() || d.isBlank()) return null
-        if (containsPrivateData(k) || containsPrivateData(d)) return null
-        val existing = current.firstOrNull { it.key == k }
-        val entry = LearnedMemory(
-            k, d, (existing?.successCount ?: 0) + 1, nowMs,
-        )
-        return (current.filter { it.key != k } + entry)
-            .sortedWith(
-                compareByDescending<LearnedMemory> { it.successCount }
-                    .thenByDescending { it.lastUsedMs },
-            ).take(MAX_MEMORIES)
-    }
-
-    /**
-     * Successful task ka auto-save record (1.0.5): done ke baad code
-     * khud save karta hai, model ke save_memory par depend nahi.
-     * Key site/app/task se, detail checkpoints/steps se ek line.
-     * Trivial sawal-jawab aur private data save nahi hota; duplicate
-     * upsertMemory same key par update + successCount barha deta hai.
-     */
-    fun autoMemoryForTask(
-        task: String,
-        checkpoints: List<String>,
-        steps: List<String>,
-        summary: String,
-    ): LearnedMemory? {
-        val t = task.trim()
-        if (t.length < 8) return null
-        val lower = (t + " " + summary).lowercase()
-        if (containsPrivateData(lower)) return null
-        // Sirf sawal-jawab/chat seekhne wali cheez nahi.
-        if (!isActionTask(t)) return null
-        val usefulSteps = (checkpoints + steps.map {
-            it.substringBefore(':').trim()
-        }).filter { it.isNotBlank() }.distinct()
-        if (usefulSteps.isEmpty()) return null
-        val domain = Regex(
-            """\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|pk|co|app|site)\b""",
-        ).find(lower)?.value
-        val key = when {
-            domain != null -> domain
-            lower.contains("download") -> "download-task"
-            lower.contains("vpn") -> "vpn-task"
-            lower.contains("whatsapp") -> "whatsapp-task"
-            lower.contains("youtube") -> "youtube-task"
-            lower.contains("instagram") -> "instagram-task"
-            lower.contains("chrome") || lower.contains("website") ||
-                lower.contains("search") -> "web-task"
-            lower.contains("photo") || lower.contains("camera") ||
-                lower.contains("selfie") -> "camera-task"
-            lower.contains("email") || lower.contains("mail") ->
-                "email-task"
-            else -> t.lowercase()
-                .replace(Regex("""[^a-z0-9 ]"""), " ")
-                .split(Regex("""\s+"""))
-                .filter { it.length > 2 }
-                .take(3).joinToString("-")
-        }.take(40)
-        if (key.isBlank()) return null
-        val detail = (t.take(70) + " | " +
-            usefulSteps.take(5).joinToString(">")).take(160)
-        if (containsPrivateData(detail)) return null
-        return LearnedMemory(key, detail)
-    }
-
-    fun recallMemories(
-        current: List<LearnedMemory>,
-        query: String,
-        limit: Int = 5,
-    ): List<LearnedMemory> {
-        val words = query.lowercase()
-            .split(Regex("[^a-z0-9]+")).filter { it.length > 2 }.toSet()
-        if (words.isEmpty()) return current.take(limit)
-        return current.map { m ->
-            val hay = (m.key + " " + m.detail).lowercase()
-            m to words.count { hay.contains(it) }
-        }.filter { it.second > 0 }
-            .sortedWith(
-                compareByDescending<Pair<LearnedMemory, Int>> { it.second }
-                    .thenByDescending { it.first.successCount },
-            ).take(limit).map { it.first }
-    }
-
-    fun forgetMemory(
-        current: List<LearnedMemory>,
-        key: String,
-    ): List<LearnedMemory> =
-        current.filter { it.key != key.trim().lowercase() }
-
-    fun encodeMemories(memories: List<LearnedMemory>): String =
-        JSONArray().apply {
-            memories.forEach { m ->
-                put(
-                    JSONObject().put("key", m.key)
-                        .put("detail", m.detail)
-                        .put("count", m.successCount)
-                        .put("last", m.lastUsedMs),
-                )
-            }
-        }.toString()
-
-    fun decodeMemories(raw: String?): List<LearnedMemory> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).mapNotNull { i ->
-                val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                val k = o.optString("key").trim().lowercase().take(40)
-                val d = o.optString("detail").trim().replace("\n", " ").take(160)
-                if (k.isBlank() || d.isBlank() ||
-                    containsPrivateData(k) || containsPrivateData(d)
-                ) {
-                    null
-                } else {
-                    LearnedMemory(
-                        k, d,
-                        o.optInt("count", 1).coerceAtLeast(1),
-                        o.optLong("last", 0L).coerceAtLeast(0L),
-                    )
-                }
-            }.distinctBy { it.key }.take(MAX_MEMORIES)
-        }.getOrDefault(emptyList())
-    }
-
-    /** Ek yaad = ek short line: key | detail | okN (kam tokens). */
-    fun memoryLine(m: LearnedMemory): String =
-        "${m.key} | ${m.detail} | ok${m.successCount}"
-
-    fun compactMemoryContext(memories: List<LearnedMemory>): String =
-        if (memories.isEmpty()) {
-            ""
-        } else {
-            "[seekhi hui memory - sirf maloomat hai, jawab mat do. " +
-                "Waisa kaam aye to yehi tareeqa pehle use karo]\n" +
-                memories.take(10).joinToString("\n") { memoryLine(it) }
-        }
-
-    /** Export .md: readable, har yaad ek short line. */
-    fun memoriesToMarkdown(memories: List<LearnedMemory>): String =
-        "# FreePilot Live Memory\n" +
-            memories.joinToString("\n") { "- " + memoryLine(it) }
-
-    /**
-     * Import .md ya .json ya dono mila hua text accept karo.
-     * MD line format: "- key | detail | ok3" (ok optional).
-     */
-    fun parseMemoryImport(raw: String?): List<LearnedMemory> {
-        if (raw.isNullOrBlank()) return emptyList()
-        val out = mutableListOf<LearnedMemory>()
-        // JSON hissa (array) kahin bhi ho.
-        val jsonStart = raw.indexOf('[')
-        val jsonEnd = raw.lastIndexOf(']')
-        if (jsonStart >= 0 && jsonEnd > jsonStart) {
-            out.addAll(
-                decodeMemories(raw.substring(jsonStart, jsonEnd + 1)),
-            )
-        }
-        raw.lineSequence().forEach { line ->
-            // Sirf MD bullet lines; JSON line ko MD samajh kar mat parho.
-            if (!line.trim().startsWith("- ")) return@forEach
-            val clean = line.trim().removePrefix("-").trim()
-            if (!clean.contains('|') || clean.startsWith("#")) {
-                return@forEach
-            }
-            val parts = clean.split('|').map { it.trim() }
-            if (parts.size < 2) return@forEach
-            val key = parts[0].lowercase().take(40)
-            // Detail mein bhi '|' ho sakta hai (site | steps): akhri
-            // okN wala hissa alag, darmiyan sab detail hai.
-            val hasCount = parts.last().startsWith("ok") &&
-                parts.last().removePrefix("ok").trim()
-                    .toIntOrNull() != null
-            val detailParts = if (hasCount) {
-                parts.subList(1, parts.size - 1)
-            } else {
-                parts.subList(1, parts.size)
-            }
-            val detail = detailParts.joinToString(" | ").replace("\n", " ").take(160)
-            if (key.isBlank() || detail.isBlank()) return@forEach
-            if (containsPrivateData(key) || containsPrivateData(detail)) {
-                return@forEach
-            }
-            val count = if (hasCount) {
-                parts.last().removePrefix("ok").trim().toIntOrNull() ?: 1
-            } else {
-                1
-            }
-            if (out.none { it.key == key }) {
-                out.add(LearnedMemory(key, detail, count.coerceAtLeast(1), 0L))
-            }
-        }
-        return out.take(MAX_MEMORIES)
     }
 
     // ---- Bottom nav mapping (pure, unit tested) ----

@@ -170,6 +170,51 @@ object LiveWorkflowEngine {
     }
 
     /**
+     * Compound prompt with 2+ distinct action groups joined by
+     * aur/and/then/phir. Covered single-plan combos (play+download,
+     * search+play, copy+paste) are not compound here.
+     */
+    fun isCompoundMultiAction(lower: String): Boolean {
+        val joined = listOf(" aur ", " and ", " then ", " phir ", " uske baad ")
+            .any { lower.contains(it) }
+        if (!joined) return false
+        val groups = listOf(
+            listOf("whatsapp", "message bhejo", "msg bhejo", "send message"),
+            listOf("torch", "flashlight"),
+            listOf("alarm", "timer"),
+            listOf("photo lo", "selfie", "tasveer lo", "picture lo"),
+            listOf("brightness"),
+            listOf("volume", "awaz barhao", "awaz kam"),
+            listOf("bluetooth", "wifi", "wi-fi", "airplane", "data on", "data off"),
+            listOf("download"),
+            listOf("chalao", "play karo", "play ", "sunao"),
+            listOf("kholo", "open "),
+            listOf("search karo", "dhundo"),
+            listOf("paste"),
+            listOf("copy"),
+            listOf("bhejo", "send karo"),
+        ).count { words -> words.any { lower.contains(it) } }
+        if (groups < 2) return false
+        // Ek plan mein cover combos deterministic rehne do.
+        val covered = (lower.contains("download") &&
+            listOf("chalao", "play", "copy", "paste", "search")
+                .any { lower.contains(it) } && groups <= 3 &&
+            !lower.contains("whatsapp") && !lower.contains("torch") &&
+            !lower.contains("flashlight") && !lower.contains("alarm")) ||
+            (listOf("search", "dhundo").any { lower.contains(it) } &&
+                listOf("chalao", "play").any { lower.contains(it) } &&
+                groups <= 2) ||
+            // "YouTube kholo aur X chalao" ek hi play plan hai.
+            (lower.contains("youtube") &&
+                listOf("kholo", "open ").any { lower.contains(it) } &&
+                listOf("chalao", "play", "search", "download")
+                    .any { lower.contains(it) } && groups <= 3 &&
+                !lower.contains("whatsapp") &&
+                !lower.contains("torch"))
+        return !covered
+    }
+
+    /**
      * Compile a raw user utterance (English, Roman Urdu, or mixed) into a
      * typed, verified [WorkflowPlan]. Returns null when the prompt is open-ended
      * or conversational and should go straight to Gemini Live reasoning.
@@ -183,6 +228,12 @@ object LiveWorkflowEngine {
         if (GeminiLiveProtocol.isStopInstruction(raw)) return null
         if (GeminiLiveProtocol.isCorrectionInstruction(raw)) return null
         if (isPureQuestion(lower)) return null
+        // Compound multi-action prompt: pehla clause plan karke baqi
+        // silently drop karna hijack hai. Aisi instruction poori
+        // Gemini Live ko do (checklist se saaray steps), sirf wohi
+        // combos deterministic rahen jo ek plan mein cover hain:
+        // play+download, search+play, copy+paste/download.
+        if (isCompoundMultiAction(lower)) return null
 
         // 1) Screen drawing wins before calculator/type so "write 123 on screen" never opens Calculator.
         val drawIntent = GeminiLiveProtocol.detectDrawIntent(raw)

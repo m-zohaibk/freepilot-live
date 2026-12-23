@@ -469,6 +469,30 @@ class GeminiLiveService : Service() {
 
     @Volatile private var redirectingDownload = false
 
+    /** Live clipboard text (read-only; kabhi taskLink nahi banata). */
+    private fun clipboardTextNow(): String = runCatching {
+        getSystemService(ClipboardManager::class.java)?.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+    }.getOrDefault("")
+
+    /**
+     * Sirf user ke apne bole hue instruction mein diya gaya URL hi
+     * verified taskLink ban sakta hai. Model args, random clipboard
+     * ya downloader-site URL kabhi nahi (purana poisoning rasta band).
+     */
+    private fun adoptUserInstructionLink(instruction: String) {
+        val url = GeminiLiveProtocol.extractFirstUrl(instruction)
+        if (url.isNotBlank() &&
+            !GeminiLiveProtocol.isPlaceholderUrl(url) &&
+            !GeminiLiveProtocol.looksTruncatedUrl(url) &&
+            !GeminiLiveProtocol.isDownloaderHost(url)
+        ) {
+            taskLink = url
+            GeminiLiveLog.log("User instruction link verified: ${url.take(80)}")
+        }
+    }
+
     private fun cancelPendingWorkflow() {
         synchronized(workflowLock) {
             pendingWorkflowRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -477,7 +501,7 @@ class GeminiLiveService : Service() {
     }
 
     /**
-     * Schedule a deterministic code-based workflow after speech settles (550ms)
+     * Schedule a deterministic code-based workflow after speech settles (900ms stable utterance)
      * or immediately on turnComplete. Cancels if user speaks further, stops,
      * corrects, or if Gemini already starts executing tools.
      */
@@ -497,7 +521,7 @@ class GeminiLiveService : Service() {
             }
         }
         synchronized(workflowLock) { pendingWorkflowRunnable = runnable }
-        val delayMs = if (immediate) 40L else 550L
+        val delayMs = if (immediate) 40L else 900L
         mainHandler.postDelayed(runnable, delayMs)
     }
 
@@ -960,6 +984,12 @@ class GeminiLiveService : Service() {
         if (running.get()) return START_NOT_STICKY
 
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // Learned memory feature deleted hai (user order): purani
+        // saved memory model ko kabhi nahi jayegi, yahin clear.
+        if (prefs.contains(KEY_LEARNED_MEMORY)) {
+            prefs.edit().remove(KEY_LEARNED_MEMORY).apply()
+            GeminiLiveLog.log("Purani learned memory clear kar di")
+        }
         apiKey = prefs.getString(KEY_API_KEY, "")?.trim().orEmpty()
         model = prefs.getString(KEY_MODEL, GeminiLiveProtocol.DEFAULT_MODEL)
             ?.trim().ifNullOrEmpty { GeminiLiveProtocol.DEFAULT_MODEL }
@@ -1600,7 +1630,7 @@ class GeminiLiveService : Service() {
                     if (activeCorrection != null) pendingCorrection = ""
                     calls.forEach { call ->
                         if (workflowTracker.isRunning() &&
-                            call.name !in setOf("done", "get_screen_elements", "read_screen")
+                            call.name !in setOf("get_screen_elements", "read_screen")
                         ) {
                             val stepNow = workflowTracker.snapshot().currentStepLabel
                             GeminiLiveLog.log("Workflow active: skipping parallel Gemini call ${call.name} ($stepNow)")
@@ -2080,6 +2110,7 @@ class GeminiLiveService : Service() {
                                 System.currentTimeMillis() + 4000
                             flushPlaybackAudioNow()
                             taskInstruction = newTaskAfterStop
+                            adoptUserInstructionLink(newTaskAfterStop)
                             lastUserInstruction = newTaskAfterStop
                             taskStartedMs = System.currentTimeMillis()
                             actionTaskActive =
@@ -2145,6 +2176,7 @@ class GeminiLiveService : Service() {
                                 taskStartedMs = System.currentTimeMillis()
                                 taskInstruction = incoming
                                 lastUserInstruction = incoming
+                                adoptUserInstructionLink(incoming)
                             } else if (incoming.startsWith(prev, ignoreCase = true) ||
                                 incoming.contains(prev, ignoreCase = true)
                             ) {
@@ -2297,7 +2329,9 @@ class GeminiLiveService : Service() {
                             userSpeechBuffer = ""
                         }
                     }
-                    if (actionTaskActive && tools.isEmpty() && !workflowTracker.isRunning()) {
+                    if (actionTaskActive && tools.isEmpty() &&
+                        successfulActionsThisTask == 0 &&
+                        !workflowTracker.isRunning()) {
                         val finalInstr = taskInstruction.ifBlank { lastUserInstruction }
                         if (finalInstr.isNotBlank()) {
                             scheduleWorkflowFromSpeech(finalInstr, immediate = true)
@@ -4517,23 +4551,12 @@ class GeminiLiveService : Service() {
         hostBefore: String?,
     ) {
         val argsText = args.toString()
-        // Task link sirf paste/type/instruction se yaad rakho — open_url
-        // se downloader site URL aa kar asal video link overwrite na kare.
-        val linkRegex = Regex("""https?://[^\s"'\\]+""")
-        if (toolName in setOf("paste", "type_text")) {
-            linkRegex.find(argsText)?.value?.let { taskLink = it }
-        }
-        if (toolName == "paste" && taskLink.isBlank()) {
-            val clipText = runCatching {
-                getSystemService(ClipboardManager::class.java)?.primaryClip
-                    ?.takeIf { it.itemCount > 0 }
-                    ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-            }.getOrDefault("")
-            linkRegex.find(clipText)?.value?.let { taskLink = it }
-        }
-        if (taskLink.isBlank()) {
-            linkRegex.find(taskInstruction)?.value?.let { taskLink = it }
-        }
+        // taskLink yahan KABHI set nahi hota. Pehle paste/type args,
+        // random clipboard ya instruction ka pehla URL taskLink ko
+        // poison kar deta tha (downloader/model URL asal video link
+        // ban jata tha). Verified link sirf do raston se aata hai:
+        // acceptCopiedUrl (Copy tap ke baad change+source verify) ya
+        // adoptUserInstructionLink (user ke apne bole hue URL).
         val host = when (toolName) {
             "open_url" -> GeminiLiveProtocol.extractHost(
                 args.optString("url"),
@@ -5062,7 +5085,7 @@ class GeminiLiveService : Service() {
                             "(tool=$name pkg=${currentPackage()}), " +
                             "exact Copy link khud",
                     )
-                    return copyLinkFromSheet()
+                    return copyLinkFromSheet(clipboardTextNow(), currentPackage())
                 }
                 if (GeminiLiveProtocol.shareTapIsCopyTask(
                         qsTask, qsLabel,
@@ -5241,7 +5264,7 @@ class GeminiLiveService : Service() {
                             "Quick Share guard: '$qsLabel' roka, " +
                                 "exact Copy link khud",
                         )
-                        return copyLinkFromSheet()
+                        return copyLinkFromSheet(clipboardTextNow(), currentPackage())
                     }
                     GeminiLiveProtocol.refreshTapBlock(
                         tappedEl?.label
@@ -5847,11 +5870,6 @@ class GeminiLiveService : Service() {
                 )
                 "save_answer" -> saveAnswerTool()
                 "share_answer" -> shareAnswerTool()
-                "save_memory" -> saveMemoryTool(
-                    args.optString("key"), args.optString("detail"),
-                )
-                "recall_memory" -> recallMemoryTool(args.optString("query"))
-                "forget_memory" -> forgetMemoryTool(args.optString("key"))
                 "adjust_cursor_size" -> adjustCursorSize(args.optString("direction"))
                 "draw_text" -> drawText(args)
                 "player_speed" -> playerSpeed(args.optString("value", "2"))
@@ -5895,7 +5913,6 @@ class GeminiLiveService : Service() {
             if (!failedOrBlocked && name !in setOf(
                     "done", "calculate", "get_screen_elements",
                     "set_processing_text", "clipboard_get",
-                    "recall_memory", "forget_memory", "save_memory",
                     "read_screen", "verify_fields",
                 )
             ) {
@@ -6850,11 +6867,17 @@ class GeminiLiveService : Service() {
                 return "user ne mana kar diya"
             }
         }
+        val copyBaseline = if (element.label.contains("copy", ignoreCase = true)) {
+            clipboardTextNow()
+        } else {
+            ""
+        }
+        val copySourcePkg = currentPackage()
         val result = performTap(element, longPress, "Tap index $index")
         if (!GeminiLiveProtocol.isToolFailureOrBlock(result) &&
             element.label.contains("copy", ignoreCase = true)
         ) {
-            captureClipboardUrlWithRetry(800L)
+            captureClipboardUrlWithRetry(copyBaseline, copySourcePkg, 800L)
         }
         val keyboardShiftNote = if (isBrowserOrAiEditableTap) {
             Thread.sleep(260)
@@ -6977,6 +7000,12 @@ class GeminiLiveService : Service() {
             element.label, adState.original?.host, element.intRect(),
         )
         lastTappedButtonLabel = element.label
+        val copyBaseline2 = if (element.label.contains("copy", ignoreCase = true)) {
+            clipboardTextNow()
+        } else {
+            ""
+        }
+        val copySourcePkg2 = currentPackage()
         val result = performTap(
             element, longPress, "Tap index ${element.index}",
             freshSnapshot = freshSnapshot,
@@ -6984,7 +7013,7 @@ class GeminiLiveService : Service() {
         if (!GeminiLiveProtocol.isToolFailureOrBlock(result) &&
             element.label.contains("copy", ignoreCase = true)
         ) {
-            captureClipboardUrlWithRetry(480L)
+            captureClipboardUrlWithRetry(copyBaseline2, copySourcePkg2, 480L)
         }
         val isEditableTap = element.node.nodeInfo.isEditable
         val pkgAtTap = currentPackage()?.lowercase().orEmpty()
@@ -7062,26 +7091,40 @@ class GeminiLiveService : Service() {
         }
     }
 
-    /** Poll clipboard briefly after tapping Copy so Android clipboard propagation completes cleanly. */
-    private fun captureClipboardUrlWithRetry(maxWaitMs: Long = 1000L): String {
+    /**
+     * Copy tap ke baad clipboard poll: sirf wahi URL verified hai jo
+     * baseline se BADLA ho aur source app ke host se match kare.
+     * Purana/stale clipboard URL kabhi accept nahi — copy fail ho
+     * to khali return, caller failure report karega.
+     */
+    private fun captureClipboardUrlWithRetry(
+        baselineClipboard: String,
+        sourcePackage: String?,
+        maxWaitMs: Long = 1200L,
+    ): String {
         val deadline = System.currentTimeMillis() + maxWaitMs
-        var last = ""
         while (System.currentTimeMillis() <= deadline) {
-            val clipText = runCatching {
-                getSystemService(ClipboardManager::class.java)?.primaryClip
-                    ?.takeIf { it.itemCount > 0 }
-                    ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-            }.getOrDefault("")
-            last = clipText
-            val url = Regex("""https?://[^\s"'\\]+""").find(clipText)?.value
-            if (url != null && !GeminiLiveProtocol.isPlaceholderUrl(url)) {
+            val url = GeminiLiveProtocol.acceptCopiedUrl(
+                baselineClipboard, clipboardTextNow(), sourcePackage,
+            )
+            if (url != null) {
                 taskLink = url
-                GeminiLiveLog.log("Captured copied taskLink: ${url.take(80)}")
+                lastCopiedLink = url
+                lastCopiedLinkAtMs = System.currentTimeMillis()
+                GeminiLiveLog.log(
+                    "LINK COPY VERIFY provenance: baseline badla, " +
+                        "source=$sourcePackage url=${url.take(80)}",
+                )
                 return url
             }
             sleepCancellable(80)
         }
-        return last
+        GeminiLiveLog.log(
+            "LINK COPY VERIFY NAHI: clipboard baseline se nahi badla " +
+                "ya source host match nahi (source=$sourcePackage), " +
+                "purana link use nahi hoga",
+        )
+        return ""
     }
 
     private fun finalSearchBarBlock(
@@ -8343,22 +8386,26 @@ class GeminiLiveService : Service() {
             ime != null && ime.hasInputConnection() &&
                 ime.performEditorAction(actionId)
         }
+        // Har keyboard par: ACTION_IME_ENTER focused field par
+        // chalta hai chahe Gboard/Samsung/FreePilot koi bhi ho.
+        // Pehle ye sirf search par tha, is liye user keyboard par
+        // done/send/next/newline enter fail hota tha.
+        attempts += "ime-enter-action" to {
+            if (Build.VERSION.SDK_INT < 30) false else {
+                val f = focusedNode()
+                val ok = f != null && runCatching {
+                    f.performAction(
+                        AccessibilityNodeInfo.AccessibilityAction
+                            .ACTION_IME_ENTER.id,
+                    )
+                }.getOrDefault(false)
+                runCatching { f?.recycle() }
+                ok
+            }
+        }
         if (isSearch) {
             attempts += "ime-enter-key" to {
                 FreePilotKeyboardIME.getInstance()?.sendEnterKey() == true
-            }
-            attempts += "ime-enter-action" to {
-                if (Build.VERSION.SDK_INT < 30) false else {
-                    val f = focusedNode()
-                    val ok = f != null && runCatching {
-                        f.performAction(
-                            AccessibilityNodeInfo.AccessibilityAction
-                                .ACTION_IME_ENTER.id,
-                        )
-                    }.getOrDefault(false)
-                    runCatching { f?.recycle() }
-                    ok
-                }
             }
             attempts += "search-button-tap" to {
                 val btn = captureSnapshotFresh().firstOrNull { el ->
@@ -8781,29 +8828,10 @@ class GeminiLiveService : Service() {
     }
 
     private fun clipboardGet(): String {
-        val cm = getSystemService(ClipboardManager::class.java)
-        val text = runCatching {
-            cm?.primaryClip?.takeIf { it.itemCount > 0 }
-                ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-        }.getOrDefault("")
-        Regex("""https?://[^\s"'\\]+""").find(text)?.value?.let { url ->
-            // Identity lock: pehle se copied exact link hai to
-            // clipboard ka dusra/example link usay overwrite nahi karega.
-            if (taskLink.isNotBlank() && taskLink != url &&
-                !GeminiLiveProtocol.isPlaceholderUrl(taskLink)
-            ) {
-                GeminiLiveLog.log(
-                    "Clipboard URL identity lock: taskLink rakha, " +
-                        "dusra link ignore",
-                )
-                return@let
-            }
-            if (GeminiLiveProtocol.isPlaceholderUrl(url)) return@let
-            taskLink = url
-            lastCopiedLink = url
-            lastCopiedLinkAtMs = System.currentTimeMillis()
-            GeminiLiveLog.log("Captured clipboard URL into taskLink: ${url.take(80)}")
-        }
+        // Read-only: clipboard parhna taskLink ko kabhi set/overwrite
+        // nahi karta (identity lock wala purana rasta stale link ko
+        // permanent bana deta tha).
+        val text = clipboardTextNow()
         GeminiLiveLog.log("Tool clipboard_get: ${text.length} chars")
         return if (text.isEmpty()) {
             "clipboard khali hai ya background mein parhna allowed nahi"
@@ -8892,25 +8920,36 @@ class GeminiLiveService : Service() {
                 ?.takeIf { it.itemCount > 0 }
                 ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
         }.getOrDefault("")
-        val exactText = GeminiLiveProtocol.exactPasteText(
-            nonTruncatedText, taskLink, clipNow,
-        )
-        if (exactText.isBlank() &&
-            GeminiLiveProtocol.isPlaceholderUrl(nonTruncatedText)
+        // "jo copy hai" bola ho to live clipboard hi sach hai,
+        // purana taskLink/model text usay override nahi karega
+        // (Notes paste error ki asal wajah yahi thi).
+        val exactText = if (
+            source == GeminiLiveProtocol.PasteSource.CLIPBOARD &&
+            clipNow.isNotBlank()
         ) {
-            return "PASTE ROKA: ye example/fake link hai, exact " +
-                "copied link nahi. Pehle copy_video_link se asal " +
-                "link copy karo, phir paste hoga."
+            clipNow.trim()
+        } else {
+            GeminiLiveProtocol.exactPasteText(
+                nonTruncatedText, taskLink, clipNow,
+            )
         }
-        // Link paste hamesha exact taskLink, raw clipboard/model
-        // text kabhi nahi. Clipboard pehle exact se set+verify.
+        if (exactText.isBlank() &&
+            (GeminiLiveProtocol.isPlaceholderUrl(nonTruncatedText) ||
+                GeminiLiveProtocol.extractFirstUrl(nonTruncatedText)
+                    .isNotBlank())
+        ) {
+            return "PASTE ROKA: ye example/fake ya unverified link " +
+                "hai, exact copied link nahi. Pehle copy_video_link " +
+                "se asal link copy karo, phir paste hoga."
+        }
+        // Effective text clipboard mein set+verify karke paste hota
+        // hai (har keyboard par ACTION_PASTE/set-text chalta hai).
         val effectiveText = when {
-            exactText.contains("http") -> {
+            exactText.isNotBlank() -> {
                 setClipboardVerified(exactText)
                 exactText
             }
-            source == GeminiLiveProtocol.PasteSource.CLIPBOARD -> ""
-            else -> exactText
+            else -> ""
         }
         if (exactText != nonTruncatedText.trim()) {
             GeminiLiveLog.log(
@@ -9260,7 +9299,7 @@ class GeminiLiveService : Service() {
         return if (ok) "element drag ho gaya" else "drag fail"
     }
 
-    private fun openUrl(raw: String, forceChrome: Boolean = false): String {
+    private fun openUrl(raw: String): String {
         // 'open this' app hai, website nahi: domain na ho aur app
         // list mein naam ho to app hi kholo, browser nahi.
         if (GeminiLiveProtocol.openRouteFor(
@@ -9283,47 +9322,30 @@ class GeminiLiveService : Service() {
         return try {
             val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val instrLower = taskInstruction.ifBlank { lastUserInstruction }.lowercase()
-            val explicitOtherBrowser = GeminiLiveProtocol.namedBrowserPackage(instrLower)
-                ?.let { !GeminiLiveProtocol.samePackage(it, "com.android.chrome") } == true
-            val wantChrome = forceChrome ||
-                (!explicitOtherBrowser && (
-                    instrLower.contains("chrome") ||
-                        instrLower.contains("gallery") ||
-                        instrLower.contains("download video") ||
-                        instrLower.contains("download this video") ||
-                        instrLower.contains("video download") ||
-                        instrLower.contains("song download") ||
-                        instrLower.contains("download song")
-                    ))
+            val instr = taskInstruction.ifBlank { lastUserInstruction }
             val browsers = GeminiLiveProtocol.ADBLOCK_BROWSERS +
                 "com.android.chrome"
             val installedBrowsers = browsers.filter {
                 packageManager.getLaunchIntentForPackage(it) != null
             }
-            val chosenBrowser = if (wantChrome && installedBrowsers.any {
-                    GeminiLiveProtocol.samePackage(it, "com.android.chrome")
-                }
-            ) {
-                installedBrowsers.first {
-                    GeminiLiveProtocol.samePackage(it, "com.android.chrome")
-                }
-            } else {
-                GeminiLiveProtocol.preferredBrowserPackage(
-                    installedBrowsers, taskInstruction,
-                    pinned = taskBrowserPackage,
-                    foreground = currentPackage(),
-                )
+            // Named browser literal; unnamed exact Brave first.
+            // Download/gallery words never force Chrome.
+            val chosenBrowser = GeminiLiveProtocol.chooseBrowserForSite(
+                installedBrowsers, instr,
+                pinned = taskBrowserPackage,
+            )
+            // Named browser installed nahi: default browser mein
+            // chup chaap substitute kabhi nahi, ruk kar batao.
+            val namedPkg = GeminiLiveProtocol.namedBrowserPackage(instr)
+            if (namedPkg != null && chosenBrowser == null) {
+                return "BROWSER NAHI HAI: tumne jis browser ka naam " +
+                    "liya wo phone mein installed nahi hai, is liye " +
+                    "site nahi kholi. Dusra browser bolo ya pehle " +
+                    "wo install karo."
             }
             chosenBrowser?.let { browserPkg ->
                 viewIntent.setPackage(browserPkg)
-                GeminiLiveLog.log(
-                    if (wantChrome && browserPkg == "com.android.chrome") {
-                        "Browser priority: Chrome (Gallery download)"
-                    } else {
-                        "Browser priority: $browserPkg"
-                    },
-                )
+                GeminiLiveLog.log("Browser priority: $browserPkg")
             }
             startActivity(viewIntent)
             // Khud kholi hui site hai, ad redirect samajh kar mat kaato.
@@ -13019,64 +13041,6 @@ class GeminiLiveService : Service() {
             "Music mein exact search karke play karo."
     }
 
-    // ---- Learned memory store (app private SharedPreferences JSON) ----
-    private fun loadMemories(): List<GeminiLiveProtocol.LearnedMemory> =
-        GeminiLiveProtocol.decodeMemories(
-            getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getString(KEY_LEARNED_MEMORY, null),
-        )
-
-    private fun storeMemories(
-        memories: List<GeminiLiveProtocol.LearnedMemory>,
-    ) {
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(
-                KEY_LEARNED_MEMORY,
-                GeminiLiveProtocol.encodeMemories(memories),
-            ).apply()
-    }
-
-    private fun saveMemoryTool(key: String, detail: String): String {
-        val updated = GeminiLiveProtocol.upsertMemory(
-            loadMemories(), key, detail, System.currentTimeMillis(),
-        ) ?: return "MEMORY SAVE NAHI HUI: key/detail khali hai ya " +
-            "private data (password/OTP/card) hai, wo kabhi save nahi hota"
-        storeMemories(updated)
-        GeminiLiveLog.log(
-            "Learned memory save: '${key.trim().lowercase()}' " +
-                "(total ${updated.size})",
-        )
-        return "memory save ho gayi: '${key.trim().lowercase()}' " +
-            "(total ${updated.size} yaadein)"
-    }
-
-    private fun recallMemoryTool(query: String): String {
-        val found = GeminiLiveProtocol.recallMemories(loadMemories(), query)
-        GeminiLiveLog.log(
-            "Learned memory recall '$query': ${found.size} mili",
-        )
-        return if (found.isEmpty()) {
-            "is kaam ki koi seekhi hui memory nahi hai, naya tareeqa " +
-                "try karo aur success par save_memory karo"
-        } else {
-            "seekhi hui memory:\n" + found.joinToString("\n") {
-                "- ${it.key}: ${it.detail} (success x${it.successCount})"
-            } + "\nYehi tareeqa pehle use karo; fail ho to naya " +
-                "seekh kar save_memory se update karo."
-        }
-    }
-
-    private fun forgetMemoryTool(key: String): String {
-        val before = loadMemories()
-        val after = GeminiLiveProtocol.forgetMemory(before, key)
-        storeMemories(after)
-        return if (after.size < before.size) {
-            "memory bhool gaya: '${key.trim().lowercase()}'"
-        } else {
-            "aisi memory mili hi nahi: '${key.trim().lowercase()}'"
-        }
-    }
-
     /** Launchable apps cache background mein; UI mein kabhi show nahi. */
     private fun refreshAppCacheAsync() {
         thread(name = "gemini-live-appcache", isDaemon = true) {
@@ -13155,7 +13119,10 @@ class GeminiLiveService : Service() {
      * down/side swipe karta tha aur "Copy" label pehchana hi
      * nahi jata tha, sheet tez scroll hoti rehti thi.
      */
-    private fun copyLinkFromSheet(): String {
+    private fun copyLinkFromSheet(
+        baselineClipboard: String,
+        sourcePackage: String?,
+    ): String {
         fun visibleCopy(): SnapshotElement? {
             val snap = captureSnapshotFresh()
             return snap.firstOrNull { el ->
@@ -13190,12 +13157,16 @@ class GeminiLiveService : Service() {
                         "swipe baghair exact tap",
                 )
                 performTap(copyEl, false, "Copy link exact")
-                val clip = captureClipboardUrlWithRetry(1200L).ifBlank { clipboardGet() }
-                return if (taskLink.isNotBlank()) {
-                    "LINK COPY VERIFY: $taskLink agla step karo, " +
-                        "dobara copy nahi"
+                val copied = captureClipboardUrlWithRetry(
+                    baselineClipboard, sourcePackage, 1200L,
+                )
+                return if (copied.isNotBlank()) {
+                    "LINK COPY VERIFY: $copied agla step karo"
                 } else {
-                    "Copy tap hua lekin clipboard verify nahi: $clip"
+                    "LINK COPY FAIL: Copy tap ke baad clipboard " +
+                        "baseline se nahi badla ya source link nahi " +
+                        "aya. Purana link paste nahi hoga. Share " +
+                        "sheet dobara khol kar exact Copy tap karo."
                 }
             }
             if (swipes >= 2) break
@@ -13216,24 +13187,43 @@ class GeminiLiveService : Service() {
             "dabao, sheet mein exact Copy dhundo"
     }
     private fun copyVideoLink(): String {
-        if (taskLink.isNotBlank()) return "LINK PEHLE SE COPY HAI: $taskLink dobara copy mat karo, agla step karo."
-        // Never reuse a stale cross-task link from earlier videos — always copy
-        // the video currently on screen.
-        if (!tapLabelExact("Share")) return "Share button nahi mila, fresh screen dekho"
-        return copyLinkFromSheet()
+        // Hamesha fresh copy: screen par jo video hai usi ka link.
+        // Purana taskLink ho tab bhi "pehle se copy hai" keh kar
+        // stale link reuse kabhi nahi (Video A -> B switch fix).
+        val sourcePackage = currentPackage()
+        val baseline = clipboardTextNow()
+        if (!tapLabelExact("Share")) {
+            return "Share button nahi mila, fresh screen dekho"
+        }
+        val result = copyLinkFromSheet(baseline, sourcePackage)
+        if (!result.startsWith("LINK COPY VERIFY")) {
+            // Copy fail: purana verified link bhi is video ka saboot
+            // nahi, is liye taskLink clear taake galat paste na ho.
+            taskLink = ""
+        }
+        return result
     }
     private fun downloadVideo(format: String): String {
-        if (taskLink.isBlank()) { val r=copyVideoLink(); if (taskLink.isBlank()) return r }
+        // YouTube (ya kisi video app) par hon to hamesha current
+        // video ka fresh copy; browser mein pehle se verified link
+        // ho to wahi reuse (dobara copy ki zaroorat nahi).
+        val pkgNow = currentPackage()?.lowercase().orEmpty()
+        val onVideoApp = pkgNow.contains("youtube") ||
+            pkgNow.contains("instagram") || pkgNow.contains("tiktok")
+        if (onVideoApp || taskLink.isBlank()) {
+            val r = copyVideoLink()
+            if (taskLink.isBlank()) return r
+        }
         // Ek site unavailable ho to refresh loop nahi: agli verified
-        // site Chrome mein khulegi, link wahan paste hoga.
+        // site Brave (named ho to wahi browser) mein khulegi.
         val tried = mutableSetOf<String>()
         var lastResult = ""
         for (site in GeminiLiveProtocol.downloaderSites(format)) {
             if (isTaskCancelled()) break
             val host = GeminiLiveProtocol.extractHost(site) ?: site
             tried += host
-            GeminiLiveLog.log("Download site try (Chrome -> Gallery): $site")
-            openUrl(site, forceChrome = true)
+            GeminiLiveLog.log("Download site try: $site")
+            openUrl(site)
             // Poll intelligently until an editable input box or unavailable error appears.
             var texts: List<String> = emptyList()
             val loadDeadline = System.currentTimeMillis() + 4000L
@@ -13318,7 +13308,7 @@ class GeminiLiveService : Service() {
             "web browser", "samsung internet",
         )
         var match: GeminiLiveProtocol.CachedApp? = null
-        if (genericBrowserReq && GeminiLiveProtocol.namedBrowserPackage(instr) == null) {
+        if (genericBrowserReq) {
             val cacheNow = appCache.ifEmpty {
                 cacheHit = false
                 refreshAppCache()
@@ -13328,7 +13318,7 @@ class GeminiLiveService : Service() {
                 instr,
                 foreground = currentPackage(),
             )
-            if (prefPkg != null && prefPkg != "com.android.chrome") {
+            if (prefPkg != null) {
                 match = cacheNow.firstOrNull {
                     GeminiLiveProtocol.samePackage(it.packageName, prefPkg)
                 } ?: GeminiLiveProtocol.CachedApp(prefPkg, prefPkg)

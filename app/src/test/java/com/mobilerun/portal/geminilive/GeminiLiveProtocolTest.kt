@@ -2239,131 +2239,6 @@ class GeminiLiveProtocolTest {
     }
 
     @Test
-    fun learnedMemoryStoreRecallForget() {
-        var mem = GeminiLiveProtocol.upsertMemory(
-            emptyList(), "Song Download",
-            "example site se, link paste, press_enter, download button",
-            1000L,
-        )!!
-        assertEquals(1, mem.size)
-        assertEquals("song download", mem[0].key)
-        mem = GeminiLiveProtocol.upsertMemory(
-            mem, "song download", "nayi site se download", 2000L,
-        )!!
-        assertEquals(1, mem.size)
-        assertEquals(2, mem[0].successCount)
-        val found = GeminiLiveProtocol.recallMemories(
-            mem, "song download karna hai",
-        )
-        assertEquals(1, found.size)
-        assertTrue(
-            GeminiLiveProtocol.recallMemories(mem, "wallpaper").isEmpty(),
-        )
-        // Private data kabhi save nahi.
-        assertEquals(
-            null,
-            GeminiLiveProtocol.upsertMemory(
-                mem, "login", "password hai mera", 3000L,
-            ),
-        )
-        assertTrue(
-            GeminiLiveProtocol.containsPrivateData("otp 123456"),
-        )
-        // Encode/decode round trip (export/import JSON).
-        val json = GeminiLiveProtocol.encodeMemories(mem)
-        val back = GeminiLiveProtocol.decodeMemories(json)
-        assertEquals(mem, back)
-        assertTrue(GeminiLiveProtocol.decodeMemories("garbage").isEmpty())
-        // Forget.
-        assertTrue(
-            GeminiLiveProtocol.forgetMemory(mem, "Song Download").isEmpty(),
-        )
-        // Cap 100 + prune: 105 entries daalo, 100 rehni chahiye.
-        var many = emptyList<GeminiLiveProtocol.LearnedMemory>()
-        for (i in 1..105) {
-            many = GeminiLiveProtocol.upsertMemory(
-                many, "task $i", "site $i se kaam", i.toLong(),
-            )!!
-        }
-        assertEquals(GeminiLiveProtocol.MAX_MEMORIES, many.size)
-        assertEquals(100, GeminiLiveProtocol.MAX_MEMORIES)
-        val ctx = GeminiLiveProtocol.compactMemoryContext(many)
-        assertTrue(ctx.contains("seekhi hui memory"))
-        assertTrue(ctx.lines().size <= 11) // top 10 + header
-        val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
-        assertTrue(ins.contains("LEARNED MEMORY"))
-        assertTrue(ins.contains("save_memory"))
-        val names = GeminiLiveProtocol.functionDeclarations()
-            .let { arr ->
-                (0 until arr.length()).map {
-                    arr.getJSONObject(it).getString("name")
-                }
-            }
-        assertTrue(
-            names.containsAll(
-                listOf("save_memory", "recall_memory", "forget_memory"),
-            ),
-        )
-    }
-
-    @Test
-    fun bottomNavMapping() {
-        assertEquals(
-            "hero",
-            GeminiLiveProtocol.navSection(GeminiLiveProtocol.NavTab.HOME),
-        )
-        assertEquals(
-            "log",
-            GeminiLiveProtocol.navSection(GeminiLiveProtocol.NavTab.TASKS),
-        )
-        assertEquals(
-            "log",
-            GeminiLiveProtocol.navSection(
-                GeminiLiveProtocol.NavTab.HISTORY,
-            ),
-        )
-        assertEquals(
-            "settings",
-            GeminiLiveProtocol.navSection(GeminiLiveProtocol.NavTab.MORE),
-        )
-    }
-
-    @Test
-    fun memoryMarkdownFormatRoundtrip() {
-        val mem = listOf(
-            GeminiLiveProtocol.LearnedMemory(
-                "song-download",
-                "site.com | link paste>enter>download wait", 3, 1000L,
-            ),
-            GeminiLiveProtocol.LearnedMemory(
-                "wallpaper", "settings>wallpaper>choose", 1, 2000L,
-            ),
-        )
-        val md = GeminiLiveProtocol.memoriesToMarkdown(mem)
-        assertTrue(md.startsWith("# FreePilot Live Memory"))
-        assertTrue(md.contains("- song-download | site.com"))
-        assertTrue(md.contains("ok3"))
-        val fromMd = GeminiLiveProtocol.parseMemoryImport(md)
-        assertEquals(2, fromMd.size)
-        assertEquals(3, fromMd[0].successCount)
-        // JSON import bhi, dono mila hua bhi.
-        val json = GeminiLiveProtocol.encodeMemories(mem)
-        assertEquals(2, GeminiLiveProtocol.parseMemoryImport(json).size)
-        val both = GeminiLiveProtocol.parseMemoryImport(
-            md + "\n\n<!-- JSON backup -->\n" + json,
-        )
-        assertEquals(2, both.size) // dedupe key par
-        // Short line context kam tokens.
-        val line = GeminiLiveProtocol.memoryLine(mem[0])
-        assertTrue(line.length < 90)
-        // Detail cap 160.
-        val long = GeminiLiveProtocol.upsertMemory(
-            emptyList(), "x", "a".repeat(500), 1L,
-        )!!
-        assertTrue(long[0].detail.length <= 160)
-    }
-
-    @Test
     fun readScreenToolAndTraining() {
         val names = GeminiLiveProtocol.functionDeclarations()
             .let { arr ->
@@ -2872,7 +2747,7 @@ class GeminiLiveProtocolTest {
 
 
     @Test
-    fun pasteClearAndMemoryAutoSave() {
+    fun pasteClearDefaultReplace() {
         // Default replace, append sirf user kahe to.
         assertFalse(
             GeminiLiveProtocol.wantsAppend(
@@ -2903,41 +2778,8 @@ class GeminiLiveProtocolTest {
                 "naya prompt", "naya prompt purana",
             ),
         )
-        // Memory auto-save record: site key, steps detail.
-        val rec = GeminiLiveProtocol.autoMemoryForTask(
-            "whoer.net par location search karo",
-            listOf("link/site khul gayi"),
-            listOf("open_url: whoer", "read_screen: location"),
-            "location mil gayi",
-        )
-        assertEquals("whoer.net", rec?.key)
-        assertTrue(rec!!.detail.contains("link/site khul gayi"))
-        // Sawal-jawab auto-save nahi.
-        assertEquals(
-            null,
-            GeminiLiveProtocol.autoMemoryForTask(
-                "awaaz aa rahi hai meri", emptyList(), emptyList(), "ji",
-            ),
-        )
-        // Private data auto-save nahi.
-        assertEquals(
-            null,
-            GeminiLiveProtocol.autoMemoryForTask(
-                "password likh kar login karo",
-                listOf("text type ho gaya"), emptyList(), "ho gaya",
-            ),
-        )
-        // Duplicate same key update, do entries nahi.
-        val once = GeminiLiveProtocol.upsertMemory(
-            emptyList(), rec.key, rec.detail, 1000L,
-        )!!
-        val twice = GeminiLiveProtocol.upsertMemory(
-            once, rec.key, rec.detail, 2000L,
-        )!!
-        assertEquals(1, twice.size)
-        assertEquals(2, twice[0].successCount)
         val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
-        assertTrue(ins.contains("LEARNED MEMORY AUTO-SAVE"))
+        assertTrue(!ins.contains("LEARNED MEMORY"))
         assertTrue(ins.contains("purana text hamesha clear"))
     }
 
@@ -4187,6 +4029,10 @@ class GeminiLiveProtocolTest {
         assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
             "type_text", "{text:safari}", emptyList(), 1,
             "safari search karo") != null)
+        // Result title mein "search" lafz ho to tap jaiz hai.
+        assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
+            "tap_element", "{expect:search results song}",
+            cp, 0, "gana chalao") == null)
         // Naya query jaiz, user khud refresh bole to jaiz.
         assertTrue(GeminiLiveProtocol.workflowRepeatBlock(
             "type_text", "{text:lofi}", emptyList(), 0,
@@ -4710,9 +4556,9 @@ class GeminiLiveProtocolTest {
             ) != null,
         )
 
-        // Browser pinning wins over default preference.
+        // Unnamed site: exact Brave wins over pinned Chrome.
         assertEquals(
-            "com.android.chrome",
+            "com.brave.browser",
             GeminiLiveProtocol.preferredBrowserPackage(
                 listOf("com.brave.browser", "com.android.chrome"),
                 "download karo",
@@ -5021,6 +4867,43 @@ class GeminiLiveProtocolTest {
         assertEquals(
             "com.android.chrome",
             GeminiLiveProtocol.preferredBrowserPackage(installed, "Chrome mein YouTube video download karo"),
+        )
+    }
+
+    @Test
+    fun siteOpeningBraveUnnamedNamedLiteral() {
+        val installed = listOf("com.android.chrome", "com.brave.browser")
+        // Unnamed download/site: exact Brave even if Chrome pinned/foreground.
+        assertEquals(
+            "com.brave.browser",
+            GeminiLiveProtocol.chooseBrowserForSite(
+                installed, "YouTube video download karo gallery mein",
+                pinned = "com.android.chrome",
+            ),
+        )
+        assertEquals(
+            "com.brave.browser",
+            GeminiLiveProtocol.preferredBrowserPackage(
+                installed, "ye site kholo",
+                pinned = "com.android.chrome",
+                foreground = "com.android.chrome",
+            ),
+        )
+        // Named browser literal.
+        assertEquals(
+            "com.android.chrome",
+            GeminiLiveProtocol.chooseBrowserForSite(installed, "Chrome mein site kholo"),
+        )
+        assertEquals(
+            "com.brave.browser",
+            GeminiLiveProtocol.chooseBrowserForSite(installed, "Brave mein site kholo"),
+        )
+        // Named but not installed: no silent substitute.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.chooseBrowserForSite(
+                listOf("com.brave.browser"), "Chrome mein site kholo",
+            ),
         )
     }
 
@@ -5495,8 +5378,17 @@ class GeminiLiveProtocolTest {
         val exact = "https://youtu.be/abc123XYZ"
         assertEquals(exact, GeminiLiveProtocol.exactPasteText(
             "https://example.com/video", exact, "https://example.com/x"))
+        // Blank paste = live clipboard (user ne abhi jo copy kiya),
+        // purana taskLink usay override nahi karega.
+        assertEquals("https://youtu.be/other999",
+            GeminiLiveProtocol.exactPasteText(
+                "", exact, "https://youtu.be/other999"))
+        assertEquals("note wala text",
+            GeminiLiveProtocol.exactPasteText(
+                "note wala text", exact, "https://youtu.be/other999"))
+        // Model ka hallucinated URL kabhi paste nahi.
         assertEquals(exact, GeminiLiveProtocol.exactPasteText(
-            "", exact, "https://youtu.be/other999"))
+            "https://youtu.be/hallucinated1", exact, ""))
         assertEquals("", GeminiLiveProtocol.exactPasteText(
             "https://example.com/video", "", ""))
         assertTrue(GeminiLiveProtocol.isPlaceholderUrl(
@@ -5819,8 +5711,11 @@ class GeminiLiveProtocolTest {
         // Once identity: wahi attach/copy dobara band, dobara bolne par jaiz.
         assertTrue(GeminiLiveProtocol.onceOnlyIdentityBlock(
             "attach_exact_image", 1, "gemini edit karo") != null)
+        // Copy/download dobara jaiz: dusri video ka fresh copy lazmi.
         assertTrue(GeminiLiveProtocol.onceOnlyIdentityBlock(
-            "copy_video_link", 1, "link copy karo") != null)
+            "copy_video_link", 1, "link copy karo") == null)
+        assertTrue(GeminiLiveProtocol.onceOnlyIdentityBlock(
+            "download_video", 1, "video download karo") == null)
         assertTrue(GeminiLiveProtocol.onceOnlyIdentityBlock(
             "attach_exact_image", 1, "dobara photo lo edit karo") == null)
         assertTrue(GeminiLiveProtocol.onceOnlyIdentityBlock(
@@ -6048,5 +5943,68 @@ class GeminiLiveProtocolTest {
         assertEquals(null, block(
             "kesariya song", true, bar.rect, 500, 140, elapsed = 31000L,
         ))
+    }
+
+    @Test
+    fun linkProvenanceAndGuardSimplification() {
+        val yt = "com.google.android.youtube"
+        // Stale unrelated clipboard pehle se tha, copy fail/unchanged:
+        // purana link accept nahi hoga.
+        assertEquals(null, GeminiLiveProtocol.acceptCopiedUrl(
+            "https://example.com/old", "https://example.com/old", yt))
+        assertEquals(null, GeminiLiveProtocol.acceptCopiedUrl(
+            "https://youtu.be/oldVideo1", "https://youtu.be/oldVideo1", yt))
+        // Clipboard badla + YouTube host = verified.
+        assertEquals("https://youtu.be/newVideo2",
+            GeminiLiveProtocol.acceptCopiedUrl(
+                "https://youtu.be/oldVideo1",
+                "https://youtu.be/newVideo2", yt))
+        // Downloader/model URL source link nahi ban sakta.
+        assertEquals(null, GeminiLiveProtocol.acceptCopiedUrl(
+            "", "https://noadsdl.com", yt))
+        assertEquals(null, GeminiLiveProtocol.acceptCopiedUrl(
+            "", "https://example.com/video", yt))
+        assertEquals(null, GeminiLiveProtocol.acceptCopiedUrl(
+            "", "https://youtu.be/abc...", yt))
+        // Video A -> B: B ka link hi accept, A stale nahi.
+        assertEquals("https://www.youtube.com/watch?v=B2",
+            GeminiLiveProtocol.acceptCopiedUrl(
+                "https://www.youtube.com/watch?v=A1",
+                "https://www.youtube.com/watch?v=B2", yt))
+        // Generic location par whoer lazmi nahi; explicit whoer par hai.
+        assertTrue(GeminiLiveProtocol.missingDoneMilestones(
+            "my location search karo", emptyList(), emptyList(),
+        ).isEmpty())
+        assertTrue(GeminiLiveProtocol.missingDoneMilestones(
+            "whoer.net par location search karo", emptyList(), emptyList(),
+        ).isNotEmpty())
+        // Compound prompt workflow hijack nahi karega.
+        assertTrue(LiveWorkflowEngine.isCompoundMultiAction(
+            "whatsapp par ali ko hello bhejo aur torch on karo"))
+        assertEquals(null, LiveWorkflowEngine.planFor(
+            "WhatsApp par Ali ko hello bhejo aur torch on karo"))
+        // Notes body field title/search par jeet-ta hai.
+        val title = GeminiLiveProtocol.InputCandidate(
+            1, "Title", "id/title",
+            GeminiLiveProtocol.IntRect(40, 100, 1000, 200),
+            editable = true, focused = false, visible = true, enabled = true)
+        val body = GeminiLiveProtocol.InputCandidate(
+            2, "Note", "id/note_body",
+            GeminiLiveProtocol.IntRect(40, 240, 1000, 1200),
+            editable = true, focused = false, visible = true, enabled = true)
+        assertEquals(2, GeminiLiveProtocol.pickInputField(
+            listOf(title, body))?.index)
+        // Named Brave absent: choose null (service ruk kar batayega,
+        // default substitute nahi). Unnamed Brave absent: ad-block
+        // fallback, phir Chrome.
+        assertEquals(null, GeminiLiveProtocol.chooseBrowserForSite(
+            listOf("com.android.chrome"), "Brave mein site kholo"))
+        assertEquals("org.mozilla.firefox",
+            GeminiLiveProtocol.chooseBrowserForSite(
+                listOf("org.mozilla.firefox", "com.android.chrome"),
+                "site kholo"))
+        assertEquals("com.android.chrome",
+            GeminiLiveProtocol.chooseBrowserForSite(
+                listOf("com.android.chrome"), "site kholo"))
     }
 }
