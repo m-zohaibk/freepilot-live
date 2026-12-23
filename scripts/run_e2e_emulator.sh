@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+mkdir -p artifacts/device
+
+echo "=== Waiting for full Android boot ==="
+adb wait-for-device
+for _ in $(seq 1 90); do
+  BOOT="$(adb shell getprop sys.boot_completed | tr -d '\r')"
+  if [ "$BOOT" = "1" ]; then
+    break
+  fi
+  sleep 2
+done
+adb shell wm dismiss-keyguard || true
+adb shell input keyevent 82 || true
+adb shell settings put global window_animation_scale 0 || true
+adb shell settings put global transition_animation_scale 0 || true
+adb shell settings put global animator_duration_scale 0 || true
+
+echo "=== Recording emulator details ==="
+{
+  echo "model=$(adb shell getprop ro.product.model | tr -d '\r')"
+  echo "android_release=$(adb shell getprop ro.build.version.release | tr -d '\r')"
+  echo "sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+  echo "abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')"
+  echo "size=$(adb shell wm size | tr -d '\r')"
+  echo "density=$(adb shell wm density | tr -d '\r')"
+} | tee artifacts/device/device_info.txt
+
+echo "=== Installing fake target apps + FreePilot debug + androidTest ==="
+adb install -r -g "$(find testapps/fake-youtube/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+adb install -r -g "$(find testapps/fake-brave/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+adb install -r -g "$(find testapps/fake-chrome/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+adb install -r -g "$(find testapps/fake-apps/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+APP_APK="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+TEST_APK="$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' | head -n1)"
+adb install -r -g "$APP_APK"
+adb install -r -g "$TEST_APK"
+
+echo "=== Enabling accessibility service and runtime permissions ==="
+adb shell appops set com.zohaib.freepilotlive SYSTEM_ALERT_WINDOW allow || true
+adb shell appops set com.zohaib.freepilotlive MANAGE_EXTERNAL_STORAGE allow || true
+adb shell pm grant com.zohaib.freepilotlive android.permission.POST_NOTIFICATIONS || true
+adb shell pm grant com.zohaib.freepilotlive android.permission.RECORD_AUDIO || true
+adb shell pm grant com.zohaib.freepilotlive android.permission.READ_MEDIA_IMAGES || true
+adb shell pm grant com.zohaib.freepilotlive android.permission.READ_CONTACTS || true
+adb shell settings put secure enabled_accessibility_services com.zohaib.freepilotlive/com.mobilerun.portal.service.MobilerunAccessibilityService
+adb shell settings put secure accessibility_enabled 1
+sleep 4
+
+adb shell dumpsys accessibility > artifacts/device/accessibility_before.txt || true
+adb shell ime list -s > artifacts/device/ime_list.txt || true
+adb logcat -c || true
+adb logcat -v threadtime > artifacts/device/logcat.txt &
+LOGCAT_PID=$!
+
+echo "=== Running FreePilotE2ETest ==="
+set +e
+adb shell am instrument -w -r \
+  -e class com.mobilerun.portal.geminilive.FreePilotE2ETest \
+  com.zohaib.freepilotlive.test/androidx.test.runner.AndroidJUnitRunner \
+  | tee artifacts/device/instrumentation.txt
+INSTR_RC=$?
+set -e
+
+echo "=== Collecting device artifacts ==="
+adb shell screencap -p /sdcard/final_screen.png || true
+adb pull /sdcard/final_screen.png artifacts/device/final_screen.png || true
+adb shell uiautomator dump /sdcard/final_ui.xml || true
+adb pull /sdcard/final_ui.xml artifacts/device/final_ui.xml || true
+adb shell dumpsys accessibility > artifacts/device/accessibility_after.txt || true
+adb pull /sdcard/Android/data/com.zohaib.freepilotlive/files/fp_test_artifacts artifacts/device/per_test || true
+kill "$LOGCAT_PID" || true
+
+if [ "$INSTR_RC" -ne 0 ] || grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_RESULT: shortMsg=|Process crashed" artifacts/device/instrumentation.txt; then
+  echo "::error::Android E2E instrumentation tests failed"
+  exit 1
+fi
+if ! grep -qE "OK \([0-9]+ tests?\)" artifacts/device/instrumentation.txt; then
+  echo "::error::Instrumentation did not report OK summary"
+  exit 1
+fi
