@@ -41,7 +41,7 @@ class DeepLinkContractInstrumentedTest {
         val context = instrumentation.targetContext
         fixturePackage = instrumentation.context.packageName
         // A null service makes this an explicit headless call even if another test enabled a11y.
-        handler = ApiHandler(StateRepository(null), { null }, { context.packageManager }, { "test" }, context)
+        handler = ApiHandler(StateRepository(null), { context.packageManager }, { "test" }, context)
         dispatcher = ActionDispatcher(handler)
     }
 
