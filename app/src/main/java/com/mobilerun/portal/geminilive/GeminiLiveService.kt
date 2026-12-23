@@ -3841,22 +3841,49 @@ class GeminiLiveService : Service() {
         sendElementList(snapshot, trigger, force)
     }
 
-    /** Lightweight numeric hash of screen state to verify a tap changed the screen. */
+    private val bareClockTextRx = Regex("^\\d{1,2}:\\d{2}(?::\\d{2})?$")
+
+    /** Lightweight numeric hash of screen state (including visible status text) to verify a tap changed the screen. */
     private fun screenHash(): Int {
+        val service = MobilerunAccessibilityService.getInstance()
         val pkg = runCatching {
-            MobilerunAccessibilityService.getInstance()?.getPhoneState()?.packageName
+            service?.getPhoneState()?.packageName
         }.getOrNull().orEmpty()
-        val snap = runCatching { captureSnapshotFresh() }.getOrDefault(emptyList())
-        var h = pkg.hashCode() * 31 + snap.size
-        for (el in snap) {
-            h = h * 31 + el.index
-            h = h * 31 + el.label.hashCode()
-            val r = el.node.rect
-            h = h * 31 + r.left
-            h = h * 31 + r.top
-            h = h * 31 + r.right
-            h = h * 31 + r.bottom
+        val roots = runCatching { service?.getVisibleElements() }.getOrNull().orEmpty()
+        val suppressOwn = ownScreenSuppressed()
+        val visited = Collections.newSetFromMap(IdentityHashMap<ElementNode, Boolean>())
+        var h = pkg.hashCode()
+        var textCount = 0
+        fun walk(el: ElementNode) {
+            if (!visited.add(el)) return
+            if (suppressOwn && GeminiLiveProtocol.samePackage(
+                    el.nodeInfo.packageName?.toString(), packageName,
+                )
+            ) {
+                return
+            }
+            if (el.overlayIndex > 0 && (isInteractive(el) ||
+                    isSliderNode(el) || isWebActionLabelled(el) ||
+                    isCameraFlipLabelled(el) || isWebSignalLabelled(el) ||
+                    isVideoResultLabelled(el))
+            ) {
+                h = h * 31 + el.overlayIndex
+                h = h * 31 + elementLabel(el).hashCode()
+                val r = el.rect
+                h = h * 31 + r.left
+                h = h * 31 + r.top
+                h = h * 31 + r.right
+                h = h * 31 + r.bottom
+            } else if (textCount < 80) {
+                val txt = el.text.trim()
+                if (txt.isNotEmpty() && !bareClockTextRx.matches(txt)) {
+                    h = h * 31 + txt.hashCode()
+                    textCount++
+                }
+            }
+            el.children.forEach { walk(it) }
         }
+        roots.forEach { walk(it) }
         return h
     }
 
