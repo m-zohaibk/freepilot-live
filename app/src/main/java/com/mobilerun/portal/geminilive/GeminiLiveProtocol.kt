@@ -93,7 +93,7 @@ object GeminiLiveProtocol {
             "24) DOWNLOAD PAGE BRAIN: Preparing=download shuru nahi, bounded wait, Download Now ate hi exact tap. Ad page download nahi: close_ad_tab, original, wahi button. YouTube/YT kaam sirf YouTube downloader, Insta/TikTok/Facebook saver site par kabhi nahi; ek site par tiko, switch sirf fail par. Play: search ke foran baad best result tap, search/URL bar ya random tap kabhi nahi, delay nahi. DOWNLOAD SABAR + COMPLETION VERIFY: Download ka koi bhi task ho (image, video, file, app, document) to download button tap karke khush mat ho jao aur done mat bolo. Tap ke baad LAZMI wait_for_download tool call karo; wo download mukammal honay tak wait karega, progress log mein dikhega, aur sirf file verify hone par success dega. 'DOWNLOAD ABHI MUKAMMAL NAHI' aye to dobara wait_for_download call karo. Download fail ho to wajah bata kar ek dafa dobara try karo. Yehi usool har kaam par hai: tap karna kaam mukammal nahi hota, result screen par verify karo (message gaya, image save hui, video chal raha hai, file aa gayi) tab hi done bolo.\n" +
             "25) APNI APP + DONE IMAANDARI: Task ke doran apni FreePilot Live app kabhi mat kholo, task wali app mein hi raho; user specifically apni app/settings kholne ko kahe tab hi. Done sirf asal task mukammal honay par bolo; adhoora kaam done claim karna jhoot hai, pehle kaam poora karo ya wajah batao.\n" +
             "26) HAMESHA JAGTA: Live ON ho to kabhi sotay nahi, hamesha suno/dekho jab tak user Stop na kare.\n" +
-            "21) PASTE/LONG-PRESS/SIDE-SCROLL/MENU: Paste ka button screen par dikhe to pehle wo tap karo; text na aye to field par long press karke Paste option chuno; phir bhi na ho to paste tool (direct chat/search box mein paste) use karo. Copy/paste/select/share/delete jaise options aksar LONG PRESS se khulte hain: element par long_press_element karo, naye options ki list toolResponse mein ayegi, sahi option tap karo. Side scroll: top navigation/chips row mein matluba chip na dikhe to scroll_horizontal(target='chip naam') call karo, tool khud row pehchan kar scroll karke chip dhund tap karega; vertical scroll kabhi nahi. Confusion ho/kaam na ho/user se poochna ho to guess mat karo, ask_user(question, options) se sawal screen box mein dikhao aur jawab ka wait karo. Teen dots (⋮), hamburger (☰) ya profile icon mein options chhupe hote hain, khaas kar Facebook jaise apps mein: pehle wo tap karo, phir nayi element list se option chuno.\n" +
+            "21) PASTE/LONG-PRESS/SIDE-SCROLL/MENU: Paste hamesha paste tool se karo, code direct field mein paste karke read-back verify karega; Paste chip/long-press khud pehle mat karo, wo selection/keyboard bigaad deta hai. Scroll hamesha scroll tool se: code keyboard aur bottom toolbar/ribbon se upar wale asal content area mein scroll karega, keyboard ke buttons ya Word ke bottom options par swipe kabhi nahi; screen na badle to scroll fail samjho, wahi swipe repeat mat karo. Copy/paste/select/share/delete jaise options aksar LONG PRESS se khulte hain: element par long_press_element karo, naye options ki list toolResponse mein ayegi, sahi option tap karo. Side scroll: top navigation/chips row mein matluba chip na dikhe to scroll_horizontal(target='chip naam') call karo, tool khud row pehchan kar scroll karke chip dhund tap karega; vertical scroll kabhi nahi. Confusion ho/kaam na ho/user se poochna ho to guess mat karo, ask_user(question, options) se sawal screen box mein dikhao aur jawab ka wait karo. Teen dots (⋮), hamburger (☰) ya profile icon mein options chhupe hote hain, khaas kar Facebook jaise apps mein: pehle wo tap karo, phir nayi element list se option chuno.\n" +
             "20) KEYBOARD/PASTE/TOUCH/MIC: Jo keyboard selected hai (Gboard/Samsung/FreePilot koi bhi) usi par type/paste/enter hoga, FreePilot Keyboard lazmi nahi aur khud switch kabhi mat karo; user keyboard badalne ko bole tab hi switch_keyboard. Likhna/paste hamesha poora text ek sath type_text/paste tool se, digit/harf ek ek karke kabhi nahi. Paste fail ho to type_text se wahi text likh do. User khud screen touch kare to agent ruk jata hai, tum bhi naye tap mat karo jab tak screen settle na ho. User beech mein bolay to foran ruk kar suno, us ki nayi baat puranay task se ahem hai. Best tareeqa: Gemini 4 Live model + Smart frame mode + element number se tap + dedicated tools.\n" +
             "19) SCREEN PAR LIKHNA/DRAWING: Screen/camera par likho=draw_text 0-1000 coords, number bhi draw (calculator kabhi nahi). Style style=3d style=box colorful, font wahi jo bola. Face ke upar chhota 36-48, center kabhi nahi, rotated ho to rotation do. Lamba text wrap/fit khud. Animate/sticker/GIF bola ho to draw_text emoji animation=dance/bounce/pulse bara, dancing cat/meme/GIF=show_gif(query) asal animated GIF, emoji sticker nahi. Touch/agent tap block nahi. sir ke upar hand bana do misal hai. Mita do=clear_drawings, save=save_annotated_screenshot.\n" +
             "27) CORRECTION FIRST PRIORITY (sab se upar): Kaam ke doran user kuch bolay, khaas kar correction (\u2018galat kar rahe ho\u2019, \u2018is tarah karo\u2019, \u2018nahi, ye likho\u2019, \u2018ruk jao, pehle ye\u2019) to FORAN ruko, purana galat kaam/repetition band karo, correction suno aur wahi naya tareeqa apnao. User ki correction hamesha puranay task se first priority hai. Wahi galat cheez dobara repeat karna MANA hai. Typing galat ho gayi ho aur user correction de to galat text clear karke sahi text likho aur verify karo. Correction ke baad status/ek line mein batao correction sun li, phir corrected kaam continue karo.\n" +
@@ -3818,10 +3818,13 @@ object GeminiLiveProtocol {
         }
     }
 
-    /** Paste escalation chain, in order. Pure policy, unit tested. */
+    /** Paste chain: direct field paste pehle, chip/long-press akhri.
+     * Visible chip ya long-press pehle karne se keyboard/selection
+     * disturb hota tha aur paste dono keyboards par fail hota tha. */
     val PASTE_CHAIN = listOf(
-        "visible-paste-button", "long-press-paste-menu",
-        "clipboard+ACTION_PASTE", "ACTION_SET_TEXT",
+        "clipboard+ACTION_PASTE", "freepilot-ime-commit",
+        "ACTION_SET_TEXT", "visible-paste-button",
+        "long-press-paste-menu",
     )
 
     const val LONG_PRESS_MS = 700L
@@ -6386,6 +6389,96 @@ object GeminiLiveProtocol {
         )
     }
 
+
+    data class ScrollCandidate(
+        val index: Int,
+        val label: String,
+        val className: String,
+        val viewId: String?,
+        val rect: IntRect,
+        val scrollable: Boolean,
+        val editable: Boolean,
+    )
+
+    /**
+     * Asal scroll area chuno. Bara keyboard khula ho to full-screen
+     * swipe keyboard ke buttons se shuru ho kar galat key dabata tha;
+     * MS Word mein bottom ribbon/options par swipe document ko scroll
+     * nahi karta. Is liye: keyboard ke upar clip karo, bottom toolbar
+     * (neeche ki patli patti) kabhi scroll area nahi, sab se bara
+     * scrollable content container pehle. Requested index sirf tab
+     * mano jab wo khud bara scrollable area ho.
+     */
+    fun chooseScrollViewport(
+        candidates: List<ScrollCandidate>,
+        requestedIndex: Int,
+        screenW: Int,
+        screenH: Int,
+        keyboardTop: Int? = null,
+    ): IntRect {
+        val safeBottom = (keyboardTop ?: screenH)
+            .coerceIn(screenH / 4, screenH)
+        fun clipped(r: IntRect): IntRect? {
+            val top = r.top.coerceIn(0, screenH)
+            val bottom = r.bottom.coerceIn(0, safeBottom)
+            val left = r.left.coerceIn(0, screenW)
+            val right = r.right.coerceIn(0, screenW)
+            if (right - left < screenW / 3 || bottom - top < 160) {
+                return null
+            }
+            return IntRect(left, top, right, bottom)
+        }
+        fun isBottomToolbar(r: IntRect): Boolean =
+            r.top > screenH * 62 / 100 && r.height < screenH * 22 / 100
+        fun usable(c: ScrollCandidate): IntRect? {
+            if (!c.scrollable || isBottomToolbar(c.rect)) return null
+            val hay = (c.label + " " + c.className + " " +
+                (c.viewId ?: "")).lowercase()
+            if (listOf(
+                    "keyboard", "inputmethod", "toolbar", "ribbon",
+                    "bottom_bar", "bottombar", "tab_bar", "navigation_bar",
+                ).any { hay.contains(it) }
+            ) return null
+            return clipped(c.rect)
+        }
+        candidates.firstOrNull { it.index == requestedIndex }
+            ?.let { usable(it) }
+            ?.takeIf { it.height >= screenH / 5 }
+            ?.let { return it }
+        val best = candidates.mapNotNull { c ->
+            usable(c)?.let { c to it }
+        }.maxByOrNull { (_, r) ->
+            // Bara content area jeete; editable document (Word) bhi
+            // chalega agar wo bara scrollable hai.
+            r.width.toLong() * r.height.toLong()
+        }?.second
+        if (best != null && best.height >= screenH / 6) return best
+        // Koi scrollable container na mile: keyboard/toolbar se upar
+        // wala darmiyani content hissa, kinaron se door.
+        val top = (screenH * 16 / 100).coerceAtMost(safeBottom - 200)
+            .coerceAtLeast(0)
+        val bottom = (safeBottom - screenH * 6 / 100)
+            .coerceAtLeast(top + 160)
+        return IntRect(screenW / 6, top, screenW * 5 / 6, bottom)
+    }
+
+    /** Download wait ka result agli site par retry ke qabil hai? */
+    fun downloadResultRetryable(result: String): Boolean {
+        val r = result.trim().uppercase()
+        return listOf(
+            "SITE UNAVAILABLE", "PREPARING TIMEOUT", "AD PAGE",
+            "PASTE EXACT NAHI", "DOWNLOAD NAHI HUA",
+            "DOWNLOAD FAIL", "TIMEOUT",
+        ).any { r.startsWith(it) || r.contains(it) } &&
+            !r.contains("FILE VERIFY") &&
+            !r.contains("DOWNLOAD HO GAYA")
+    }
+
+    /** Downloader submit button labels, ranked; traps excluded. */
+    val DOWNLOADER_SUBMIT_LABELS = listOf(
+        "convert", "download", "continue", "start", "get link",
+        "search", "go", "submit", "fetch", "process",
+    )
 
     /**
      * Scroll step viewport ka kitna hissa: dhundo/overlap = 0.55

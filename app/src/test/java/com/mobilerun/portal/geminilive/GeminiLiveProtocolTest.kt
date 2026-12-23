@@ -1027,11 +1027,49 @@ class GeminiLiveProtocolTest {
     }
 
     @Test
+    fun scrollViewportAvoidsKeyboardAndWordRibbon() {
+        val doc = GeminiLiveProtocol.ScrollCandidate(
+            1, "Document", "android.widget.ScrollView", "doc",
+            GeminiLiveProtocol.IntRect(0, 200, 1080, 1900),
+            scrollable = true, editable = true,
+        )
+        val ribbon = GeminiLiveProtocol.ScrollCandidate(
+            2, "Bold Italic Underline", "android.widget.HorizontalScrollView",
+            "ribbon", GeminiLiveProtocol.IntRect(0, 1950, 1080, 2150),
+            scrollable = true, editable = false,
+        )
+        // Ribbon index manga jaye tab bhi document area milega.
+        val vp = GeminiLiveProtocol.chooseScrollViewport(
+            listOf(doc, ribbon), requestedIndex = 2,
+            screenW = 1080, screenH = 2400, keyboardTop = 1500,
+        )
+        assertTrue(vp.bottom <= 1500)
+        assertTrue(vp.top <= 200)
+        // Koi container na ho to keyboard se upar darmiyani hissa.
+        val fallback = GeminiLiveProtocol.chooseScrollViewport(
+            emptyList(), requestedIndex = -1,
+            screenW = 1080, screenH = 2400, keyboardTop = 1400,
+        )
+        assertTrue(fallback.bottom < 1400)
+        assertTrue(fallback.top > 0)
+        // Download fail par agli site retry, success par nahi.
+        assertTrue(GeminiLiveProtocol.downloadResultRetryable(
+            "PREPARING TIMEOUT: button nahi aya"))
+        assertTrue(GeminiLiveProtocol.downloadResultRetryable(
+            "SITE UNAVAILABLE: host"))
+        assertFalse(GeminiLiveProtocol.downloadResultRetryable(
+            "DOWNLOAD HO GAYA FILE VERIFY"))
+        assertTrue(GeminiLiveProtocol.DOWNLOADER_SUBMIT_LABELS
+            .contains("continue"))
+    }
+
+    @Test
     fun pasteEscalationOrderAndVerify() {
         assertEquals(
             listOf(
-                "visible-paste-button", "long-press-paste-menu",
-                "clipboard+ACTION_PASTE", "ACTION_SET_TEXT",
+                "clipboard+ACTION_PASTE", "freepilot-ime-commit",
+                "ACTION_SET_TEXT", "visible-paste-button",
+                "long-press-paste-menu",
             ),
             GeminiLiveProtocol.PASTE_CHAIN,
         )
@@ -1041,7 +1079,7 @@ class GeminiLiveProtocolTest {
         assertFalse(GeminiLiveProtocol.pasteVerified("", "student"))
         val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
         assertTrue(ins.contains("FreePilot Keyboard"))
-        assertTrue(ins.contains("long press karke Paste option"))
+        assertTrue(ins.contains("Paste chip/long-press khud pehle mat karo"))
     }
 
 

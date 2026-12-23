@@ -3666,6 +3666,31 @@ class GeminiLiveService : Service() {
         }
     }
 
+    /** Khulay keyboard ka top edge; scroll is se neeche kabhi nahi. */
+    private fun keyboardTop(): Int? {
+        return try {
+            val ws = MobilerunAccessibilityService.getInstance()
+                ?.windows ?: return null
+            var top: Int? = null
+            ws.forEach { w ->
+                if (w.type ==
+                    android.view.accessibility.AccessibilityWindowInfo
+                        .TYPE_INPUT_METHOD
+                ) {
+                    val r = Rect()
+                    w.getBoundsInScreen(r)
+                    if (!r.isEmpty && r.top in 1 until screenH) {
+                        top = minOf(top ?: r.top, r.top)
+                    }
+                }
+                runCatching { w.recycle() }
+            }
+            top
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun buildRecommendationNote(
         sums: List<GeminiLiveProtocol.ElementSummary>,
     ): String? = GeminiLiveProtocol.recommendNextActions(
@@ -6193,15 +6218,42 @@ class GeminiLiveService : Service() {
             }
         }
         val started = System.currentTimeMillis()
-        val rect = if (index > 0) {
-            captureSnapshot().firstOrNull { it.index == index }
-                ?.let { it.intRect() }
-        } else {
-            null
-        }
+        // Safe scroll area: keyboard ke buttons aur bottom toolbar/
+        // ribbon (MS Word options) par swipe kabhi nahi. Requested
+        // index chhota button/toolbar ho to asal content area chuno.
+        val scrollSnap = captureSnapshotFresh()
+        val kbTop = keyboardTop()
+        val viewport = GeminiLiveProtocol.chooseScrollViewport(
+            scrollSnap.map {
+                GeminiLiveProtocol.ScrollCandidate(
+                    index = it.index,
+                    label = it.label,
+                    className = it.node.className,
+                    viewId = it.node.nodeInfo.viewIdResourceName,
+                    rect = it.intRect(),
+                    scrollable = it.node.nodeInfo.isScrollable,
+                    editable = it.node.nodeInfo.isEditable,
+                )
+            },
+            requestedIndex = index,
+            screenW = screenW,
+            screenH = screenH,
+            keyboardTop = kbTop,
+        )
+        val rect = viewport
+        GeminiLiveLog.log(
+            "Scroll viewport=$viewport keyboardTop=$kbTop " +
+                "requestedIndex=$index",
+        )
         if (dir == "left" || dir == "right") {
+            val horizRect = if (index > 0 &&
+                (kbTop == null || rect.centerY < kbTop)
+            ) rect else GeminiLiveProtocol.IntRect(
+                rect.left, rect.centerY - 40, rect.right,
+                rect.centerY + 40,
+            )
             val (from, to) = GeminiLiveProtocol.horizontalScrollPoints(
-                rect, dir, screenW, screenH, amount,
+                horizRect, dir, screenW, screenH, amount,
             )
             val duration = GeminiLiveProtocol.scrollDurationMs(amount)
             val before = screenHash()
@@ -6299,8 +6351,33 @@ class GeminiLiveService : Service() {
                     "${scrollButtonMap.size} buttons",
             )
         }
-        return if (ok) {
-            "scrolled $dir amount=$amount (screenChanged=$changed)" +
+        var changedNow = changed
+        if (ok && !changedNow) {
+            // Gesture register na ho (Word ribbon/keyboard area jaisi
+            // jagah) to asal scrollable container par ACTION_SCROLL.
+            val node = scrollSnap
+                .filter { it.node.nodeInfo.isScrollable }
+                .maxByOrNull {
+                    it.intRect().width.toLong() *
+                        it.intRect().height.toLong()
+                }?.node?.nodeInfo
+            if (node != null) {
+                val action = if (dir == "up") {
+                    AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                } else {
+                    AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                }
+                val acted = runCatching { node.performAction(action) }
+                    .getOrDefault(false)
+                changedNow = acted && waitForScreenChange(before, 350)
+                GeminiLiveLog.log(
+                    "Scroll gesture register nahi hua, " +
+                        "ACTION_SCROLL acted=$acted changed=$changedNow",
+                )
+            }
+        }
+        return if (ok && changedNow) {
+            "scrolled $dir amount=$amount (screenChanged=true)" +
                 if (searchScroll) {
                     ". " + GeminiLiveProtocol.buttonMapSummary(
                         scrollButtonMap,
@@ -6308,6 +6385,11 @@ class GeminiLiveService : Service() {
                 } else {
                     ""
                 }
+        } else if (ok) {
+            "SCROLL NAHI HUA: screen nahi badli (list ke akhir par " +
+                "ho sakta hai ya ye area scrollable nahi). Wahi " +
+                "swipe repeat mat karo; fresh screen par asal " +
+                "content area ya dusra tareeqa chuno."
         } else {
             "scroll failed"
         }
@@ -6411,7 +6493,6 @@ class GeminiLiveService : Service() {
         fun verified(): Boolean {
             val actual = readBackFieldText(service, target)
             return if (intended.isNotEmpty()) {
-                // Sirf naya text, purana mila hua pass nahi hoga.
                 if (appendMode) {
                     GeminiLiveProtocol.pasteVerified(intended, actual)
                 } else {
@@ -6423,32 +6504,72 @@ class GeminiLiveService : Service() {
                 actual.isNotBlank()
             }
         }
-        if (intended.isNotEmpty()) setClipboardVerified(intended)
+        fun result(how: String): String =
+            "$how paste ho gaya, field mein ab hai: " +
+                "'${readBackFieldText(service, target)}'"
         val beforeText = effectiveFieldText(target)
-        if (!appendMode && beforeText.isNotEmpty()) {
-            val cleared = clearFieldVerified(service, target)
-            if (!cleared) {
-                GeminiLiveLog.log("Paste escalation: field clear verify fail, continue with caution")
+        // 1) Direct field paste pehle (har keyboard): clipboard set,
+        // selection replace, ACTION_PASTE, read-back. Paste chip ya
+        // long-press pehle karne se selection/keyboard disturb hota
+        // tha, is liye wo akhri fallback hain.
+        if (intended.isNotEmpty()) {
+            GeminiLiveLog.log("Paste 1: direct clipboard ACTION_PASTE")
+            if (pasteExactText(
+                    service, target, intended, appendMode = appendMode,
+                )
+            ) return result("direct")
+            // 2) FreePilot keyboard selected ho to IME commitText.
+            val ime = FreePilotKeyboardIME.getInstance()
+            if (ime != null && FreePilotKeyboardIME.isSelected(this) &&
+                ime.hasInputConnection()
+            ) {
+                GeminiLiveLog.log("Paste 2: FreePilot IME commit")
+                val outcome = ime.inputTextAttempt(
+                    if (appendMode) intended else intended,
+                    clear = !appendMode,
+                )
+                sleepCancellable(180)
+                if (outcome == "verified" || verified()) {
+                    return result("FreePilot keyboard se")
+                }
             }
+            // 3) ACTION_SET_TEXT exact (user keyboard par bhi).
+            GeminiLiveLog.log("Paste 3: ACTION_SET_TEXT")
+            val finalText = if (appendMode && beforeText.isNotEmpty()) {
+                beforeText + intended
+            } else {
+                intended
+            }
+            if (setTextOnNode(target, finalText)) {
+                sleepCancellable(150)
+                if (verified()) return result("set-text se")
+            }
+        } else {
+            // Maujooda clipboard: direct ACTION_PASTE pehle.
+            runCatching { target.performAction(
+                AccessibilityNodeInfo.ACTION_FOCUS) }
+            val ok = runCatching {
+                target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            }.getOrDefault(false)
+            sleepCancellable(200)
+            if (ok && verified()) return result("direct clipboard")
         }
-
-        // 1) Visible Paste button/chip (search bar/chat box ke paas).
+        // 4) Visible Paste button/chip.
         val pasteBtn = captureSnapshot().firstOrNull {
             val l = it.label.trim().lowercase()
-            (l == "paste" || l.startsWith("paste ") || l.contains("chipka")) &&
+            (l == "paste" || l.startsWith("paste ") ||
+                l.contains("chipka")) &&
                 it.node.nodeInfo.isClickable
         }
         if (pasteBtn != null) {
             GeminiLiveLog.log(
-                "Paste escalation 1: paste button index ${pasteBtn.index} " +
-                    "'${pasteBtn.label}' tap",
-            )
-            performTap(pasteBtn, longPress = false, logPrefix = "Paste button")
+                "Paste 4: paste button index ${pasteBtn.index} tap")
+            performTap(pasteBtn, longPress = false,
+                logPrefix = "Paste button")
             sleepCancellable(300)
             if (handlePastePermission()) {
                 sleepCancellable(300)
                 if (!verified()) {
-                    // Allow ke baad paste button dobara.
                     captureSnapshot().firstOrNull {
                         it.label.trim().lowercase() == "paste" &&
                             it.node.nodeInfo.isClickable
@@ -6459,18 +6580,14 @@ class GeminiLiveService : Service() {
                     }
                 }
             }
-            if (verified()) {
-                return "paste button se paste ho gaya, field mein ab hai: " +
-                    "'${readBackFieldText(service, target)}'"
-            }
-            GeminiLiveLog.log("Paste button kaam nahi kiya, agla tareeqa")
+            if (verified()) return result("paste button se")
         }
-
-        // 2) Field long press -> Paste menu option.
+        // 5) Long-press Paste menu, akhri fallback.
         val bounds = Rect()
         target.getBoundsInScreen(bounds)
         if (!bounds.isEmpty) {
-            cursor?.moveToAndPulse(bounds.centerX(), bounds.centerY(), holdMs = 500)
+            cursor?.moveToAndPulse(
+                bounds.centerX(), bounds.centerY(), holdMs = 500)
             dispatchGestureAwait(
                 bounds.centerX(), bounds.centerY(),
                 bounds.centerX(), bounds.centerY(),
@@ -6484,62 +6601,20 @@ class GeminiLiveService : Service() {
                     it.node.nodeInfo.isClickable
             }
             if (menuPaste != null) {
-                GeminiLiveLog.log(
-                    "Paste escalation 2: long-press menu Paste index " +
-                        "${menuPaste.index} tap",
-                )
-                performTap(menuPaste, longPress = false, logPrefix = "Paste menu")
+                performTap(menuPaste, longPress = false,
+                    logPrefix = "Paste menu")
                 sleepCancellable(200)
-                if (verified()) {
-                    return "long press Paste se paste ho gaya, field mein " +
-                        "ab hai: '${readBackFieldText(service, target)}'"
+                if (verified()) return result("long press Paste se")
+            } else if (snapMenu.any {
+                    it.label.trim().lowercase() in
+                        setOf("copy", "cut", "select all", "autofill")
                 }
-            } else {
-                GeminiLiveLog.log("Long press menu mein Paste option nahi mila")
-                val hasContextMenu = snapMenu.any {
-                    it.label.trim().lowercase() in setOf("copy", "cut", "select all", "autofill")
+            ) {
+                runCatching {
+                    GestureController.performGlobalAction(
+                        AccessibilityService.GLOBAL_ACTION_BACK)
                 }
-                if (hasContextMenu) {
-                    runCatching {
-                        GestureController.performGlobalAction(
-                            AccessibilityService.GLOBAL_ACTION_BACK,
-                        )
-                    }
-                    sleepCancellable(200)
-                }
-            }
-        }
-
-        // 3) Direct field mein clipboard ACTION_PASTE.
-        if (intended.isNotEmpty()) {
-            GeminiLiveLog.log("Paste escalation 3: clipboard ACTION_PASTE")
-            if (pasteExactText(service, target, intended, appendMode = appendMode)) {
-                return "direct paste ho gaya, field mein ab hai: " +
-                    "'${readBackFieldText(service, target)}'"
-            }
-            // 4) ACTION_SET_TEXT exact.
-            GeminiLiveLog.log("Paste escalation 4: ACTION_SET_TEXT")
-            val finalText = if (appendMode && beforeText.isNotEmpty()) {
-                beforeText + intended
-            } else {
-                intended
-            }
-            if (setTextOnNode(target, finalText)) {
-                sleepCancellable(150)
-                if (verified()) {
-                    return "paste set-text se ho gaya, field mein ab hai: " +
-                        "'${readBackFieldText(service, target)}'"
-                }
-            }
-        } else {
-            val beforeEmpty = readBackFieldText(service, target)
-            val ok = runCatching {
-                target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-            }.getOrDefault(false)
-            sleepCancellable(150)
-            val afterEmpty = readBackFieldText(service, target)
-            if (ok && afterEmpty.isNotBlank() && afterEmpty != beforeEmpty) {
-                return "paste ho gaya, field mein ab hai: '$afterEmpty'"
+                sleepCancellable(200)
             }
         }
         return null
@@ -8063,12 +8138,24 @@ class GeminiLiveService : Service() {
         }.getOrDefault(false)
     }
 
-    /** Read the field back after typing: fresh focus first, then the same node. */
+    /**
+     * Read-back sirf usi field se: focused field koi aur ho (title/
+     * search) to us ka text paste ko galat pass/fail karta tha.
+     * ViewId ya bounds match ho tab hi focused node mano.
+     */
     private fun readBackFieldText(
         service: MobilerunAccessibilityService,
         node: AccessibilityNodeInfo,
     ): String {
-        focusedEditable(service)?.let { return effectiveFieldText(it) }
+        val focused = focusedEditable(service)
+        if (focused != null) {
+            val sameId = !node.viewIdResourceName.isNullOrBlank() &&
+                node.viewIdResourceName == focused.viewIdResourceName
+            val a = Rect(); node.getBoundsInScreen(a)
+            val b = Rect(); focused.getBoundsInScreen(b)
+            val overlap = Rect.intersects(a, b)
+            if (sameId || overlap) return effectiveFieldText(focused)
+        }
         return effectiveFieldText(node)
     }
 
@@ -13451,7 +13538,7 @@ class GeminiLiveService : Service() {
             }
             // Poll intelligently until an editable input box or unavailable error appears.
             var texts: List<String> = emptyList()
-            val loadDeadline = System.currentTimeMillis() + 4000L
+            val loadDeadline = System.currentTimeMillis() + 8000L
             while (System.currentTimeMillis() < loadDeadline && !isTaskCancelled()) {
                 val snapNow = captureSnapshotFresh()
                 texts = allElementTexts() + snapNow.map { it.label }
@@ -13485,15 +13572,36 @@ class GeminiLiveService : Service() {
             // taake preparing ke baad dusra button allowed rahe.
             downloadLockKey = ""
             lastDownloadTapAtMs = System.currentTimeMillis()
-            listOf("Convert","Download","Start","Get")
+            // Format pehle chuno agar site par dikhe (MP4/MP3).
+            val fmt = format.trim().lowercase()
+            if (fmt == "mp3" || fmt == "mp4") {
+                tapLabelExact(fmt.uppercase())
+            }
+            // Submit labels ranked; Continue/Search/Go wali sites
+            // pehle miss ho jati theen kyunki sirf Convert/Download
+            // dhunda jata tha.
+            val submitted = GeminiLiveProtocol
+                .DOWNLOADER_SUBMIT_LABELS
                 .firstOrNull { tapLabelExact(it) }
+            GeminiLiveLog.log(
+                "Download submit tap: ${submitted ?: "koi label nahi"} " +
+                    "site=$host format=$format",
+            )
+            if (submitted == null) {
+                // Button na mile to page input mein Enter submit.
+                pressEnter("go", taskLink)
+            }
             cursor?.setProcessingText("Video downloading...")
             val result = waitForDownload(120, "")
-            if (!result.startsWith("SITE UNAVAILABLE")) return result
+            if (!GeminiLiveProtocol.downloadResultRetryable(result)) {
+                return result
+            }
+            // Ek site fail/preparing-timeout/ad par rukna nahi:
+            // agli verified site par wahi exact link.
             lastResult = result
             GeminiLiveLog.log(
-                "Download site unavailable submit ke baad: " +
-                    "$host, agli site switch",
+                "Download site fail submit ke baad: $host, " +
+                    "agli site switch (${result.take(80)})",
             )
         }
         return "DOWNLOAD NAHI HUA: saari downloader sites " +
