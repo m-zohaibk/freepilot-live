@@ -2818,7 +2818,7 @@ class GeminiLiveProtocolTest {
         assertTrue(decl.contains("switch_keyboard"))
         assertTrue(
             GeminiLiveProtocol.SYSTEM_INSTRUCTION
-                .contains("APNA KEYBOARD"),
+                .contains("Har keyboard par kaam hoga"),
         )
     }
 

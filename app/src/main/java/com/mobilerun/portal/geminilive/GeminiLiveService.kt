@@ -7366,6 +7366,23 @@ class GeminiLiveService : Service() {
      * User ka keyboard wapas: switchToPreviousInputMethod foran.
      */
     private fun switchKeyboard(to: String): String {
+        // Agent keyboard par switch sirf user ke kehne par; model
+        // khud task ke beech mein keyboard nahi badlega.
+        val wantsAgent = !to.lowercase().startsWith("user") &&
+            !to.lowercase().startsWith("mera")
+        if (wantsAgent) {
+            val instr = taskInstruction.ifBlank { lastUserInstruction }
+                .lowercase()
+            val userAsked = listOf(
+                "tumhara keyboard", "apna keyboard", "freepilot keyboard",
+                "chhota keyboard", "chhoti patti",
+            ).any { instr.contains(it) }
+            if (!userAsked) {
+                return "keyboard switch nahi kiya: jo keyboard " +
+                    "selected hai usi par type/paste/enter hoga, " +
+                    "FreePilot Keyboard lazmi nahi"
+            }
+        }
         val ime = FreePilotKeyboardIME.getInstance()
         return if (to.lowercase().startsWith("user") ||
             to.lowercase().startsWith("mera")
@@ -7522,6 +7539,21 @@ class GeminiLiveService : Service() {
     private fun typeText(text: String, submitArg: Boolean?, clear: Boolean): String {
         performCalculatorExpression(text, clearFirst = clear, pressEquals = submitArg != false)?.let { return it }
         if (text.isEmpty()) return "empty text"
+        // Poora URL type karna ho to wahi provenance gate jo paste
+        // par hai: model ka hallucinated/example link kabhi type
+        // nahi, sirf verified copied link ya clipboard wala URL.
+        val wholeUrl = GeminiLiveProtocol.extractFirstUrl(text.trim())
+        if (wholeUrl.isNotBlank() && wholeUrl == text.trim()) {
+            val exact = GeminiLiveProtocol.exactPasteText(
+                text, taskLink, clipboardTextNow(),
+            )
+            if (exact.isBlank()) {
+                return "PASTE ROKA: ye unverified/example link hai, " +
+                    "type nahi hoga. Pehle copy_video_link se asal " +
+                    "link copy karo."
+            }
+            if (exact != text.trim()) return typeText(exact, submitArg, clear)
+        }
         val service = MobilerunAccessibilityService.getInstance()
             ?: return "accessibility service off hai"
 
@@ -13223,7 +13255,12 @@ class GeminiLiveService : Service() {
             val host = GeminiLiveProtocol.extractHost(site) ?: site
             tried += host
             GeminiLiveLog.log("Download site try: $site")
-            openUrl(site)
+            val openRes = openUrl(site)
+            if (openRes.startsWith("BROWSER NAHI HAI") ||
+                openRes.contains("khul nahi saka")
+            ) {
+                return "DOWNLOAD NAHI HUA: $openRes"
+            }
             // Poll intelligently until an editable input box or unavailable error appears.
             var texts: List<String> = emptyList()
             val loadDeadline = System.currentTimeMillis() + 4000L
