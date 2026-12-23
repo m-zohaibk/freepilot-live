@@ -2230,13 +2230,15 @@ object GeminiLiveProtocol {
                 if (secs in 1 until 75) score -= 15
                 if (secs >= 120) score += 5
             }
-            e to score
+            Triple(e, score, matched)
         }.let { scored ->
-            val strong = scored.filter { it.second >= 20 }
-            // ASR spelling farq par ek word match bhi kaafi hai,
-            // warna song search par atka rehta hai. Suggestion
-            // row (label == query) result nahi hai.
-            strong.ifEmpty {
+            // Pehli video original hoti hai: kamzor match wali
+            // pehli video ko strong-match wali baad ki video ki
+            // wajah se bahar karna hi "last video play" ki ek
+            // wajah thi. Ek query word match bhi candidate hai;
+            // position pehle, score sirf tie-break.
+            val matchedAny = scored.filter { it.third >= 1 }
+            matchedAny.ifEmpty {
                 scored.filter {
                     it.second >= 10 &&
                         !it.first.label.trim().equals(phrase, true)
@@ -2248,7 +2250,7 @@ object GeminiLiveProtocol {
             // tie-break. Pehle score position se upar tha, is liye
             // "Official" wali dusri video pehli ko hara deti thi.
             // Sirf saaf kharab (status/remix/short) peeche jata hai.
-            compareBy<Pair<ElementSummary, Int>> {
+            compareBy<Triple<ElementSummary, Int, Int>> {
                 val h = it.first.label.lowercase()
                 val dur = DURATION_RX.find(it.first.label)
                 val secs = dur?.let { d ->
@@ -2260,8 +2262,11 @@ object GeminiLiveProtocol {
                     h.contains("status") ||
                     (secs != null && secs in 1 until 75)
                 ) 1 else 0
-            }.thenBy { it.first.rect?.top ?: Int.MAX_VALUE }
-                .thenByDescending { it.second }
+            }.thenBy {
+                // Rect na ho to snapshot index hi screen order hai;
+                // MAX_VALUE par score jeet kar akhri video chalti thi.
+                it.first.rect?.top ?: (it.first.index * 10000)
+            }.thenByDescending { it.second }
                 .thenBy { it.first.index },
         )
             .distinctBy { it.first.label.lowercase().trim() }
@@ -3363,31 +3368,54 @@ object GeminiLiveProtocol {
         verifiedLink: String,
         clipboard: String = "",
     ): String {
-        val link = verifiedLink.trim()
+        // Provenance: verifiedLink khud downloader-site URL ho to
+        // wo verified nahi hai, kabhi paste nahi hoga.
+        val link = verifiedLink.trim().takeIf {
+            it.isNotBlank() && !isDownloaderHost(it) &&
+                !isPlaceholderUrl(it) && !looksTruncatedUrl(it)
+        }.orEmpty()
         val inp = input.trim()
         val clipUrl = extractFirstUrl(clipboard)
+        val clipUsable = clipUrl.isNotBlank() &&
+            !isPlaceholderUrl(clipUrl) && !looksTruncatedUrl(clipUrl) &&
+            !isDownloaderHost(clipUrl)
         if (inp.isBlank()) {
-            return clipboard.trim().ifBlank { link }
+            // Blank paste = live clipboard, lekin downloading
+            // website ka URL clipboard mein ho to wo paste nahi:
+            // sirf verified copied video URL, warna khali (block).
+            val clip = clipboard.trim()
+            val clipWholeUrl = clip.isNotBlank() &&
+                extractFirstUrl(clip) == clip
+            return when {
+                clip.isBlank() -> link
+                clipWholeUrl && !clipUsable -> link
+                else -> clip
+            }
         }
         val inputUrl = extractFirstUrl(inp)
         if (inputUrl.isBlank()) return inp
+        if (isDownloaderHost(inputUrl)) {
+            // Downloading website ka URL (akela ya text ke sath)
+            // kabhi paste source nahi: verified video URL hi.
+            return link
+        }
         val inputIsWholeUrl = inp == inputUrl
         if (!inputIsWholeUrl) return inp
         if (isPlaceholderUrl(inp) || looksTruncatedUrl(inp)) {
             return when {
-                link.isNotBlank() && !looksTruncatedUrl(link) -> link
-                clipUrl.isNotBlank() && !isPlaceholderUrl(clipUrl) &&
-                    !isDownloaderHost(clipUrl) -> clipUrl
+                link.isNotBlank() -> link
+                clipUsable -> clipUrl
                 else -> ""
             }
         }
         // Real-looking URL from the model: trust it only if it is the
         // verified link or actually sits in the clipboard right now.
-        if (inp == link || inp == clipUrl) return inp
+        // Clipboard wala URL downloader-site ka ho to trust nahi.
+        if (inp == link) return inp
+        if (inp == clipUrl && clipUsable) return inp
         return when {
-            link.isNotBlank() && !looksTruncatedUrl(link) -> link
-            clipUrl.isNotBlank() && !isPlaceholderUrl(clipUrl) &&
-                !isDownloaderHost(clipUrl) -> clipUrl
+            link.isNotBlank() -> link
+            clipUsable -> clipUrl
             else -> ""
         }
     }
@@ -3822,10 +3850,83 @@ object GeminiLiveProtocol {
      * Visible chip ya long-press pehle karne se keyboard/selection
      * disturb hota tha aur paste dono keyboards par fail hota tha. */
     val PASTE_CHAIN = listOf(
-        "clipboard+ACTION_PASTE", "freepilot-ime-commit",
-        "ACTION_SET_TEXT", "visible-paste-button",
+        "clipboard+ACTION_PASTE", "ACTION_SET_TEXT",
+        "freepilot-ime-commit", "visible-paste-button",
         "long-press-paste-menu",
     )
+
+    /** Do input nodes wahi field hain? ViewId ya bounds overlap. */
+    fun sameInputField(
+        aViewId: String?, aRect: IntRect?,
+        bViewId: String?, bRect: IntRect?,
+    ): Boolean {
+        if (!aViewId.isNullOrBlank() && aViewId == bViewId) return true
+        if (aRect == null || bRect == null) return false
+        val ix = minOf(aRect.right, bRect.right) -
+            maxOf(aRect.left, bRect.left)
+        val iy = minOf(aRect.bottom, bRect.bottom) -
+            maxOf(aRect.top, bRect.top)
+        if (ix <= 0 || iy <= 0) return false
+        val inter = ix.toLong() * iy.toLong()
+        val smaller = minOf(
+            (aRect.right - aRect.left).toLong() *
+                (aRect.bottom - aRect.top).toLong(),
+            (bRect.right - bRect.left).toLong() *
+                (bRect.bottom - bRect.top).toLong(),
+        )
+        return smaller > 0 && inter * 2 >= smaller
+    }
+
+    /**
+     * Copy ek dafa per video/task: screen fingerprint video page
+     * ke labels se, Share/Copy/toast labels hata kar. Wahi video
+     * dobara copy nahi; dusri video (fingerprint alag) fresh copy.
+     */
+    fun copyScreenFingerprint(labels: List<String>): String =
+        labels.map { it.trim().lowercase() }
+            .filter {
+                it.length >= 3 && it !in setOf(
+                    "share", "copy", "copy link", "quick share",
+                    "link copied", "copied", "download", "save",
+                )
+            }.distinct().take(14).joinToString("|")
+
+    fun copyFingerprintMatches(a: String, b: String): Boolean {
+        if (a.isBlank() || b.isBlank()) return false
+        val sa = a.split("|").toSet()
+        val sb = b.split("|").toSet()
+        val smaller = minOf(sa.size, sb.size)
+        if (smaller == 0) return false
+        return sa.intersect(sb).size * 5 >= smaller * 3
+    }
+
+    /** Verified copy dobara rokna hai? User khud dobara bole to nahi. */
+    fun copyRepeatBlock(
+        verifiedUrl: String,
+        verifiedEpoch: Long,
+        currentEpoch: Long,
+        verifiedFingerprint: String,
+        currentFingerprint: String,
+        instruction: String,
+    ): String? {
+        if (verifiedUrl.isBlank() || verifiedEpoch != currentEpoch) {
+            return null
+        }
+        val t = instruction.lowercase()
+        if (listOf("dobara copy", "copy again", "phir copy",
+                "dusri video", "next video", "agli video")
+                .any { t.contains(it) }
+        ) return null
+        if (!copyFingerprintMatches(
+                verifiedFingerprint, currentFingerprint)
+        ) return null
+        return "LINK COPY VERIFY: $verifiedUrl is video ka link " +
+            "is task mein ek dafa copy+verify ho chuka hai, " +
+            "dobara Share/Copy nahi hoga. Agla step karo ya done bolo."
+    }
+
+    /** Copy attempts bounded: ek video par zyada se zyada 2 try. */
+    fun copyAttemptsExhausted(attempts: Int): Boolean = attempts >= 2
 
     const val LONG_PRESS_MS = 700L
 
@@ -7733,10 +7834,11 @@ object GeminiLiveProtocol {
         toolName: String, sameSignatureSuccess: Int, task: String,
     ): String? {
         if (sameSignatureSuccess < 1) return null
-        // copy_video_link/download_video yahan kabhi block nahi:
-        // user dusri video par gaya ho to fresh copy lazmi hai, aur
-        // duplicate download observed-progress lock rokta hai. Purana
-        // once-block stale link ko permanent bana deta tha.
+        // copy_video_link yahan signature se block nahi hota:
+        // us ka bounded-once deterministic state hai (verified
+        // epoch+fingerprint, max 2 attempts) taake dusri video
+        // ka fresh copy bhi ho aur wahi video 8 dafa copy na ho.
+        // download_video duplicate observed-progress lock rokta hai.
         if (toolName !in setOf(
                 "take_photo", "attach_exact_image",
                 "download_current_image", "share_latest_image",

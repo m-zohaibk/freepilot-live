@@ -352,6 +352,16 @@ class GeminiLiveService : Service() {
     // link dobara copy nahi hoga.
     @Volatile private var lastCopiedLink = ""
     @Volatile private var lastCopiedLinkAtMs = 0L
+    // Copy bounded-once state: verified link + task epoch + video
+    // screen fingerprint. Wahi video is task mein dobara copy
+    // nahi (8 dafa copy loop), dusri video par fresh copy.
+    @Volatile private var copyVerifiedUrl = ""
+    @Volatile private var copyVerifiedEpoch = -1L
+    @Volatile private var copyVerifiedFingerprint = ""
+    @Volatile private var copyAttemptsThisTask = 0
+    @Volatile private var copyAttemptFingerprint = ""
+    @Volatile private var copyPendingFingerprint = ""
+    @Volatile private var copyPendingEpoch = -1L
     // Download lock sirf observed progress par lagta hai (screen
     // par Downloading/percent ya upar notification/DownloadManager
     // active). Click ya time guess par lock nahi, taake two-stage
@@ -462,6 +472,13 @@ class GeminiLiveService : Service() {
             workflowTracker.reset()
             lastCopiedLink = ""
             lastCopiedLinkAtMs = 0L
+            copyVerifiedUrl = ""
+            copyVerifiedEpoch = -1L
+            copyVerifiedFingerprint = ""
+            copyAttemptsThisTask = 0
+            copyAttemptFingerprint = ""
+            copyPendingFingerprint = ""
+            copyPendingEpoch = -1L
             downloadLockKey = ""
             observedDownloadNotifTitle = ""
             lastDownloadTapAtMs = 0L
@@ -4213,9 +4230,15 @@ class GeminiLiveService : Service() {
         for ((attempt, cand) in candidates.withIndex()) {
             if (isTaskCancelled()) break
             val snap = captureSnapshotFresh()
-            val element = snap.firstOrNull {
-                it.label.equals(cand.label, ignoreCase = true) && it.intRect() == cand.rect
-            } ?: snap.firstOrNull { it.index == cand.index } ?: continue
+            // Stale index fallback nahi: index kisi aur (akhri)
+            // video ka ho sakta hai. Label+bounds, warna unique
+            // label, warna ye candidate skip.
+            val sameLabel = snap.filter {
+                it.label.equals(cand.label, ignoreCase = true)
+            }
+            val element = sameLabel.firstOrNull {
+                it.intRect() == cand.rect
+            } ?: sameLabel.singleOrNull() ?: continue
             val elSummary = GeminiLiveProtocol.ElementSummary(
                 index = element.index,
                 label = element.label,
@@ -4303,6 +4326,30 @@ class GeminiLiveService : Service() {
                 "Deterministic play attempt ${attempt + 1} fail: " +
                     "tap='$tapResult' playing=false $evidence",
             )
+            // Pehli video khul gayi lekin playing verify nahi hua
+            // to back karke dusri/akhri video chalana galat hai
+            // (user report: last video play hoti hai). Results
+            // screen par wapas hon tab hi agla candidate; video
+            // page par hon to wahin ruk kar play verify karo.
+            val afterSnap = captureSnapshotFresh()
+            val stillResults = GeminiLiveProtocol.pickPlayResults(
+                summaries(afterSnap), query, 1, screenH,
+            ).isNotEmpty() && afterSnap.none {
+                GeminiLiveProtocol.isPlayPauseToggle(
+                    it.label, it.node.nodeInfo.viewIdResourceName,
+                )
+            }
+            if (!stillResults) {
+                GeminiLiveLog.log(
+                    "Deterministic play: pehla result khula hai, " +
+                        "playing verify nahi hua, back/next nahi " +
+                        "karunga (last video loop rok diya)",
+                )
+                return " PLAY PEHLA RESULT KHULA: '${cand.label}' " +
+                    "khul gaya hai lekin playing verify nahi hua. " +
+                    "Back karke dusri video mat chalao; isi video " +
+                    "par play button ek dafa tap karke verify karo."
+            }
             if (attempt < candidates.lastIndex && !isTaskCancelled()) {
                 GestureController.performGlobalAction(
                     AccessibilityService.GLOBAL_ACTION_BACK,
@@ -5263,6 +5310,15 @@ class GeminiLiveService : Service() {
                             "exact Copy link khud",
                     )
                     return copyLinkFromSheet(clipboardTextOrOverlayNow(), currentPackage())
+                }
+                if (GeminiLiveProtocol.isCopyLinkLabel(qsLabel)) {
+                    copyRepeatNow(qsTask)?.let { block ->
+                        GeminiLiveLog.log(
+                            "Copy repeat guard: manual Copy tap roka, " +
+                                "link pehle se verified hai",
+                        )
+                        return block
+                    }
                 }
                 if (GeminiLiveProtocol.shareTapIsCopyTask(
                         qsTask, qsLabel,
@@ -6490,20 +6546,9 @@ class GeminiLiveService : Service() {
     ): String? {
         val appendMode =
             GeminiLiveProtocol.wantsAppend(taskInstruction)
-        fun verified(): Boolean {
-            val actual = readBackFieldText(service, target)
-            return if (intended.isNotEmpty()) {
-                if (appendMode) {
-                    GeminiLiveProtocol.pasteVerified(intended, actual)
-                } else {
-                    GeminiLiveProtocol.fieldHasOnlyNewText(
-                        intended, actual,
-                    )
-                }
-            } else {
-                actual.isNotBlank()
-            }
-        }
+        fun verified(): Boolean = waitPasteVerified(
+            service, target, intended, appendMode, 450L,
+        )
         fun result(how: String): String =
             "$how paste ho gaya, field mein ab hai: " +
                 "'${readBackFieldText(service, target)}'"
@@ -6518,40 +6563,49 @@ class GeminiLiveService : Service() {
                     service, target, intended, appendMode = appendMode,
                 )
             ) return result("direct")
-            // 2) FreePilot keyboard selected ho to IME commitText.
-            val ime = FreePilotKeyboardIME.getInstance()
-            if (ime != null && FreePilotKeyboardIME.isSelected(this) &&
-                ime.hasInputConnection()
-            ) {
-                GeminiLiveLog.log("Paste 2: FreePilot IME commit")
-                val outcome = ime.inputTextAttempt(
-                    if (appendMode) intended else intended,
-                    clear = !appendMode,
-                )
-                sleepCancellable(180)
-                if (outcome == "verified" || verified()) {
-                    return result("FreePilot keyboard se")
-                }
-            }
-            // 3) ACTION_SET_TEXT exact (user keyboard par bhi).
-            GeminiLiveLog.log("Paste 3: ACTION_SET_TEXT")
+            // 2) ACTION_SET_TEXT exact, fresh focused node par:
+            // keyboard jo bhi ho (Gboard/Samsung/FreePilot) ye
+            // rasta keyboard par depend nahi karta.
+            GeminiLiveLog.log("Paste 2: ACTION_SET_TEXT fresh focused")
+            val setTarget = focusInputNode(service, target)
             val finalText = if (appendMode && beforeText.isNotEmpty()) {
                 beforeText + intended
             } else {
                 intended
             }
-            if (setTextOnNode(target, finalText)) {
-                sleepCancellable(150)
-                if (verified()) return result("set-text se")
+            if (setTextOnNode(setTarget, finalText) && verified()) {
+                return result("set-text se")
+            }
+            // 3) FreePilot keyboard selected ho to IME commitText,
+            // lekin sirf jab input connection usi field ka ho:
+            // pehle focus verify, warna commit galat field mein.
+            val ime = FreePilotKeyboardIME.getInstance()
+            if (ime != null && FreePilotKeyboardIME.isSelected(this) &&
+                ime.hasInputConnection()
+            ) {
+                val imeTarget = focusInputNode(service, target)
+                if (imeTarget.isFocused) {
+                    GeminiLiveLog.log("Paste 3: FreePilot IME commit")
+                    val outcome = ime.inputTextAttempt(
+                        intended, clear = !appendMode,
+                    )
+                    if (outcome == "verified" || verified()) {
+                        return result("FreePilot keyboard se")
+                    }
+                } else {
+                    GeminiLiveLog.log(
+                        "Paste 3 skip: IME field focus verify nahi",
+                    )
+                }
             }
         } else {
-            // Maujooda clipboard: direct ACTION_PASTE pehle.
-            runCatching { target.performAction(
-                AccessibilityNodeInfo.ACTION_FOCUS) }
+            // Maujooda clipboard: fresh focused field par
+            // direct ACTION_PASTE pehle.
+            val clipTarget = focusInputNode(service, target)
             val ok = runCatching {
-                target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                clipTarget.performAction(
+                    AccessibilityNodeInfo.ACTION_PASTE)
             }.getOrDefault(false)
-            sleepCancellable(200)
             if (ok && verified()) return result("direct clipboard")
         }
         // 4) Visible Paste button/chip.
@@ -6582,9 +6636,10 @@ class GeminiLiveService : Service() {
             }
             if (verified()) return result("paste button se")
         }
-        // 5) Long-press Paste menu, akhri fallback.
+        // 5) Long-press Paste menu, akhri fallback, fresh bounds.
         val bounds = Rect()
-        target.getBoundsInScreen(bounds)
+        (freshInputNode(service, target) ?: target)
+            .getBoundsInScreen(bounds)
         if (!bounds.isEmpty) {
             cursor?.moveToAndPulse(
                 bounds.centerX(), bounds.centerY(), holdMs = 500)
@@ -7350,6 +7405,17 @@ class GeminiLiveService : Service() {
                 taskLink = url
                 lastCopiedLink = url
                 lastCopiedLinkAtMs = System.currentTimeMillis()
+                copyVerifiedUrl = url
+                copyVerifiedEpoch = taskEpoch.get()
+                copyVerifiedFingerprint =
+                    copyPendingFingerprint.ifBlank {
+                        copyAttemptFingerprint
+                    }
+                GeminiLiveLog.log(
+                    "Copy state VERIFIED epoch=${taskEpoch.get()} " +
+                        "attempts=$copyAttemptsThisTask, dobara " +
+                        "copy is video par nahi hoga",
+                )
                 GeminiLiveLog.log(
                     "LINK COPY VERIFY provenance: source=$source baseline badla, " +
                         "pkg=$sourcePackage url=${url.take(80)}",
@@ -8143,20 +8209,162 @@ class GeminiLiveService : Service() {
      * search) to us ka text paste ko galat pass/fail karta tha.
      * ViewId ya bounds match ho tab hi focused node mano.
      */
+    private fun nodeRectOf(node: AccessibilityNodeInfo):
+        GeminiLiveProtocol.IntRect {
+        val r = Rect()
+        runCatching { node.getBoundsInScreen(r) }
+        return GeminiLiveProtocol.IntRect(r.left, r.top, r.right, r.bottom)
+    }
+
+    private fun sameFieldNode(
+        a: AccessibilityNodeInfo, b: AccessibilityNodeInfo,
+    ): Boolean = GeminiLiveProtocol.sameInputField(
+        a.viewIdResourceName, nodeRectOf(a),
+        b.viewIdResourceName, nodeRectOf(b),
+    )
+
+    /**
+     * Paste/type target har attempt par fresh: purana snapshot
+     * node stale ho jata hai (keyboard shift/WebView rerender),
+     * ACTION_PASTE/SET_TEXT usi par fail hota tha dono keyboards
+     * par. Focused wahi field pehle, phir snapshot mein wahi
+     * viewId/bounds wala editable, phir focused/pickInputField.
+     */
+    private fun freshInputNode(
+        service: MobilerunAccessibilityService,
+        original: AccessibilityNodeInfo?,
+    ): AccessibilityNodeInfo? {
+        val focused = focusedEditable(service)
+        if (original != null && focused != null &&
+            sameFieldNode(original, focused)
+        ) return focused
+        val snap = captureSnapshotFresh()
+        if (original != null) {
+            snap.firstOrNull { el ->
+                el.node.nodeInfo.isEditable &&
+                    el.node.nodeInfo.isVisibleToUser &&
+                    GeminiLiveProtocol.sameInputField(
+                        original.viewIdResourceName,
+                        nodeRectOf(original),
+                        el.node.nodeInfo.viewIdResourceName,
+                        el.intRect(),
+                    )
+            }?.let { return it.node.nodeInfo }
+        }
+        if (focused != null) return focused
+        val pick = GeminiLiveProtocol.pickInputField(
+            snap.map {
+                GeminiLiveProtocol.InputCandidate(
+                    index = it.index, label = it.label,
+                    viewId = it.node.nodeInfo.viewIdResourceName,
+                    rect = it.intRect(),
+                    editable = it.node.nodeInfo.isEditable,
+                    focused = it.node.nodeInfo.isFocused,
+                    visible = it.node.nodeInfo.isVisibleToUser,
+                    enabled = it.node.nodeInfo.isEnabled,
+                )
+            },
+        )
+        return pick?.let { pk ->
+            snap.firstOrNull { it.index == pk.index }?.node?.nodeInfo
+        } ?: original
+    }
+
+    /**
+     * Field ko asal focus do aur verify karo: ACTION_FOCUS ->
+     * ACTION_CLICK -> center gesture, har step par focused
+     * editable poll. Bina focus ACTION_PASTE aksar no-op hai,
+     * keyboard jo bhi ho.
+     */
+    private fun focusInputNode(
+        service: MobilerunAccessibilityService,
+        original: AccessibilityNodeInfo,
+    ): AccessibilityNodeInfo {
+        fun focusedSame(): AccessibilityNodeInfo? =
+            focusedEditable(service)?.takeIf {
+                sameFieldNode(original, it)
+            }
+        focusedSame()?.let { return it }
+        var node = freshInputNode(service, original) ?: original
+        runCatching { node.refresh() }
+        if (node.isFocused) return node
+        runCatching {
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        }
+        repeat(3) {
+            sleepCancellable(90)
+            focusedSame()?.let { return it }
+        }
+        node = freshInputNode(service, original) ?: node
+        runCatching {
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+        repeat(3) {
+            sleepCancellable(90)
+            focusedSame()?.let { return it }
+        }
+        val r = nodeRectOf(node)
+        if (r.right > r.left && r.bottom > r.top) {
+            dispatchGestureAwait(
+                (r.left + r.right) / 2, (r.top + r.bottom) / 2,
+                (r.left + r.right) / 2, (r.top + r.bottom) / 2, 100,
+            )
+            repeat(3) {
+                sleepCancellable(90)
+                focusedSame()?.let { return it }
+            }
+        }
+        val result = freshInputNode(service, original) ?: node
+        GeminiLiveLog.log(
+            "Paste focus: focused=${result.isFocused} " +
+                "editable=${result.isEditable} " +
+                "viewId=${result.viewIdResourceName}",
+        )
+        return result
+    }
+
+    /**
+     * Read-back sirf usi field se, fresh node se: purana node
+     * stale text deta tha, paste ho kar bhi fail mana jata tha
+     * aur model dobara paste/copy loop mein jata tha.
+     */
     private fun readBackFieldText(
         service: MobilerunAccessibilityService,
         node: AccessibilityNodeInfo,
     ): String {
-        val focused = focusedEditable(service)
-        if (focused != null) {
-            val sameId = !node.viewIdResourceName.isNullOrBlank() &&
-                node.viewIdResourceName == focused.viewIdResourceName
-            val a = Rect(); node.getBoundsInScreen(a)
-            val b = Rect(); focused.getBoundsInScreen(b)
-            val overlap = Rect.intersects(a, b)
-            if (sameId || overlap) return effectiveFieldText(focused)
+        val fresh = freshInputNode(service, node)
+        if (fresh != null && sameFieldNode(node, fresh)) {
+            return effectiveFieldText(fresh)
         }
         return effectiveFieldText(node)
+    }
+
+    /** Paste verify poll: WebView/async field der se update hota hai. */
+    private fun waitPasteVerified(
+        service: MobilerunAccessibilityService,
+        target: AccessibilityNodeInfo,
+        intended: String,
+        appendMode: Boolean,
+        timeoutMs: Long = 700L,
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val actual = readBackFieldText(service, target)
+            val ok = if (intended.isNotEmpty()) {
+                if (appendMode) {
+                    GeminiLiveProtocol.pasteVerified(intended, actual)
+                } else {
+                    GeminiLiveProtocol.fieldHasOnlyNewText(
+                        intended, actual,
+                    )
+                }
+            } else {
+                actual.isNotBlank()
+            }
+            if (ok) return true
+            if (System.currentTimeMillis() >= deadline) return false
+            sleepCancellable(90)
+        }
     }
 
     /** Screen ke editable fields purpose ke sath parho. */
@@ -9124,6 +9332,19 @@ class GeminiLiveService : Service() {
 
     private fun clipboardSet(text: String): String {
         if (text.isEmpty()) return "empty text"
+        val url = GeminiLiveProtocol.extractFirstUrl(text)
+        if (url.isNotBlank() &&
+            GeminiLiveProtocol.isDownloaderHost(url) &&
+            (copyVerifiedUrl.isNotBlank() || taskLink.isNotBlank())
+        ) {
+            GeminiLiveLog.log(
+                "Clipboard set roka: downloading site URL verified " +
+                    "copied link ko overwrite nahi karega",
+            )
+            return "CLIPBOARD ROKA: downloading website ka URL " +
+                "clipboard mein nahi dala, verified copied video " +
+                "link hi clipboard/taskLink rahega. Paste wahi karo."
+        }
         val verified = setClipboardVerified(text)
         return if (verified) {
             "clipboard mein copy ho gaya (verify ho gaya)"
@@ -9157,37 +9378,38 @@ class GeminiLiveService : Service() {
         text: String,
         appendMode: Boolean = false,
     ): Boolean {
-        setClipboardVerified(text)
-        runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
-        val beforeLen = effectiveFieldText(node).length
+        val clipVerified = setClipboardVerified(text)
+        val target = focusInputNode(service, node)
+        val beforeLen = effectiveFieldText(target).length
         runCatching {
-            node.performAction(
+            target.performAction(
                 AccessibilityNodeInfo.ACTION_SET_SELECTION,
                 android.os.Bundle().apply {
                     putInt(
-                        AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT,
+                        AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SELECTION_START_INT,
                         if (appendMode) beforeLen else 0,
                     )
                     putInt(
-                        AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT,
+                        AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SELECTION_END_INT,
                         beforeLen,
                     )
                 },
             )
         }
         val ok = runCatching {
-            node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
         }.getOrDefault(false)
-        sleepCancellable(150)
-        val actual = readBackFieldText(service, node)
-        val verified = if (appendMode) {
-            GeminiLiveProtocol.pasteVerified(text, actual)
-        } else {
-            GeminiLiveProtocol.fieldHasOnlyNewText(text, actual)
-        }
+        val verified = waitPasteVerified(
+            service, target, text, appendMode,
+        )
         GeminiLiveLog.log(
-            "Paste chain clipboard+ACTION_PASTE ok=$ok verified=$verified " +
-                "append=$appendMode intended='${text.take(60)}' actual='${actual.take(60)}'",
+            "Paste chain clipboard+ACTION_PASTE ok=$ok " +
+                "verified=$verified clipReadBack=$clipVerified " +
+                "focused=${target.isFocused} append=$appendMode " +
+                "intended='${text.take(60)}' " +
+                "actual='${readBackFieldText(service, target).take(60)}'",
         )
         return verified
     }
@@ -9226,18 +9448,47 @@ class GeminiLiveService : Service() {
                 ?.takeIf { it.itemCount > 0 }
                 ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
         }.getOrDefault("")
-        // "jo copy hai" bola ho to live clipboard hi sach hai,
-        // purana taskLink/model text usay override nahi karega
-        // (Notes paste error ki asal wajah yahi thi).
+        // "jo copy hai" bola ho to live clipboard sach hai, lekin
+        // downloading website ka URL clipboard mein aa gaya ho to
+        // wo kabhi paste nahi hoga: sirf verified copied video
+        // URL (copyVerifiedUrl/taskLink) paste hoga. Pehle ye
+        // branch exactPasteText ko bypass karke site URL paste
+        // kar deti thi, copy exact honay ke bawajood.
+        val verifiedPasteLink = copyVerifiedUrl.ifBlank { taskLink }
         val exactText = if (
             source == GeminiLiveProtocol.PasteSource.CLIPBOARD &&
             clipNow.isNotBlank()
         ) {
-            clipNow.trim()
+            val clipUrl = GeminiLiveProtocol.extractFirstUrl(clipNow)
+            val clipIsSite = clipUrl.isNotBlank() &&
+                GeminiLiveProtocol.isDownloaderHost(clipUrl)
+            if (clipIsSite) {
+                GeminiLiveLog.log(
+                    "Paste provenance: clipboard mein downloading " +
+                        "site URL hai, paste nahi hoga; verified " +
+                        "copied video URL use hoga",
+                )
+                GeminiLiveProtocol.exactPasteText(
+                    "", verifiedPasteLink, "",
+                )
+            } else {
+                clipNow.trim()
+            }
         } else {
             GeminiLiveProtocol.exactPasteText(
-                nonTruncatedText, taskLink, clipNow,
+                nonTruncatedText, verifiedPasteLink, clipNow,
             )
+        }
+        // Site URL paste block: effective text downloader host
+        // ka ho to ruk jao, field mein kabhi nahi jayega.
+        if (exactText.isNotBlank() &&
+            GeminiLiveProtocol.isDownloaderHost(
+                GeminiLiveProtocol.extractFirstUrl(exactText),
+            )
+        ) {
+            return "PASTE ROKA: ye downloading website ka URL " +
+                "hai, copied video link nahi. Pehle copy_video_link " +
+                "se asal video link copy karo, phir wahi paste hoga."
         }
         if (exactText.isBlank() &&
             (GeminiLiveProtocol.isPlaceholderUrl(nonTruncatedText) ||
@@ -13425,6 +13676,19 @@ class GeminiLiveService : Service() {
      * down/side swipe karta tha aur "Copy" label pehchana hi
      * nahi jata tha, sheet tez scroll hoti rehti thi.
      */
+    private fun currentCopyFingerprint(): String =
+        GeminiLiveProtocol.copyScreenFingerprint(
+            captureSnapshotFresh().map { it.label },
+        )
+
+    /** Wahi video is task mein verified copy ho chuka hai? */
+    private fun copyRepeatNow(instruction: String): String? =
+        GeminiLiveProtocol.copyRepeatBlock(
+            copyVerifiedUrl, copyVerifiedEpoch, taskEpoch.get(),
+            copyVerifiedFingerprint, currentCopyFingerprint(),
+            instruction,
+        )
+
     private fun copyLinkFromSheet(
         baselineClipboard: String,
         sourcePackage: String?,
@@ -13457,6 +13721,26 @@ class GeminiLiveService : Service() {
                 sleepCancellable(200)
             }
             if (copyEl != null) {
+                copyRepeatNow(
+                    taskInstruction.ifBlank { lastUserInstruction },
+                )?.let { block ->
+                    GeminiLiveLog.log(
+                        "Copy repeat guard: sheet Copy tap roka, " +
+                            "link verified hai",
+                    )
+                    return block
+                }
+                if (GeminiLiveProtocol.copyAttemptsExhausted(
+                        copyAttemptsThisTask)
+                ) {
+                    return "LINK COPY FAIL: is video par copy " +
+                        "2 dafa try ho chuka hai, loop band. " +
+                        "Purana link paste nahi hoga, user ko batao."
+                }
+                copyAttemptsThisTask++
+                GeminiLiveLog.log(
+                    "Copy attempt $copyAttemptsThisTask/2 is video par",
+                )
                 GeminiLiveLog.log(
                     "Copy link visible: '${copyEl.label}' index=" +
                         "${copyEl.index} bounds=${copyEl.intRect()}, " +
@@ -13494,9 +13778,43 @@ class GeminiLiveService : Service() {
             "dabao, sheet mein exact Copy dhundo"
     }
     private fun copyVideoLink(): String {
-        // Hamesha fresh copy: screen par jo video hai usi ka link.
-        // Purana taskLink ho tab bhi "pehle se copy hai" keh kar
-        // stale link reuse kabhi nahi (Video A -> B switch fix).
+        // Bounded once per video/task: wahi video verified copy
+        // ho chuka ho to Share dobara nahi khulega (8 dafa copy
+        // loop). Dusri video (fingerprint alag) ya naya task
+        // (epoch alag) ho to fresh copy lazmi hai, stale link
+        // kabhi reuse nahi.
+        val instruction = taskInstruction.ifBlank {
+            lastUserInstruction
+        }
+        val fingerprint = currentCopyFingerprint()
+        copyRepeatNow(instruction)?.let { block ->
+            GeminiLiveLog.log(
+                "Copy repeat guard: copyVideoLink roka, " +
+                    "verified link maujood hai",
+            )
+            taskLink = copyVerifiedUrl
+            return block
+        }
+        if (!GeminiLiveProtocol.copyFingerprintMatches(
+                copyAttemptFingerprint, fingerprint)
+        ) {
+            // Nayi video/screen: attempts reset, fresh copy.
+            copyAttemptsThisTask = 0
+            copyAttemptFingerprint = fingerprint
+        }
+        if (GeminiLiveProtocol.copyAttemptsExhausted(
+                copyAttemptsThisTask)
+        ) {
+            GeminiLiveLog.log(
+                "Copy attempts exhausted: $copyAttemptsThisTask/2, " +
+                    "Share dobara nahi khulega",
+            )
+            return "LINK COPY FAIL: is video par copy 2 dafa " +
+                "try ho chuka hai, loop band. Purana link paste " +
+                "nahi hoga, user ko batao ya dusri video kholo."
+        }
+        copyPendingFingerprint = fingerprint
+        copyPendingEpoch = taskEpoch.get()
         val sourcePackage = currentPackage()
         val baseline = clipboardTextOrOverlayNow()
         if (!tapLabelExact("Share")) {
@@ -13507,6 +13825,8 @@ class GeminiLiveService : Service() {
             // Copy fail: purana verified link bhi is video ka saboot
             // nahi, is liye taskLink clear taake galat paste na ho.
             taskLink = ""
+        } else if (copyVerifiedUrl.isNotBlank()) {
+            taskLink = copyVerifiedUrl
         }
         return result
     }

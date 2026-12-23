@@ -1067,8 +1067,8 @@ class GeminiLiveProtocolTest {
     fun pasteEscalationOrderAndVerify() {
         assertEquals(
             listOf(
-                "clipboard+ACTION_PASTE", "freepilot-ime-commit",
-                "ACTION_SET_TEXT", "visible-paste-button",
+                "clipboard+ACTION_PASTE", "ACTION_SET_TEXT",
+                "freepilot-ime-commit", "visible-paste-button",
                 "long-press-paste-menu",
             ),
             GeminiLiveProtocol.PASTE_CHAIN,
@@ -1080,6 +1080,98 @@ class GeminiLiveProtocolTest {
         val ins = GeminiLiveProtocol.SYSTEM_INSTRUCTION
         assertTrue(ins.contains("FreePilot Keyboard"))
         assertTrue(ins.contains("Paste chip/long-press khud pehle mat karo"))
+    }
+
+    @Test
+    fun pasteFieldIdentityCopyBoundedAndFirstVideo() {
+        // Paste field identity: wahi field viewId/bounds se,
+        // URL bar page input nahi mana jata.
+        val page = GeminiLiveProtocol.IntRect(60, 600, 1020, 720)
+        val pageShifted = GeminiLiveProtocol.IntRect(60, 560, 1020, 680)
+        val urlBar = GeminiLiveProtocol.IntRect(100, 80, 900, 180)
+        assertTrue(GeminiLiveProtocol.sameInputField(
+            null, page, null, pageShifted))
+        assertFalse(GeminiLiveProtocol.sameInputField(
+            null, page, null, urlBar))
+        assertTrue(GeminiLiveProtocol.sameInputField(
+            "id/input", page, "id/input", urlBar))
+
+        // Copy bounded once per video/task.
+        val fpA = GeminiLiveProtocol.copyScreenFingerprint(
+            listOf("Dil Ibadat Official", "Share", "Download",
+                "Singer Name", "1M views"))
+        val fpAAfter = GeminiLiveProtocol.copyScreenFingerprint(
+            listOf("Dil Ibadat Official", "Link copied",
+                "Singer Name", "1M views", "Share"))
+        val fpB = GeminiLiveProtocol.copyScreenFingerprint(
+            listOf("Safari Song", "Other Singer", "2M views",
+                "Share", "Download"))
+        assertTrue(GeminiLiveProtocol.copyFingerprintMatches(fpA, fpAAfter))
+        assertFalse(GeminiLiveProtocol.copyFingerprintMatches(fpA, fpB))
+        val url = "https://youtu.be/abc123XYZ"
+        assertTrue(GeminiLiveProtocol.copyRepeatBlock(
+            url, 5L, 5L, fpA, fpAAfter, "video download karo") != null)
+        // Dusri video / naya task / dobara bola: fresh copy jaiz.
+        assertEquals(null, GeminiLiveProtocol.copyRepeatBlock(
+            url, 5L, 5L, fpA, fpB, "video download karo"))
+        assertEquals(null, GeminiLiveProtocol.copyRepeatBlock(
+            url, 5L, 6L, fpA, fpAAfter, "video download karo"))
+        assertEquals(null, GeminiLiveProtocol.copyRepeatBlock(
+            url, 5L, 5L, fpA, fpAAfter, "dobara copy karo"))
+        assertFalse(GeminiLiveProtocol.copyAttemptsExhausted(1))
+        assertTrue(GeminiLiveProtocol.copyAttemptsExhausted(2))
+        assertTrue(GeminiLiveProtocol.copyAttemptsExhausted(8))
+
+        // First video: kamzor match pehli, strong match akhri,
+        // pehli hi jeetegi; rect na ho to index order.
+        fun el(i: Int, label: String, top: Int?) =
+            GeminiLiveProtocol.ElementSummary(
+                i, label, "android.view.ViewGroup", false, false,
+                null,
+                top?.let {
+                    GeminiLiveProtocol.IntRect(0, it, 1080, it + 280)
+                },
+                true)
+        val weakFirst = listOf(
+            el(1, "Dil Tere Paas Chuma 4:20", 400),
+            el(2, "Dil Ibadat Official Audio Full Lyrics 4:20", 800),
+            el(3, "Dil Ibadat Tere Paas Official 4:20", 1200),
+        )
+        assertEquals(1, GeminiLiveProtocol.pickPlayResult(
+            weakFirst, "Dil Ibadat play karo")?.index)
+        val noRect = listOf(
+            el(7, "Dil Tere Paas Chuma 4:20", null),
+            el(9, "Dil Ibadat Official Audio Full 4:20", null),
+        )
+        assertEquals(7, GeminiLiveProtocol.pickPlayResult(
+            noRect, "Dil Ibadat play karo")?.index)
+    }
+
+    @Test
+    fun pasteProvenanceSiteUrlNeverPastes() {
+        val video = "https://youtu.be/abc123XYZ"
+        val site = "https://noadsdl.com/"
+        // Copy exact, lekin clipboard/model mein site URL:
+        // paste sirf verified video URL hoga.
+        assertEquals(video, GeminiLiveProtocol.exactPasteText(
+            "", video, site))
+        assertEquals(video, GeminiLiveProtocol.exactPasteText(
+            site, video, site))
+        assertEquals(video, GeminiLiveProtocol.exactPasteText(
+            "ye lo $site paste karo", video, ""))
+        assertEquals("", GeminiLiveProtocol.exactPasteText(
+            site, "", site))
+        assertEquals("", GeminiLiveProtocol.exactPasteText(
+            "", "", site))
+        // VerifiedLink khud site URL ho to verified nahi.
+        assertEquals("", GeminiLiveProtocol.exactPasteText(
+            site, site, site))
+        // Asal copied link clipboard mein ho to wahi paste.
+        assertEquals(video, GeminiLiveProtocol.exactPasteText(
+            "", "", video))
+        assertEquals("note wala text",
+            GeminiLiveProtocol.exactPasteText(
+                "note wala text", video, site))
     }
 
 
