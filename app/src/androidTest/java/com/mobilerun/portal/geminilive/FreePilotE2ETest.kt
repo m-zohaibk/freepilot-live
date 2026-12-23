@@ -1,0 +1,596 @@
+package com.mobilerun.portal.geminilive
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Bundle
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.mobilerun.portal.service.MobilerunAccessibilityService
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
+import org.junit.runner.RunWith
+import java.io.File
+import java.io.FileOutputStream
+
+/**
+ * End-to-end Android regression suite running on a real device/emulator
+ * against deterministic fake target apps with MobilerunAccessibilityService
+ * enabled. Drives FreePilot Live's REAL tool + guard pipeline via
+ * DebugToolHarness (debug-only, zero Gemini API/voice needed).
+ */
+@RunWith(AndroidJUnit4::class)
+class FreePilotE2ETest {
+
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val context get() = instrumentation.targetContext
+    private lateinit var service: GeminiLiveService
+    private lateinit var a11y: MobilerunAccessibilityService
+    private lateinit var artifactsDir: File
+
+    @get:Rule
+    val captureWatcher = object : TestWatcher() {
+        override fun succeeded(description: Description) {
+            captureArtifacts(description.methodName, "PASS")
+        }
+
+        override fun failed(e: Throwable?, description: Description) {
+            captureArtifacts(description.methodName, "FAIL_${e?.javaClass?.simpleName}")
+        }
+    }
+
+    @Before
+    fun setUp() {
+        artifactsDir = File(context.getExternalFilesDir("fp_test_artifacts"), "").apply { mkdirs() }
+        a11y = DebugToolHarness.waitForAccessibility(20_000L)
+        service = DebugToolHarness.ensureStarted(context, 15_000L)
+        DebugToolHarness.reset(service)
+        GeminiLiveService.debugConfirmAutoResponse = false
+        GeminiLiveService.lastDebugConfirmMessage = ""
+        resetFake("com.google.android.youtube.fakestate")
+        resetFake("com.brave.browser.fakestate")
+        resetFake("com.android.chrome.fakestate")
+        resetFake("com.freepilot.fakeapps.fakestate")
+    }
+
+    @After
+    fun tearDown() {
+        GeminiLiveService.debugConfirmAutoResponse = null
+    }
+
+    private fun captureArtifacts(testName: String, suffix: String) {
+        val safe = "${testName}_$suffix".replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        runCatching {
+            val bmp = instrumentation.uiAutomation.takeScreenshot()
+            if (bmp != null) {
+                FileOutputStream(File(artifactsDir, "$safe.png")).use { out ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
+                }
+                bmp.recycle()
+            }
+        }
+        runCatching {
+            val tree = if (::service.isInitialized) DebugToolHarness.dumpScreen(service) else "service_not_ready"
+            val state = if (::service.isInitialized) DebugToolHarness.state(service).toString(2) else "{}"
+            File(artifactsDir, "$safe.txt").writeText("=== STATE ===\n$state\n\n=== SCREEN ===\n$tree\n")
+        }
+    }
+
+    private fun resetFake(authority: String) {
+        runCatching {
+            context.contentResolver.call(Uri.parse("content://$authority"), "reset", null, null)
+        }
+    }
+
+    private fun readFake(authority: String): Bundle {
+        return context.contentResolver.call(Uri.parse("content://$authority"), "get", null, null)
+            ?: error("State provider unavailable: content://$authority")
+    }
+
+    private fun launchActivity(
+        pkg: String,
+        cls: String,
+        extras: Bundle? = null,
+        waitPkg: String = pkg,
+    ) {
+        val intent = Intent().apply {
+            component = ComponentName(pkg, cls)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            if (extras != null) putExtras(extras)
+        }
+        context.startActivity(intent)
+        val deadline = System.currentTimeMillis() + 10_000L
+        while (System.currentTimeMillis() < deadline) {
+            val cur = DebugToolHarness.state(service).optString("currentPackage")
+            if (cur.equals(waitPkg, ignoreCase = true)) {
+                Thread.sleep(350)
+                DebugToolHarness.dumpScreen(service)
+                return
+            }
+            Thread.sleep(100)
+        }
+        error("Timed out waiting for foreground package $waitPkg (got ${DebugToolHarness.state(service).optString("currentPackage")})")
+    }
+
+    private fun setClipboard(text: String) {
+        instrumentation.runOnMainSync {
+            val cm = context.getSystemService(ClipboardManager::class.java)
+            cm?.setPrimaryClip(ClipData.newPlainText("test", text))
+        }
+        Thread.sleep(120)
+    }
+
+    private fun getClipboard(): String {
+        var out = ""
+        instrumentation.runOnMainSync {
+            val cm = context.getSystemService(ClipboardManager::class.java)
+            out = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+        }
+        return out
+    }
+
+    private fun waitFor(timeoutMs: Long = 5_000L, cond: () -> Boolean): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (cond()) return true
+            Thread.sleep(120)
+        }
+        return cond()
+    }
+
+    // ---- 1. YouTube search: type once, submit once, never re-tap bar, first video below bar ----
+    @Test
+    fun youtubeSearchSingleSubmitAndFirstVideoBelowBar() {
+        DebugToolHarness.setTask(service, "play Dil Ibadat on YouTube")
+        launchActivity(
+            "com.google.android.youtube",
+            "com.fake.youtube.MainActivity",
+            Bundle().apply {
+                putString("mode", "search")
+                putBoolean("reset", true)
+            },
+        )
+        // Focus editable search bar and type once with submit=true.
+        val tapBar = DebugToolHarness.callTool(
+            service, "tap_by_label", JSONObject().put("label", "Search YouTube"),
+        )
+        assertFalse("Expected search bar tap to succeed: $tapBar", GeminiLiveProtocol.isToolFailureOrBlock(tapBar))
+        val typeRes = DebugToolHarness.callTool(
+            service, "type_text",
+            JSONObject().put("text", "Dil Ibadat").put("submit", true),
+        )
+        assertTrue("Expected search submit to execute: $typeRes", waitFor {
+            readFake("com.google.android.youtube.fakestate").getInt("searchCount") >= 1
+        })
+        assertEquals(
+            "Search must happen exactly once",
+            1,
+            readFake("com.google.android.youtube.fakestate").getInt("searchCount"),
+        )
+        // Re-submitting search must be blocked.
+        val dupEnter = DebugToolHarness.callTool(service, "press_enter", JSONObject())
+        assertTrue("Duplicate press_enter must be blocked: $dupEnter", GeminiLiveProtocol.isToolFailureOrBlock(dupEnter))
+        assertEquals(1, readFake("com.google.android.youtube.fakestate").getInt("searchCount"))
+
+        // Re-tapping search bar must be blocked (never re-opens search).
+        val reTap = DebugToolHarness.callTool(
+            service, "tap_by_label", JSONObject().put("label", "Dil Ibadat"),
+        )
+        assertTrue(
+            "Re-tapping search bar should block or auto-redirect: $reTap",
+            reTap.contains("ROKA", true) ||
+                reTap.contains("GUARD", true) ||
+                reTap.contains("SUBMIT HO CHUKA", true) ||
+                reTap.contains("AUTO-REDIRECT", true) ||
+                reTap.contains("PLAY HO GAYA", true) ||
+                readFake("com.google.android.youtube.fakestate").getInt("playedIndex") == 1,
+        )
+        // Ensure first matching video below bar is picked (index 1, never 2, never bar, never sponsored).
+        if (readFake("com.google.android.youtube.fakestate").getInt("playedIndex") == 0) {
+            DebugToolHarness.runDeterministicPlay(service, "Dil Ibadat", submitted = false)
+        }
+        assertEquals(
+            "First video below bar must be played, never second or ad",
+            1,
+            readFake("com.google.android.youtube.fakestate").getInt("playedIndex"),
+        )
+    }
+
+    // ---- 1b. Non-editable YouTube Gold top toolbar echoing query verbatim ----
+    @Test
+    fun youtubeNonEditableToolbarNeverTappedAsSongResult() {
+        DebugToolHarness.setTask(service, "play Dil Ibadat on YouTube")
+        launchActivity(
+            "com.google.android.youtube",
+            "com.fake.youtube.MainActivity",
+            Bundle().apply {
+                putString("mode", "search")
+                putBoolean("non_editable_bar", true)
+                putBoolean("show_results", true)
+                putString("query", "Dil Ibadat")
+                putBoolean("reset", true)
+            },
+        )
+        DebugToolHarness.runDeterministicPlay(service, "Dil Ibadat", submitted = true)
+        assertTrue("Expected first result played", waitFor {
+            readFake("com.google.android.youtube.fakestate").getInt("playedIndex") == 1
+        })
+        assertEquals(0, readFake("com.google.android.youtube.fakestate").getInt("searchCount"))
+    }
+
+    // ---- 2. Share sheet: visible Copy tapped directly, no swipe, no Quick Share ----
+    @Test
+    fun shareSheetVisibleCopyTappedNoQuickShare() {
+        setClipboard("https://unrelated.org/old-page")
+        DebugToolHarness.setTask(service, "video download karo YouTube se")
+        launchActivity(
+            "com.google.android.youtube",
+            "com.fake.youtube.MainActivity",
+            Bundle().apply {
+                putString("mode", "player")
+                putString("video_id", "A")
+                putBoolean("reset", true)
+            },
+        )
+        val res = DebugToolHarness.callTool(service, "copy_video_link", JSONObject())
+        val yt = readFake("com.google.android.youtube.fakestate")
+        assertTrue("copy_video_link must verify: $res", res.startsWith("LINK COPY VERIFY"))
+        assertTrue("Copy button must be tapped", yt.getBoolean("copyTapped"))
+        assertFalse("Quick Share must NEVER be tapped", yt.getBoolean("quickShareTapped"))
+        assertEquals("https://youtu.be/fakeVideoAAA1", DebugToolHarness.state(service).optString("taskLink"))
+        assertEquals("https://youtu.be/fakeVideoAAA1", getClipboard())
+    }
+
+    // ---- 3. Link provenance: stale clipboard, Video A -> Video B, copy failure, hallucinated URL ----
+    @Test
+    fun linkIntegrityPreventsStaleAndPoisonedUrls() {
+        // A) Stale unrelated URL already in clipboard
+        setClipboard("https://stale-news.org/story-999")
+        DebugToolHarness.setTask(service, "copy video link")
+        launchActivity(
+            "com.google.android.youtube",
+            "com.fake.youtube.MainActivity",
+            Bundle().apply {
+                putString("mode", "player")
+                putString("video_id", "A")
+                putBoolean("reset", true)
+            },
+        )
+        val copyA = DebugToolHarness.callTool(service, "copy_video_link", JSONObject())
+        assertTrue("Copy A must succeed: $copyA", copyA.contains("fakeVideoAAA1"))
+        assertEquals("https://youtu.be/fakeVideoAAA1", DebugToolHarness.state(service).optString("taskLink"))
+
+        // B) Switch to Video B in same session -> must copy B's real link, NOT A's!
+        DebugToolHarness.setTask(service, "copy this new video link", reset = false)
+        launchActivity(
+            "com.google.android.youtube",
+            "com.fake.youtube.MainActivity",
+            Bundle().apply {
+                putString("mode", "player")
+                putString("video_id", "B")
+                putBoolean("reset", true)
+            },
+        )
+        val copyB = DebugToolHarness.callTool(service, "copy_video_link", JSONObject())
+        assertTrue("Copy B must get Video B URL (got: $copyB)", copyB.contains("fakeVideoBBB2"))
+        assertEquals("https://youtu.be/fakeVideoBBB2", DebugToolHarness.state(service).optString("taskLink"))
+
+        // C) Simulated copy failure (clipboard does not change) -> must report fail and clear taskLink
+        DebugToolHarness.setTask(service, "copy video link again", reset = false)
+        launchActivity(
+            "com.google.android.youtube",
+            "com.fake.youtube.MainActivity",
+            Bundle().apply {
+                putString("mode", "player")
+                putString("video_id", "A")
+                putBoolean("copy_fails", true)
+                putBoolean("reset", true)
+            },
+        )
+        val failRes = DebugToolHarness.callTool(service, "copy_video_link", JSONObject())
+        assertTrue("Unchanged clipboard must fail: $failRes", failRes.startsWith("LINK COPY FAIL"))
+        assertEquals("", DebugToolHarness.state(service).optString("taskLink"))
+
+        // D) Hallucinated/example URL in type_text / paste must be rejected
+        val exampleRes = DebugToolHarness.callTool(
+            service, "paste", JSONObject().put("text", "https://example.com/watch?v=fake"),
+        )
+        assertTrue("Example URL must be blocked: $exampleRes", GeminiLiveProtocol.isToolFailureOrBlock(exampleRes))
+        val typeExample = DebugToolHarness.callTool(
+            service, "type_text", JSONObject().put("text", "https://example.com/watch?v=fake"),
+        )
+        assertTrue("Typing example URL must be blocked: $typeExample", GeminiLiveProtocol.isToolFailureOrBlock(typeExample))
+    }
+
+    // ---- 4. Paste exact link into page input / Notes body, never omnibox/title/search, block truncated ----
+    @Test
+    fun pasteTargetsPageInputAndNotesBodyOnlyAndBlocksTruncated() {
+        // Copy real Video A URL first
+        setClipboard("")
+        DebugToolHarness.setTask(service, "video download karo YouTube se")
+        launchActivity(
+            "com.google.android.youtube",
+            "com.fake.youtube.MainActivity",
+            Bundle().apply {
+                putString("mode", "player")
+                putString("video_id", "A")
+                putBoolean("reset", true)
+            },
+        )
+        val copyRes = DebugToolHarness.callTool(service, "copy_video_link", JSONObject())
+        assertTrue("Copy failed: $copyRes", copyRes.contains("fakeVideoAAA1"))
+
+        // Open downloader page in Brave
+        val openRes = DebugToolHarness.callTool(
+            service, "open_url", JSONObject().put("url", "https://noadsdl.com"),
+        )
+        assertTrue("open_url must open Brave: $openRes", waitFor {
+            readFake("com.brave.browser.fakestate").getInt("openCount") >= 1
+        })
+        // Truncated URL must be rejected or replaced safely
+        val truncRes = DebugToolHarness.callTool(
+            service, "paste", JSONObject().put("text", "https://youtu.be/1OA..."),
+        )
+        val braveAfterTrunc = readFake("com.brave.browser.fakestate")
+        assertTrue(
+            "Omnibox must NEVER contain pasted YouTube URL",
+            !braveAfterTrunc.getString("omniboxText").orEmpty().contains("youtu.be"),
+        )
+        // Exact paste into page input (not omnibox)
+        val pasteRes = DebugToolHarness.callTool(
+            service, "paste", JSONObject().put("text", "https://youtu.be/fakeVideoAAA1"),
+        )
+        val braveState = readFake("com.brave.browser.fakestate")
+        assertEquals(
+            "Page input must receive exact YouTube URL (pasteRes=$pasteRes)",
+            "https://youtu.be/fakeVideoAAA1",
+            braveState.getString("pageInputText"),
+        )
+        assertTrue(
+            "Omnibox must stay on downloader site",
+            braveState.getString("omniboxText").orEmpty().contains("noadsdl.com"),
+        )
+
+        // Notes app: paste into Note body, not Title or Search
+        DebugToolHarness.setTask(service, "Notes mein note body mein paste karo", reset = false)
+        launchActivity(
+            "com.freepilot.fakeapps",
+            "com.freepilot.fakeapps.NotesActivity",
+            Bundle().apply { putBoolean("reset", true) },
+        )
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Note body"))
+        val notePaste = DebugToolHarness.callTool(
+            service, "paste", JSONObject().put("text", "Exact meeting notes 42"),
+        )
+        val notes = readFake("com.freepilot.fakeapps.fakestate")
+        assertEquals("Body must have exact pasted text ($notePaste)", "Exact meeting notes 42", notes.getString("noteBody"))
+        assertEquals("", notes.getString("noteTitle"))
+        assertEquals("", notes.getString("noteSearch"))
+    }
+
+    // ---- 5. Download: YT offline blocked, unnamed->Brave, named Chrome->Chrome, missing Firefox reported, two-stage lock ----
+    @Test
+    fun downloadOfflineBlockedBrowserChoiceAndTwoStageLock() {
+        // YT offline Download tap blocked
+        DebugToolHarness.setTask(service, "video download karo YouTube se")
+        launchActivity(
+            "com.google.android.youtube",
+            "com.fake.youtube.MainActivity",
+            Bundle().apply {
+                putString("mode", "player")
+                putString("video_id", "A")
+                putBoolean("reset", true)
+            },
+        )
+        val offlineRes = DebugToolHarness.callTool(
+            service, "tap_by_label", JSONObject().put("label", "Download"),
+        )
+        assertFalse(
+            "YouTube offline Download must NEVER be tapped ($offlineRes)",
+            readFake("com.google.android.youtube.fakestate").getBoolean("offlineDownloadTapped"),
+        )
+
+        // Unnamed site -> Brave (NOT Chrome!)
+        DebugToolHarness.setTask(service, "video download karo https://noadsdl.com")
+        DebugToolHarness.callTool(service, "open_url", JSONObject().put("url", "https://noadsdl.com"))
+        assertTrue("Unnamed site must open Brave", waitFor {
+            readFake("com.brave.browser.fakestate").getInt("openCount") >= 1
+        })
+        assertEquals(0, readFake("com.android.chrome.fakestate").getInt("openCount"))
+
+        // Named Chrome -> Chrome!
+        DebugToolHarness.setTask(service, "Chrome mein ye website kholo")
+        DebugToolHarness.callTool(service, "open_url", JSONObject().put("url", "https://noadsdl.com"))
+        assertTrue("Named Chrome must open Chrome", waitFor {
+            readFake("com.android.chrome.fakestate").getInt("openCount") >= 1
+        })
+
+        // Named missing browser (Firefox not installed) -> report, do NOT substitute!
+        val braveBefore = readFake("com.brave.browser.fakestate").getInt("openCount")
+        val chromeBefore = readFake("com.android.chrome.fakestate").getInt("openCount")
+        DebugToolHarness.setTask(service, "Firefox mein ye website kholo")
+        val ffRes = DebugToolHarness.callTool(
+            service, "open_url", JSONObject().put("url", "https://noadsdl.com"),
+        )
+        assertTrue("Missing Firefox must report BROWSER NAHI HAI: $ffRes", ffRes.contains("BROWSER NAHI HAI"))
+        assertEquals(braveBefore, readFake("com.brave.browser.fakestate").getInt("openCount"))
+        assertEquals(chromeBefore, readFake("com.android.chrome.fakestate").getInt("openCount"))
+
+        // Two-stage download lock in Brave: Preparing allows Stage 2; Downloading blocks duplicate
+        DebugToolHarness.setTask(service, "video download karo")
+        launchActivity(
+            "com.brave.browser",
+            "com.fake.brave.BrowserActivity",
+            Bundle().apply { putBoolean("reset", true) },
+        )
+        val s1 = DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Download"))
+        assertTrue("Stage 1 should move to Preparing ($s1)", waitFor {
+            readFake("com.brave.browser.fakestate").getInt("stage1Clicks") == 1
+        })
+        // In Preparing state, Stage 2 Download Now MUST be allowed!
+        val s2 = DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Download Now"))
+        assertTrue("Stage 2 must be allowed during Preparing ($s2)", waitFor {
+            readFake("com.brave.browser.fakestate").getInt("stage2Clicks") == 1
+        })
+        // Now "Downloading file... 42%" is observed on screen -> duplicate tap MUST be blocked!
+        val dupDl = DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Download Now"))
+        assertTrue("Duplicate download tap while Downloading must be blocked: $dupDl", dupDl.contains("DOWNLOAD LOCK"))
+        assertEquals(1, readFake("com.brave.browser.fakestate").getInt("stage2Clicks"))
+    }
+
+    // ---- 6. Quick Settings: Mobile data only, never Bluetooth / Wi-Fi / Airplane ----
+    @Test
+    fun quickSettingsTogglesMobileDataOnly() {
+        DebugToolHarness.setTask(service, "data connection on karo")
+        launchActivity(
+            "com.freepilot.fakeapps",
+            "com.freepilot.fakeapps.QuickSettingsActivity",
+            Bundle().apply { putBoolean("reset", true) },
+        )
+        // Wrong tile attempt must be blocked!
+        val wrongTile = DebugToolHarness.callTool(
+            service, "tap_by_label", JSONObject().put("label", "Bluetooth, Off"),
+        )
+        assertFalse(
+            "Bluetooth must NOT be turned on for data command ($wrongTile)",
+            readFake("com.freepilot.fakeapps.fakestate").getBoolean("bluetoothOn"),
+        )
+        // Tapping Mobile data works and verifies state
+        if (!readFake("com.freepilot.fakeapps.fakestate").getBoolean("mobileDataOn")) {
+            DebugToolHarness.callTool(
+                service, "tap_by_label", JSONObject().put("label", "Mobile data, Off"),
+            )
+        }
+        val qs = readFake("com.freepilot.fakeapps.fakestate")
+        assertTrue("Mobile data must be ON", qs.getBoolean("mobileDataOn"))
+        assertFalse("Bluetooth must stay OFF", qs.getBoolean("bluetoothOn"))
+        assertFalse("Wi-Fi must stay OFF", qs.getBoolean("wifiOn"))
+        assertFalse("Airplane mode must stay OFF", qs.getBoolean("airplaneOn"))
+    }
+
+    // ---- 7. Keyboards: typing, paste, IME search/send submit without force-switching keyboard ----
+    @Test
+    fun keyboardsTypePasteAndSubmitWithoutForceSwitch() {
+        DebugToolHarness.setTask(service, "type hello and search")
+        launchActivity(
+            "com.freepilot.fakeapps",
+            "com.freepilot.fakeapps.KeyboardTestActivity",
+            Bundle().apply {
+                putString("ime_action", "search")
+                putBoolean("reset", true)
+            },
+        )
+        // Must refuse switching to FreePilot Keyboard unless user explicitly asks
+        val refuseSwitch = DebugToolHarness.callTool(
+            service, "switch_keyboard", JSONObject().put("to", "freepilot"),
+        )
+        assertTrue("Must not force-switch keyboard: $refuseSwitch", refuseSwitch.contains("nahi kiya"))
+
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Keyboard test input"))
+        val typeRes = DebugToolHarness.callTool(
+            service, "type_text", JSONObject().put("text", "Hello Keyboard").put("submit", true),
+        )
+        val kb = readFake("com.freepilot.fakeapps.fakestate")
+        assertEquals("Exact text must be committed ($typeRes)", "Hello Keyboard", kb.getString("kbText"))
+        assertTrue(
+            "Search IME action or Enter key must fire",
+            kb.getInt("kbImeActionCount") >= 1 || kb.getInt("kbEnterKeyCount") >= 1,
+        )
+    }
+
+    // ---- 8. Arbitrary unseen app: tabs, slider, popup, scrolling search, similar labels, confirm gate ----
+    @Test
+    fun arbitraryUnseenAppWorkflowsWorkWithoutFalseBlocks() {
+        // Compound prompt must NOT be hijacked by LiveWorkflowEngine
+        assertEquals(
+            null,
+            LiveWorkflowEngine.planFor("Open YouTube and send a WhatsApp message to Ali"),
+        )
+        DebugToolHarness.setTask(service, "open Details tab, set slider to 70, dismiss popup, enable turbo mode")
+        launchActivity(
+            "com.freepilot.fakeapps",
+            "com.freepilot.fakeapps.UnseenAppActivity",
+            Bundle().apply { putBoolean("reset", true) },
+        )
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Details"))
+        assertEquals("Details", readFake("com.freepilot.fakeapps.fakestate").getString("activeTab"))
+
+        DebugToolHarness.callTool(service, "set_slider", JSONObject().put("percent", 70))
+        val sliderVal = readFake("com.freepilot.fakeapps.fakestate").getInt("sliderValue")
+        assertTrue("Slider should move near 70 (got $sliderVal)", sliderVal in 55..85)
+
+        // Similar label accuracy: "Save draft" vs "Save changes"
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Save draft"))
+        assertEquals("Save draft", readFake("com.freepilot.fakeapps.fakestate").getString("lastButtonClicked"))
+
+        // Popup dialog open & dismiss
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Show popup"))
+        assertTrue("Popup should open", waitFor { readFake("com.freepilot.fakeapps.fakestate").getBoolean("popupOpen") })
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Dismiss"))
+        assertTrue("Popup should dismiss", waitFor { readFake("com.freepilot.fakeapps.fakestate").getBoolean("popupDismissed") })
+
+        // Destructive action MUST trigger confirm gate (auto-denied in test -> never executes!)
+        val delRes = DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Delete account"))
+        assertTrue("Delete must ask confirmation ($delRes)", GeminiLiveService.lastDebugConfirmMessage.contains("Delete", true))
+        assertTrue("Denied delete must NOT click", readFake("com.freepilot.fakeapps.fakestate").getString("lastButtonClicked") != "Delete account")
+
+        // Scroll down to find off-screen "Enable turbo mode" button
+        var found = false
+        for (i in 0 until 6) {
+            val tap = DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Enable turbo mode"))
+            if (!GeminiLiveProtocol.isToolFailureOrBlock(tap)) {
+                found = waitFor(1500L) { readFake("com.freepilot.fakeapps.fakestate").getBoolean("turboEnabled") }
+                if (found) break
+            }
+            DebugToolHarness.callTool(service, "scroll", JSONObject().put("direction", "down").put("amount", "dhundo"))
+        }
+        assertTrue("Scroll search must reach and enable turbo mode", found)
+    }
+
+    // ---- 9. Messaging attach menu + False done blocking ----
+    @Test
+    fun doneBlockedUntilVerifiedAndNoCameraHijack() {
+        DebugToolHarness.setTask(service, "photo download karo aur done bolo")
+        val earlyDone = DebugToolHarness.callTool(service, "done", JSONObject().put("summary", "all done"))
+        assertTrue("Early unverified done must be rejected: $earlyDone", earlyDone.startsWith("DONE NAHI"))
+        assertTrue(
+            "Done reject counter must increment",
+            DebugToolHarness.state(service).optInt("doneRejectsThisTask") >= 1,
+        )
+
+        // Direct messaging works without confirmation on non-destructive Send
+        DebugToolHarness.setTask(service, "Ali ko hello bhejo")
+        launchActivity(
+            "com.freepilot.fakeapps",
+            "com.freepilot.fakeapps.MessagingActivity",
+            Bundle().apply {
+                putString("contact", "Ali")
+                putBoolean("reset", true)
+            },
+        )
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Message"))
+        DebugToolHarness.callTool(service, "type_text", JSONObject().put("text", "Hello Ali"))
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Send"))
+        val msg = readFake("com.freepilot.fakeapps.fakestate")
+        assertNotNull(msg)
+        assertTrue(
+            "Message send count should be 1 (sent=${msg.getInt("sendCount")}, text='${msg.getString("sentText")}')",
+            msg.getInt("sendCount") == 1,
+        )
+        assertEquals("Hello Ali", msg.getString("sentText"))
+        assertEquals("Ali", msg.getString("sentTo"))
+    }
+}

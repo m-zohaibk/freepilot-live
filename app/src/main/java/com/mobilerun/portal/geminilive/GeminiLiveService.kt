@@ -118,6 +118,11 @@ class GeminiLiveService : Service() {
     companion object {
         const val ACTION_STOP = "com.mobilerun.portal.geminilive.STOP"
         const val ACTION_UPDATE_CONFIG = "com.mobilerun.portal.geminilive.UPDATE_CONFIG"
+        internal const val ACTION_TEST_HARNESS_START =
+            "com.mobilerun.portal.geminilive.TEST_HARNESS_START"
+        @Volatile internal var debugHarnessInstance: GeminiLiveService? = null
+        @Volatile internal var debugConfirmAutoResponse: Boolean? = null
+        @Volatile internal var lastDebugConfirmMessage: String = ""
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_DATA = "data"
         const val PREFS = "gemini_live_prefs"
@@ -929,9 +934,32 @@ class GeminiLiveService : Service() {
     private var lastSentSnapshot: Map<Int, Pair<String, GeminiLiveProtocol.IntRect>> =
         emptyMap()
 
+    @Volatile private var testHarnessMode = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (com.mobilerun.portal.BuildConfig.DEBUG &&
+            intent?.action == ACTION_TEST_HARNESS_START
+        ) {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            (getSystemService(WINDOW_SERVICE) as WindowManager)
+                .defaultDisplay.getRealMetrics(metrics)
+            screenW = metrics.widthPixels.coerceAtLeast(1)
+            screenH = metrics.heightPixels.coerceAtLeast(1)
+            resetTaskState(clearInstruction = true)
+            refreshAppCache()
+            testHarnessMode = true
+            userStopped = false
+            running.set(true)
+            MobilerunAccessibilityService.screenChangeListener = {
+                screenEventSeq.incrementAndGet()
+            }
+            debugHarnessInstance = this
+            GeminiLiveLog.log("Debug test harness started (${screenW}x$screenH, apps=${appCache.size})")
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_STOP) {
             userStopped = true
             if (running.get()) GeminiLiveLog.log("Live stop kiya gaya.")
@@ -13463,6 +13491,10 @@ class GeminiLiveService : Service() {
 
     /** Blocking confirm dialog on overlay window; false on timeout/denial. */
     private fun confirmWithUser(message: String): Boolean {
+        if (com.mobilerun.portal.BuildConfig.DEBUG && testHarnessMode) {
+            lastDebugConfirmMessage = message
+            debugConfirmAutoResponse?.let { return it }
+        }
         confirmDialogOpen = true
         val latch = CountDownLatch(1)
         val approved = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -13510,7 +13542,129 @@ class GeminiLiveService : Service() {
         return approved.get()
     }
 
+    internal fun setTaskInstructionForHarness(instruction: String, reset: Boolean = true) {
+        if (!com.mobilerun.portal.BuildConfig.DEBUG || !testHarnessMode) return
+        if (reset) resetTaskState(clearInstruction = true)
+        taskInstruction = instruction
+        lastUserInstruction = instruction
+        actionTaskActive = GeminiLiveProtocol.isActionTask(instruction)
+        taskActive = actionTaskActive
+        taskStartedMs = System.currentTimeMillis()
+        lastDebugConfirmMessage = ""
+        refreshAppCache()
+    }
+
+    internal fun resetForHarness() {
+        if (!com.mobilerun.portal.BuildConfig.DEBUG || !testHarnessMode) return
+        resetTaskState(clearInstruction = true)
+        lastDebugConfirmMessage = ""
+    }
+
+    internal fun dumpScreenForHarness(): String {
+        if (!com.mobilerun.portal.BuildConfig.DEBUG || !testHarnessMode) return ""
+        val snap = captureSnapshotFresh()
+        lastSentSnapshot = snap.associate { it.index to (it.label to it.intRect()) }
+        return "pkg=${currentPackage()}\n" + elementListText(snap)
+    }
+
+    internal fun deterministicPlayForHarness(typedText: String, submitted: Boolean): String {
+        if (!com.mobilerun.portal.BuildConfig.DEBUG || !testHarnessMode) return "disabled"
+        return deterministicPlayAfterSearch(typedText, submitted)
+    }
+
+    internal fun snapshotStateForHarness(): JSONObject {
+        if (!com.mobilerun.portal.BuildConfig.DEBUG || !testHarnessMode) return JSONObject()
+        return JSONObject()
+            .put("taskInstruction", taskInstruction)
+            .put("taskLink", taskLink)
+            .put("taskBrowserPackage", taskBrowserPackage ?: "")
+            .put("currentPackage", currentPackage() ?: "")
+            .put("playSearchQuery", playSearchQuery)
+            .put("playSearchSubmittedAtMs", playSearchSubmittedAtMs)
+            .put("lastEnterText", lastEnterText)
+            .put("lastEnterAtMs", lastEnterAtMs)
+            .put("downloadLockKey", downloadLockKey)
+            .put("successfulActionsThisTask", successfulActionsThisTask)
+            .put("doneRejectsThisTask", doneRejectsThisTask)
+            .put("lastDebugConfirmMessage", lastDebugConfirmMessage)
+            .put("checkpoints", org.json.JSONArray(checkpoints))
+            .put("stepsDone", org.json.JSONArray(stepsDone))
+            .put("clipboard", clipboardTextNow())
+            .put("screenW", screenW)
+            .put("screenH", screenH)
+    }
+
+    internal fun invokeToolFromHarness(name: String, args: JSONObject): String {
+        if (!com.mobilerun.portal.BuildConfig.DEBUG || !testHarnessMode) return "disabled"
+        val snap = captureSnapshotFresh()
+        if (lastSentSnapshot.isEmpty() && snap.isNotEmpty()) {
+            lastSentSnapshot = snap.associate { it.index to (it.label to it.intRect()) }
+        }
+        val epochAtStart = taskEpoch.get()
+        val sig = GeminiLiveProtocol.toolSignature(name, args.toString())
+        val siteHostBefore = siteHostNow()
+        val perSiteAllows = perSiteAllowsStep(name, args.toString(), siteHostBefore)
+        val onceBlock = GeminiLiveProtocol.onceOnlyIdentityBlock(
+            name, signatureSuccessCounts[sig] ?: 0, taskInstruction,
+        )
+        val workflowBlock = onceBlock ?: if (perSiteAllows) null else
+            GeminiLiveProtocol.workflowRepeatBlock(
+                name, args.toString(), checkpoints,
+                signatureSuccessCounts[sig] ?: 0, taskInstruction,
+            )
+        val rawResult = if (workflowBlock != null) {
+            workflowBlock
+        } else if (!perSiteAllows && GeminiLiveProtocol.shouldBlockRepeat(
+                name, toolSuccessCounts[name] ?: 0,
+                signatureSuccessCounts[sig] ?: 0, taskInstruction,
+            )
+        ) {
+            GeminiLiveProtocol.repeatBlockMessage(name, checkpoints, taskInstruction)
+        } else if (name == "done" && (
+                GeminiLiveProtocol.shouldRejectDone(taskInstruction, successfulActionsThisTask) ||
+                    GeminiLiveProtocol.missingDoneMilestones(
+                        taskInstruction, checkpoints, stepsDone.toList(),
+                    ).isNotEmpty()
+                )
+        ) {
+            val missing = GeminiLiveProtocol.missingDoneMilestones(
+                taskInstruction, checkpoints, stepsDone.toList(),
+            )
+            doneRejectsThisTask++
+            "DONE NAHI: task abhi adhoora hai. Bacha hua kaam: " +
+                missing.joinToString(", ").ifBlank { "asal kaam" }
+        } else {
+            executeTool(name, args)
+        }
+        val repeatBlocked = rawResult.startsWith("YE HO CHUKA HAI")
+        val toolSucceeded = name != "done" &&
+            !repeatBlocked &&
+            !GeminiLiveProtocol.isToolFailureOrBlock(rawResult)
+        val sameTask = taskEpoch.get() == epochAtStart
+        if (sameTask && toolSucceeded) {
+            successfulActionsThisTask++
+            toolSuccessCounts.merge(name, 1, Int::plus)
+            signatureSuccessCounts.merge(sig, 1, Int::plus)
+            val cp = GeminiLiveProtocol.checkpointForTool(
+                name, args.toString(), GeminiLiveProtocol.toolResultHeader(rawResult),
+            )
+            if (cp != null) {
+                checkpoints = GeminiLiveProtocol.updateCheckpoints(checkpoints, cp)
+            }
+            updateSiteWorkflow(name, args, siteHostBefore)
+        }
+        if (name != "done" && name != "get_screen_elements") {
+            val after = captureSnapshotFresh()
+            if (after.isNotEmpty()) {
+                lastSentSnapshot = after.associate { it.index to (it.label to it.intRect()) }
+            }
+        }
+        return rawResult
+    }
+
     override fun onDestroy() {
+        if (debugHarnessInstance === this) debugHarnessInstance = null
+        testHarnessMode = false
         cancelPendingWorkflow()
         workflowTracker.reset()
         MobilerunAccessibilityService.userTouchListener = null

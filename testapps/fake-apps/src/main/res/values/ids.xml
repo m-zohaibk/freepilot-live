@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="note_title" type="id" />
+    <item name="note_body" type="id" />
+    <item name="note_search" type="id" />
+    <item name="message_input" type="id" />
+    <item name="send_button" type="id" />
+    <item name="volume_slider" type="id" />
+    <item name="turbo_button" type="id" />
+    <item name="ime_input" type="id" />
+</resources>

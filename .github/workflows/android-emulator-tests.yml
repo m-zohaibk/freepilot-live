@@ -1,0 +1,184 @@
+name: "Android Emulator E2E Tests"
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'app/**'
+      - 'testapps/**'
+      - 'settings.gradle.kts'
+      - 'gradle/**'
+      - '.github/workflows/android-emulator-tests.yml'
+  push:
+    branches: [ main ]
+    paths:
+      - 'app/**'
+      - 'testapps/**'
+      - 'settings.gradle.kts'
+      - 'gradle/**'
+      - '.github/workflows/android-emulator-tests.yml'
+
+jobs:
+  unit-and-emulator-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Enable KVM permissions
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo "KVM available:"
+            ls -l /dev/kvm
+            sudo chmod 666 /dev/kvm || true
+          else
+            echo "::warning::/dev/kvm not present on this runner"
+          fi
+
+      - name: Grant gradlew execute permission
+        run: chmod +x gradlew
+
+      - name: Run full JVM unit test suite
+        run: |
+          mkdir -p artifacts/unit-tests
+          ./gradlew testDebugUnitTest --no-daemon --stacktrace
+          cp -r app/build/test-results/testDebugUnitTest/* artifacts/unit-tests/ || true
+
+      - name: Build FreePilot debug APK, androidTest APK, and fake target APKs
+        run: |
+          ./gradlew -PincludeTestApps=true \
+            :app:assembleDebug \
+            :app:assembleDebugAndroidTest \
+            :testapps:fake-youtube:assembleDebug \
+            :testapps:fake-brave:assembleDebug \
+            :testapps:fake-chrome:assembleDebug \
+            :testapps:fake-apps:assembleDebug \
+            --no-daemon
+
+      - name: Inspect debug APK metadata, SHA-256, and signing certificate
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/apk-info
+          APK="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+          [[ -n "$APK" ]]
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          BT="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)"
+          {
+            echo "APK_PATH=$APK"
+            ls -lh "$APK"
+            sha256sum "$APK"
+            "$BT/aapt" dump badging "$APK" | grep -E "package:|application-label:" | head -n5
+            "$BT/apksigner" verify --print-certs "$APK"
+          } | tee artifacts/apk-info/summary.txt
+
+      - name: Boot headless API 34 emulator and run E2E instrumentation tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          disk-size: 4096M
+          ram-size: 3072M
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: |
+            set -uo pipefail
+            mkdir -p artifacts/device
+
+            echo "=== Waiting for full Android boot ==="
+            adb wait-for-device
+            for i in $(seq 1 90); do
+              BOOT="$(adb shell getprop sys.boot_completed | tr -d '\r')"
+              [ "$BOOT" = "1" ] && break
+              sleep 2
+            done
+            adb shell wm dismiss-keyguard || true
+            adb shell input keyevent 82 || true
+            adb shell settings put global window_animation_scale 0 || true
+            adb shell settings put global transition_animation_scale 0 || true
+            adb shell settings put global animator_duration_scale 0 || true
+
+            echo "=== Recording emulator details ==="
+            {
+              echo "model=$(adb shell getprop ro.product.model | tr -d '\r')"
+              echo "android_release=$(adb shell getprop ro.build.version.release | tr -d '\r')"
+              echo "sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+              echo "abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')"
+              echo "size=$(adb shell wm size | tr -d '\r')"
+              echo "density=$(adb shell wm density | tr -d '\r')"
+            } | tee artifacts/device/device_info.txt
+
+            echo "=== Installing fake target apps + FreePilot debug + androidTest ==="
+            adb install -r -g "$(find testapps/fake-youtube/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+            adb install -r -g "$(find testapps/fake-brave/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+            adb install -r -g "$(find testapps/fake-chrome/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+            adb install -r -g "$(find testapps/fake-apps/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+            APP_APK="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+            TEST_APK="$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' | head -n1)"
+            adb install -r -g "$APP_APK"
+            adb install -r -g "$TEST_APK"
+
+            echo "=== Enabling accessibility service and runtime permissions ==="
+            adb shell appops set com.zohaib.freepilotlive SYSTEM_ALERT_WINDOW allow || true
+            adb shell appops set com.zohaib.freepilotlive MANAGE_EXTERNAL_STORAGE allow || true
+            adb shell pm grant com.zohaib.freepilotlive android.permission.POST_NOTIFICATIONS || true
+            adb shell pm grant com.zohaib.freepilotlive android.permission.RECORD_AUDIO || true
+            adb shell pm grant com.zohaib.freepilotlive android.permission.READ_MEDIA_IMAGES || true
+            adb shell pm grant com.zohaib.freepilotlive android.permission.READ_CONTACTS || true
+            adb shell settings put secure enabled_accessibility_services com.zohaib.freepilotlive/com.mobilerun.portal.service.MobilerunAccessibilityService
+            adb shell settings put secure accessibility_enabled 1
+            sleep 3
+
+            adb shell dumpsys accessibility > artifacts/device/accessibility_before.txt || true
+            adb shell ime list -s > artifacts/device/ime_list.txt || true
+            adb logcat -c || true
+            adb logcat -v threadtime > artifacts/device/logcat.txt &
+            LOGCAT_PID=$!
+
+            echo "=== Running FreePilotE2ETest ==="
+            set +e
+            adb shell am instrument -w -r \
+              -e class com.mobilerun.portal.geminilive.FreePilotE2ETest \
+              com.zohaib.freepilotlive.test/androidx.test.runner.AndroidJUnitRunner \
+              | tee artifacts/device/instrumentation.txt
+            INSTR_RC=$?
+            set -e
+
+            echo "=== Collecting device artifacts ==="
+            adb shell screencap -p /sdcard/final_screen.png || true
+            adb pull /sdcard/final_screen.png artifacts/device/final_screen.png || true
+            adb shell uiautomator dump /sdcard/final_ui.xml || true
+            adb pull /sdcard/final_ui.xml artifacts/device/final_ui.xml || true
+            adb shell dumpsys accessibility > artifacts/device/accessibility_after.txt || true
+            adb pull /sdcard/Android/data/com.zohaib.freepilotlive/files/fp_test_artifacts artifacts/device/per_test || true
+            kill "$LOGCAT_PID" || true
+
+            # Fail the job if instrumentation reported any failure or non-zero exit
+            if [ "$INSTR_RC" -ne 0 ] || grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_RESULT: shortMsg=|Process crashed" artifacts/device/instrumentation.txt; then
+              echo "::error::Android E2E instrumentation tests failed"
+              cat artifacts/device/instrumentation.txt
+              exit 1
+            fi
+            if ! grep -qE "OK \([0-9]+ tests?\)" artifacts/device/instrumentation.txt; then
+              echo "::error::Instrumentation did not report OK summary"
+              cat artifacts/device/instrumentation.txt
+              exit 1
+            fi
+
+      - name: Upload test artifacts (screenshots, UI trees, logcat, reports)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: freepilot-e2e-artifacts-${{ github.run_id }}
+          path: artifacts/
+          retention-days: 30

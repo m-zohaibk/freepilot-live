@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="url_bar" type="id" />
+    <item name="page_url_input" type="id" />
+    <item name="stage1_download" type="id" />
+    <item name="stage2_download" type="id" />
+</resources>

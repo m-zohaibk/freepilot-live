@@ -21,4 +21,9 @@ dependencyResolutionManagement {
 
 rootProject.name = "Mobilerun"
 include(":app")
- 
+if (providers.gradleProperty("includeTestApps").orNull == "true") {
+    include(":testapps:fake-youtube")
+    include(":testapps:fake-brave")
+    include(":testapps:fake-chrome")
+    include(":testapps:fake-apps")
+}
