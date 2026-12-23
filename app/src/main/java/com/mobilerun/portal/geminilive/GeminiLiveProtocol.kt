@@ -3502,35 +3502,42 @@ object GeminiLiveProtocol {
             usable * percent.coerceIn(0, 100) / 100
     }
 
-    /** Slider element hai? class/range/label teeno se. */
+    /** Slider element hai? class/range/label teeno se. Plain TextView sirf label hai, slider nahi. */
     fun isSliderSummary(e: ElementSummary): Boolean {
         val cls = e.className.substringAfterLast('.').lowercase()
         val hay = (e.label + " " + (e.viewId ?: "")).lowercase()
-        return e.rangePercent != null || cls.contains("seekbar") ||
-            cls.contains("slider") || hay.contains("slider") ||
-            hay.contains("seekbar")
+        val isRealSlider = e.rangePercent != null || cls.contains("seekbar") ||
+            cls.contains("slider")
+        if (isRealSlider) return true
+        if (cls == "textview") return false
+        return hay.contains("slider") || hay.contains("seekbar")
     }
 
-    /** Naam/index se sahi slider chuno, naam match sab se pehle. */
+    /** Naam/index se sahi slider chuno, real SeekBar/rangeInfo + naam match sab se pehle. */
     fun pickSlider(
         elements: List<ElementSummary>, name: String, index: Int,
     ): ElementSummary? {
         val sliders = elements.filter { isSliderSummary(it) }
         if (index > 0) sliders.firstOrNull { it.index == index }
             ?.let { return it }
+        val realSliders = sliders.filter {
+            val cls = it.className.substringAfterLast('.').lowercase()
+            it.rangePercent != null || cls.contains("seekbar") || cls.contains("slider")
+        }
+        val pool = realSliders.ifEmpty { sliders }
         val n = name.trim().lowercase()
         if (n.isNotEmpty()) {
-            sliders.firstOrNull {
+            pool.firstOrNull {
                 (it.label + " " + (it.viewId ?: "")).lowercase()
                     .contains(n)
             }?.let { return it }
             // Brightness pill par label aksar khali hota hai; screen
             // par akela bara slider ho to wahi hai.
-            if (n.contains("bright") && sliders.size == 1) {
-                return sliders.first()
+            if (n.contains("bright") && pool.size == 1) {
+                return pool.first()
             }
         }
-        return sliders.maxByOrNull { it.rect?.width ?: 0 }
+        return pool.maxByOrNull { it.rect?.width ?: 0 }
     }
 
     // ---- Long task checklist (pure, unit tested) ----

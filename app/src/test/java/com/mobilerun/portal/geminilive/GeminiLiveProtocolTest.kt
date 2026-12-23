@@ -3215,6 +3215,15 @@ class GeminiLiveProtocolTest {
         // Tool maujood, training mein set_slider lazmi.
         assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION
             .contains("set_slider"))
+        // Plain TextView label mentioning "Slider" must never beat a real SeekBar.
+        val labelAndSeek = listOf(
+            el(3, "Tab: Details | Slider: 20", "android.widget.TextView", null),
+            el(7, "Intensity slider", "android.widget.SeekBar", 20),
+        )
+        assertFalse(GeminiLiveProtocol.isSliderSummary(labelAndSeek[0]))
+        assertTrue(GeminiLiveProtocol.isSliderSummary(labelAndSeek[1]))
+        assertEquals(7, GeminiLiveProtocol.pickSlider(labelAndSeek, "", -1)?.index)
+        assertEquals(7, GeminiLiveProtocol.pickSlider(labelAndSeek, "slider", -1)?.index)
     }
 
     @org.junit.Test

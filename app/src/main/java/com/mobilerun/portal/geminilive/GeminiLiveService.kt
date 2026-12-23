@@ -462,6 +462,9 @@ class GeminiLiveService : Service() {
             workflowTracker.reset()
             lastCopiedLink = ""
             lastCopiedLinkAtMs = 0L
+            downloadLockKey = ""
+            observedDownloadNotifTitle = ""
+            lastDownloadTapAtMs = 0L
             redirectingDownload = false
             if (clearInstruction) {
                 taskInstruction = ""
@@ -3572,8 +3575,9 @@ class GeminiLiveService : Service() {
             (n.viewIdResourceName ?: "")).lowercase()
         val r = el.rect
         if (r.width() < 80 || r.height() < 16) return false
+        val isPlainText = cls == "textview"
         return n.rangeInfo != null || cls.contains("seekbar") ||
-            cls.contains("slider") || hay.contains("slider") ||
+            cls.contains("slider") || (!isPlainText && hay.contains("slider")) ||
             n.actionList.any {
                 it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id
             }
@@ -5235,6 +5239,39 @@ class GeminiLiveService : Service() {
                     } else block
                 }
             }
+            if (name in setOf("tap_element", "tap_by_label", "tap")) {
+                val dlLabel = args.optString("label")
+                    .ifBlank { args.optString("expect") }
+                    .lowercase()
+                val elDl = snapOnce.firstOrNull {
+                    it.index == args.optInt("index", -1)
+                }?.label?.lowercase().orEmpty()
+                if (listOf(dlLabel, elDl).any {
+                        it.contains("download")
+                    }
+                ) {
+                    // Lock sirf tab jab screen/notification par asal
+                    // download progress dikhe. Sirf button dikhna ya
+                    // pehla click ho jana lock nahi: two-stage site
+                    // ka dusra Download button allowed hai.
+                    val observed = observedDownloadingNow(
+                        snapOnce.map { it.label } + allElementTexts(),
+                    )
+                    if (!GeminiLiveProtocol.downloadTapAllowed(observed)) {
+                        GeminiLiveLog.log(
+                            "Download lock observed: screen/notification " +
+                                "par progress dikh raha hai, model " +
+                                "download tap roka",
+                        )
+                        return "DOWNLOAD LOCK: screen par download " +
+                            "hota dikh raha hai, Download/Downloading " +
+                            "dobara tap mat karo. wait_for_download " +
+                            "se file verify karo."
+                    }
+                    downloadLockKey = ""
+                    lastDownloadTapAtMs = System.currentTimeMillis()
+                }
+            }
             // Per-site workflow guard (1.2.4): download button
             // samne ho to code khud wahi tap; nayi site/refresh
             // ke baad submit se pehle code khud paste.
@@ -5297,26 +5334,32 @@ class GeminiLiveService : Service() {
                 )
                 when (decision.action) {
                     GeminiLiveProtocol.SiteAction.TAP_DOWNLOAD_INSTEAD -> {
-                        GeminiLiveLog.log(
-                            "Per-site guard: purani jagah click roka, " +
-                                "samne download index=" +
-                                decision.downloadIndex,
-                        )
-                        val r = tapElement(
-                            decision.downloadIndex, longPress = false,
-                            expect = "download",
-                        )
-                        if (!GeminiLiveProtocol.isToolFailureOrBlock(r)) {
-                            siteWorkflows =
-                                GeminiLiveProtocol.recordSiteStep(
-                                    siteWorkflows, host,
-                                    GeminiLiveProtocol.SiteStep
-                                        .DOWNLOAD_CLICK,
-                                )
+                        if (observedDownloadingNow(snap.map { it.label } + allElementTexts())) {
+                            GeminiLiveLog.log(
+                                "Per-site guard: download progress observed, TAP_DOWNLOAD_INSTEAD skipped",
+                            )
+                        } else {
+                            GeminiLiveLog.log(
+                                "Per-site guard: purani jagah click roka, " +
+                                    "samne download index=" +
+                                    decision.downloadIndex,
+                            )
+                            val r = tapElement(
+                                decision.downloadIndex, longPress = false,
+                                expect = "download",
+                            )
+                            if (!GeminiLiveProtocol.isToolFailureOrBlock(r)) {
+                                siteWorkflows =
+                                    GeminiLiveProtocol.recordSiteStep(
+                                        siteWorkflows, host,
+                                        GeminiLiveProtocol.SiteStep
+                                            .DOWNLOAD_CLICK,
+                                    )
+                            }
+                            return decision.message + " Tap result: " + r +
+                                " Ab wait_for_download se file verify karo, " +
+                                "purani jagah dobara click MANA hai."
                         }
-                        return decision.message + " Tap result: " + r +
-                            " Ab wait_for_download se file verify karo, " +
-                            "purani jagah dobara click MANA hai."
                     }
                     GeminiLiveProtocol.SiteAction.PASTE_FIRST,
                     GeminiLiveProtocol.SiteAction.PASTE_AGAIN -> {
@@ -5651,39 +5694,6 @@ class GeminiLiveService : Service() {
                             "Results ka wait karo, best result tap karo." +
                             playStep
                     }
-                }
-            }
-            if (name in setOf("tap_element", "tap_by_label", "tap")) {
-                val dlLabel = args.optString("label")
-                    .ifBlank { args.optString("expect") }
-                    .lowercase()
-                val elDl = snapOnce.firstOrNull {
-                    it.index == args.optInt("index", -1)
-                }?.label?.lowercase().orEmpty()
-                if (listOf(dlLabel, elDl).any {
-                        it.contains("download")
-                    }
-                ) {
-                    // Lock sirf tab jab screen/notification par asal
-                    // download progress dikhe. Sirf button dikhna ya
-                    // pehla click ho jana lock nahi: two-stage site
-                    // ka dusra Download button allowed hai.
-                    val observed = observedDownloadingNow(
-                        snapOnce.map { it.label } + allElementTexts(),
-                    )
-                    if (!GeminiLiveProtocol.downloadTapAllowed(observed)) {
-                        GeminiLiveLog.log(
-                            "Download lock observed: screen/notification " +
-                                "par progress dikh raha hai, model " +
-                                "download tap roka",
-                        )
-                        return "DOWNLOAD LOCK: screen par download " +
-                            "hota dikh raha hai, Download/Downloading " +
-                            "dobara tap mat karo. wait_for_download " +
-                            "se file verify karo."
-                    }
-                    downloadLockKey = ""
-                    lastDownloadTapAtMs = System.currentTimeMillis()
                 }
             }
             toolResult = when (name) {
@@ -7012,7 +7022,9 @@ class GeminiLiveService : Service() {
         // Expected change na ho to dusra best candidate khud try karo
         // (ek dafa), safety/confirm guards pass karke.
         if (!longPress && expect.isNotBlank() &&
-            result.startsWith("TAP KAAM NAHI")
+            result.startsWith("TAP KAAM NAHI") &&
+            !(expect.contains("download", ignoreCase = true) &&
+                observedDownloadingNow(allElementTexts()))
         ) {
             val fresh = captureSnapshotFresh()
             val freshSums = summaries(fresh)
@@ -7025,6 +7037,7 @@ class GeminiLiveService : Service() {
                 .firstOrNull { cand ->
                     val lowCand = cand.first.label.lowercase()
                     cand.first.index != index &&
+                        !(expectLow.contains("download now") && !lowCand.contains("now")) &&
                         GeminiLiveProtocol.staleCandidateAllowed(expect, cand.first) &&
                         !blockedAlternateWords.any { w ->
                             lowCand.contains(w) && !expectLow.contains(w)
@@ -7371,6 +7384,18 @@ class GeminiLiveService : Service() {
                 "${rect.right},${rect.bottom} nodeOk=$nodeOk screenChanged=$changed",
         )
 
+        if (!longPress && !changed && element.node.nodeInfo.isEditable) {
+            runCatching { element.node.nodeInfo.refresh() }
+            if (element.node.nodeInfo.isFocused) {
+                attempts.add("editable-focused")
+                GeminiLiveLog.log(
+                    "$logPrefix '${element.label}' editable field already/now focused, skipping extra retries",
+                )
+                return "TAP KAAM KIYA: input field '${element.label}' focused hai, " +
+                    "seedha type_text ya paste karo. Attempts: ${attempts.joinToString(" ")}"
+            }
+        }
+
         // Separate checkable switches/checkboxes from media play/pause toggles.
         val isMediaToggle = !longPress && GeminiLiveProtocol.isPlayPauseToggle(
             element.label, element.node.nodeInfo.viewIdResourceName,
@@ -7447,6 +7472,14 @@ class GeminiLiveService : Service() {
                         "screenChanged=$changed",
                 )
                 if (changed) break
+                if (element.node.nodeInfo.isEditable) {
+                    runCatching { element.node.nodeInfo.refresh() }
+                    if (element.node.nodeInfo.isFocused) {
+                        attempts.add("editable-focused")
+                        return "TAP KAAM KIYA: input field '${element.label}' focused hai, " +
+                            "seedha type_text ya paste karo. Attempts: ${attempts.joinToString(" ")}"
+                    }
+                }
             }
         }
 

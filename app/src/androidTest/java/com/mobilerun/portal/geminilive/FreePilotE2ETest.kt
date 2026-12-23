@@ -373,7 +373,7 @@ class FreePilotE2ETest {
         )
 
         // Notes app: paste into Note body, not Title or Search
-        DebugToolHarness.setTask(service, "Notes mein note body mein paste karo", reset = false)
+        DebugToolHarness.setTask(service, "Notes mein note body mein paste karo", reset = true)
         launchActivity(
             "com.freepilot.fakeapps",
             "com.freepilot.fakeapps.NotesActivity",
