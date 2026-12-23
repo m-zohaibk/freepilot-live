@@ -31,7 +31,30 @@ object DebugToolHarness {
         error("Timed out starting GeminiLiveService in debug test harness mode")
     }
 
-    fun waitForAccessibility(timeoutMs: Long = 15_000L): MobilerunAccessibilityService {
+    fun waitForAccessibility(
+        instrumentation: android.app.Instrumentation,
+        timeoutMs: Long = 20_000L,
+    ): MobilerunAccessibilityService {
+        MobilerunAccessibilityService.getInstance()?.let { return it }
+        val uiAuto = instrumentation.getUiAutomation(
+            android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES,
+        )
+        fun execShell(cmd: String) {
+            runCatching {
+                uiAuto.executeShellCommand(cmd).use { pfd ->
+                    android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
+                }
+            }
+        }
+        // am instrument kills the app process before launching, which moves
+        // enabled AccessibilityServices into Android's "Crashed services" list
+        // until enabled_accessibility_services is toggled off and back on.
+        val component = "com.zohaib.freepilotlive/com.mobilerun.portal.service.MobilerunAccessibilityService"
+        execShell("settings delete secure enabled_accessibility_services")
+        Thread.sleep(400)
+        execShell("settings put secure enabled_accessibility_services $component")
+        execShell("settings put secure accessibility_enabled 1")
+
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             MobilerunAccessibilityService.getInstance()?.let { return it }

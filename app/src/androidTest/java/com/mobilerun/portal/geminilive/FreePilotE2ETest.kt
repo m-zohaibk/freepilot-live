@@ -36,6 +36,9 @@ class FreePilotE2ETest {
 
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
+    private val uiAuto get() = instrumentation.getUiAutomation(
+        android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES,
+    )
     private lateinit var service: GeminiLiveService
     private lateinit var a11y: MobilerunAccessibilityService
     private lateinit var artifactsDir: File
@@ -54,7 +57,7 @@ class FreePilotE2ETest {
     @Before
     fun setUp() {
         artifactsDir = File(context.getExternalFilesDir("fp_test_artifacts"), "").apply { mkdirs() }
-        a11y = DebugToolHarness.waitForAccessibility(20_000L)
+        a11y = DebugToolHarness.waitForAccessibility(instrumentation, 20_000L)
         service = DebugToolHarness.ensureStarted(context, 15_000L)
         DebugToolHarness.reset(service)
         GeminiLiveService.debugConfirmAutoResponse = false
@@ -73,7 +76,7 @@ class FreePilotE2ETest {
     private fun captureArtifacts(testName: String, suffix: String) {
         val safe = "${testName}_$suffix".replace(Regex("[^a-zA-Z0-9._-]"), "_")
         runCatching {
-            val bmp = instrumentation.uiAutomation.takeScreenshot()
+            val bmp = uiAuto.takeScreenshot()
             if (bmp != null) {
                 FileOutputStream(File(artifactsDir, "$safe.png")).use { out ->
                     bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
