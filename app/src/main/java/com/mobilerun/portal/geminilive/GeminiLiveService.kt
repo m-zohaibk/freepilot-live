@@ -482,6 +482,99 @@ class GeminiLiveService : Service() {
     }.getOrDefault("")
 
     /**
+     * Android 13/14+ background clipboard read deny karta hai jab apni app
+     * focused na ho (ClipboardService: "application is not in focus").
+     * Us waqt OS ka apna SystemUI ClipboardOverlay chip windows list mein
+     * copied text dikhata hai. Sirf com.android.systemui ki clipboard
+     * overlay window trust hoti hai — random app text kabhi nahi.
+     */
+    private fun clipboardOverlayTextNow(): String = runCatching {
+        val ws = MobilerunAccessibilityService.getInstance()?.windows ?: return@runCatching ""
+        var found = ""
+        for (w in ws) {
+            if (found.isBlank()) {
+                val root = runCatching { w.root }.getOrNull()
+                if (root != null) {
+                    val wPkg = root.packageName?.toString().orEmpty()
+                    val title = w.title?.toString().orEmpty()
+                    if (wPkg == "com.android.systemui") {
+                        val titleMatches = title.contains("clipboard", ignoreCase = true)
+                        val texts = mutableListOf<String>()
+                        var idMatches = false
+                        fun walk(node: android.view.accessibility.AccessibilityNodeInfo?, depth: Int) {
+                            if (node == null || depth > 8) return
+                            val vid = node.viewIdResourceName?.toString()?.lowercase().orEmpty()
+                            if (vid.contains("clipboard") || vid.contains("text_preview")) {
+                                idMatches = true
+                            }
+                            val txt = node.text?.toString()?.trim().orEmpty()
+                            if (txt.isNotBlank()) texts.add(txt)
+                            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                            if (desc.isNotBlank() && desc != txt) texts.add(desc)
+                            for (i in 0 until node.childCount) {
+                                val ch = runCatching { node.getChild(i) }.getOrNull()
+                                if (ch != null) {
+                                    walk(ch, depth + 1)
+                                    runCatching { ch.recycle() }
+                                }
+                            }
+                        }
+                        walk(root, 0)
+                        if (titleMatches || idMatches) {
+                            val urlCandidate = texts.firstOrNull {
+                                GeminiLiveProtocol.extractFirstUrl(it).isNotBlank()
+                            } ?: texts.firstOrNull {
+                                val joined = it.replace(Regex("\\s*\\n\\s*"), "")
+                                GeminiLiveProtocol.extractFirstUrl(joined).isNotBlank()
+                            }?.replace(Regex("\\s*\\n\\s*"), "")
+                            if (!urlCandidate.isNullOrBlank()) {
+                                found = urlCandidate
+                            }
+                        }
+                    }
+                    runCatching { root.recycle() }
+                }
+            }
+            runCatching { w.recycle() }
+        }
+        found
+    }.getOrDefault("")
+
+    private fun clipboardTextOrOverlayNow(): String =
+        clipboardTextNow().ifBlank { clipboardOverlayTextNow() }
+
+    private fun describeSystemUiOverlayWindows(): String = runCatching {
+        val ws = MobilerunAccessibilityService.getInstance()?.windows ?: return@runCatching "no_windows"
+        val parts = mutableListOf<String>()
+        for (w in ws) {
+            val root = runCatching { w.root }.getOrNull()
+            val wPkg = root?.packageName?.toString().orEmpty()
+            val title = w.title?.toString().orEmpty()
+            if (wPkg == "com.android.systemui" || title.contains("clipboard", ignoreCase = true)) {
+                val ids = mutableSetOf<String>()
+                fun collectIds(node: android.view.accessibility.AccessibilityNodeInfo?, depth: Int) {
+                    if (node == null || depth > 5 || ids.size >= 6) return
+                    node.viewIdResourceName?.toString()?.substringAfterLast('/')?.let {
+                        if (it.isNotBlank()) ids.add(it)
+                    }
+                    for (i in 0 until node.childCount) {
+                        val ch = runCatching { node.getChild(i) }.getOrNull()
+                        if (ch != null) {
+                            collectIds(ch, depth + 1)
+                            runCatching { ch.recycle() }
+                        }
+                    }
+                }
+                if (root != null) collectIds(root, 0)
+                parts.add("t=${w.type}:pkg=$wPkg:title=$title:ids=${ids.joinToString(",")}")
+            }
+            runCatching { root?.recycle() }
+            runCatching { w.recycle() }
+        }
+        parts.joinToString(" | ").take(240).ifBlank { "none" }
+    }.getOrDefault("err")
+
+    /**
      * Sirf user ke apne bole hue instruction mein diya gaya URL hi
      * verified taskLink ban sakta hai. Model args, random clipboard
      * ya downloader-site URL kabhi nahi (purana poisoning rasta band).
@@ -5113,7 +5206,7 @@ class GeminiLiveService : Service() {
                             "(tool=$name pkg=${currentPackage()}), " +
                             "exact Copy link khud",
                     )
-                    return copyLinkFromSheet(clipboardTextNow(), currentPackage())
+                    return copyLinkFromSheet(clipboardTextOrOverlayNow(), currentPackage())
                 }
                 if (GeminiLiveProtocol.shareTapIsCopyTask(
                         qsTask, qsLabel,
@@ -5292,7 +5385,7 @@ class GeminiLiveService : Service() {
                             "Quick Share guard: '$qsLabel' roka, " +
                                 "exact Copy link khud",
                         )
-                        return copyLinkFromSheet(clipboardTextNow(), currentPackage())
+                        return copyLinkFromSheet(clipboardTextOrOverlayNow(), currentPackage())
                     }
                     GeminiLiveProtocol.refreshTapBlock(
                         tappedEl?.label
@@ -6896,7 +6989,7 @@ class GeminiLiveService : Service() {
             }
         }
         val copyBaseline = if (element.label.contains("copy", ignoreCase = true)) {
-            clipboardTextNow()
+            clipboardTextOrOverlayNow()
         } else {
             ""
         }
@@ -7029,7 +7122,7 @@ class GeminiLiveService : Service() {
         )
         lastTappedButtonLabel = element.label
         val copyBaseline2 = if (element.label.contains("copy", ignoreCase = true)) {
-            clipboardTextNow()
+            clipboardTextOrOverlayNow()
         } else {
             ""
         }
@@ -7132,25 +7225,29 @@ class GeminiLiveService : Service() {
     ): String {
         val deadline = System.currentTimeMillis() + maxWaitMs
         while (System.currentTimeMillis() <= deadline) {
+            val primary = clipboardTextNow()
+            val candidate = primary.ifBlank { clipboardOverlayTextNow() }
+            val source = if (primary.isNotBlank()) "primaryClip" else "ClipboardOverlay"
             val url = GeminiLiveProtocol.acceptCopiedUrl(
-                baselineClipboard, clipboardTextNow(), sourcePackage,
+                baselineClipboard, candidate, sourcePackage,
             )
             if (url != null) {
                 taskLink = url
                 lastCopiedLink = url
                 lastCopiedLinkAtMs = System.currentTimeMillis()
                 GeminiLiveLog.log(
-                    "LINK COPY VERIFY provenance: baseline badla, " +
-                        "source=$sourcePackage url=${url.take(80)}",
+                    "LINK COPY VERIFY provenance: source=$source baseline badla, " +
+                        "pkg=$sourcePackage url=${url.take(80)}",
                 )
                 return url
             }
             sleepCancellable(80)
         }
+        val sysUiDebug = describeSystemUiOverlayWindows()
         GeminiLiveLog.log(
             "LINK COPY VERIFY NAHI: clipboard baseline se nahi badla " +
-                "ya source host match nahi (source=$sourcePackage), " +
-                "purana link use nahi hoga",
+                "ya source host match nahi (source=$sourcePackage, " +
+                "sysUi=$sysUiDebug), purana link use nahi hoga",
         )
         return ""
     }
@@ -8676,25 +8773,27 @@ class GeminiLiveService : Service() {
             captureSnapshotFresh().firstOrNull {
                 GeminiLiveProtocol.quickTileLabelMatches(tile, it.label)
             }
-        var el: SnapshotElement? = null
-        // Pehla swipe notifications, dusra poori tiles. Tile na
-        // mile to side page swipe, phir bhi na mile to saaf fail,
-        // dusra tile kabhi nahi dabega.
-        for (attempt in 0 until 4) {
-            if (attempt < 2) {
-                GestureController.performGlobalAction(
-                    AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS,
-                )
-            } else {
-                dispatchGestureAwait(
-                    (screenW * 0.85).toInt(), (screenH * 0.3).toInt(),
-                    (screenW * 0.15).toInt(), (screenH * 0.3).toInt(),
-                    350,
-                )
+        var el: SnapshotElement? = findTile()
+        if (el == null) {
+            // Pehla swipe notifications, dusra poori tiles. Tile na
+            // mile to side page swipe, phir bhi na mile to saaf fail,
+            // dusra tile kabhi nahi dabega.
+            for (attempt in 0 until 4) {
+                if (attempt < 2) {
+                    GestureController.performGlobalAction(
+                        AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS,
+                    )
+                } else {
+                    dispatchGestureAwait(
+                        (screenW * 0.85).toInt(), (screenH * 0.3).toInt(),
+                        (screenW * 0.15).toInt(), (screenH * 0.3).toInt(),
+                        350,
+                    )
+                }
+                sleepCancellable(700)
+                el = findTile()
+                if (el != null) break
             }
-            sleepCancellable(700)
-            el = findTile()
-            if (el != null) break
         }
         val tileEl = el ?: return "QUICK TILE NAHI MILA: exact " +
             "'$tile' label wala tile Quick Settings mein nahi dikha, " +
@@ -13216,9 +13315,10 @@ class GeminiLiveService : Service() {
                         "${copyEl.index} bounds=${copyEl.intRect()}, " +
                         "swipe baghair exact tap",
                 )
+                val effBaseline = baselineClipboard.ifBlank { clipboardTextOrOverlayNow() }
                 performTap(copyEl, false, "Copy link exact")
                 val copied = captureClipboardUrlWithRetry(
-                    baselineClipboard, sourcePackage, 1200L,
+                    effBaseline, sourcePackage, 2000L,
                 )
                 return if (copied.isNotBlank()) {
                     "LINK COPY VERIFY: $copied agla step karo"
@@ -13251,7 +13351,7 @@ class GeminiLiveService : Service() {
         // Purana taskLink ho tab bhi "pehle se copy hai" keh kar
         // stale link reuse kabhi nahi (Video A -> B switch fix).
         val sourcePackage = currentPackage()
-        val baseline = clipboardTextNow()
+        val baseline = clipboardTextOrOverlayNow()
         if (!tapLabelExact("Share")) {
             return "Share button nahi mila, fresh screen dekho"
         }

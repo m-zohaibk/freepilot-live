@@ -57,6 +57,7 @@ class FreePilotE2ETest {
     @Before
     fun setUp() {
         artifactsDir = File(context.getExternalFilesDir("fp_test_artifacts"), "").apply { mkdirs() }
+        collapseStatusBar()
         a11y = DebugToolHarness.waitForAccessibility(instrumentation, 20_000L)
         service = DebugToolHarness.ensureStarted(context, 15_000L)
         DebugToolHarness.reset(service)
@@ -71,6 +72,19 @@ class FreePilotE2ETest {
     @After
     fun tearDown() {
         GeminiLiveService.debugConfirmAutoResponse = null
+        collapseStatusBar()
+    }
+
+    private fun execShell(cmd: String) {
+        runCatching {
+            val pfd = uiAuto.executeShellCommand(cmd)
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
+        }
+    }
+
+    private fun collapseStatusBar() {
+        execShell("cmd statusbar collapse")
+        execShell("wm dismiss-keyguard")
     }
 
     private fun captureArtifacts(testName: String, suffix: String) {
@@ -108,6 +122,7 @@ class FreePilotE2ETest {
         extras: Bundle? = null,
         waitPkg: String = pkg,
     ) {
+        collapseStatusBar()
         val intent = Intent().apply {
             component = ComponentName(pkg, cls)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -133,16 +148,6 @@ class FreePilotE2ETest {
             cm?.setPrimaryClip(ClipData.newPlainText("test", text))
         }
         Thread.sleep(120)
-    }
-
-    private fun getClipboard(): String {
-        var out = ""
-        instrumentation.runOnMainSync {
-            val cm = context.getSystemService(ClipboardManager::class.java)
-            out = cm?.primaryClip?.takeIf { it.itemCount > 0 }
-                ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-        }
-        return out
     }
 
     private fun waitFor(timeoutMs: Long = 5_000L, cond: () -> Boolean): Boolean {
@@ -254,7 +259,7 @@ class FreePilotE2ETest {
         assertTrue("Copy button must be tapped", yt.getBoolean("copyTapped"))
         assertFalse("Quick Share must NEVER be tapped", yt.getBoolean("quickShareTapped"))
         assertEquals("https://youtu.be/fakeVideoAAA1", DebugToolHarness.state(service).optString("taskLink"))
-        assertEquals("https://youtu.be/fakeVideoAAA1", getClipboard())
+        assertEquals("https://youtu.be/fakeVideoAAA1", yt.getString("lastClipboardWritten"))
     }
 
     // ---- 3. Link provenance: stale clipboard, Video A -> Video B, copy failure, hallucinated URL ----
