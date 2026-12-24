@@ -607,6 +607,8 @@ class GeminiLiveService : Service() {
             !GeminiLiveProtocol.isDownloaderHost(url)
         ) {
             taskLink = url
+            copyVerifiedUrl = url
+            copyVerifiedEpoch = taskEpoch.get()
             GeminiLiveLog.log("User instruction link verified: ${url.take(80)}")
         }
     }
@@ -5312,6 +5314,32 @@ class GeminiLiveService : Service() {
                     return copyLinkFromSheet(clipboardTextOrOverlayNow(), currentPackage())
                 }
                 if (GeminiLiveProtocol.isCopyLinkLabel(qsLabel)) {
+                    // Verified link lock: browser/downloader par
+                    // jaane ke baad fingerprint badal jata hai,
+                    // phir bhi manual Copy (naam/title menu) tap
+                    // clipboard overwrite nahi karega.
+                    val lockVerified = copyVerifiedUrl
+                        .ifBlank { taskLink }
+                    val explicitRecopy = listOf(
+                        "dobara copy", "copy again", "phir copy",
+                        "dusri video", "next video", "agli video",
+                    ).any { qsTask.lowercase().contains(it) }
+                    if (lockVerified.isNotBlank() &&
+                        copyVerifiedEpoch == taskEpoch.get() &&
+                        !explicitRecopy &&
+                        GeminiLiveProtocol
+                            .isLinkWorkflowInstruction(qsTask)
+                    ) {
+                        GeminiLiveLog.log(
+                            "Clipboard lock: manual Copy tap " +
+                                "roka, verified link wapas " +
+                                "clipboard par",
+                        )
+                        setClipboardVerified(lockVerified)
+                        return "LINK COPY VERIFY: $lockVerified " +
+                            "is task mein lock hai, dobara Copy/" +
+                            "naam copy nahi hoga. Agla step karo."
+                    }
                     copyRepeatNow(qsTask)?.let { block ->
                         GeminiLiveLog.log(
                             "Copy repeat guard: manual Copy tap roka, " +
@@ -7868,10 +7896,26 @@ class GeminiLiveService : Service() {
         // Poora URL type karna ho to wahi provenance gate jo paste
         // par hai: model ka hallucinated/example link kabhi type
         // nahi, sirf verified copied link ya clipboard wala URL.
+        // Browser download page par naam/title type ho raha ho
+        // to verified link hi type hoga, naam kabhi nahi.
+        val typeVerified = copyVerifiedUrl.ifBlank { taskLink }
+        val substituted = GeminiLiveProtocol.typeTextSubstitute(
+            text, typeVerified,
+            taskInstruction.ifBlank { lastUserInstruction },
+            GeminiLiveProtocol.isBrowserPackage(currentPackage()),
+        )
+        if (substituted != text) {
+            GeminiLiveLog.log(
+                "Type lock: '${text.take(60)}' ki jagah " +
+                    "verified copied link type hoga",
+            )
+            return typeText(substituted, submitArg, clear)
+        }
         val wholeUrl = GeminiLiveProtocol.extractFirstUrl(text.trim())
         if (wholeUrl.isNotBlank() && wholeUrl == text.trim()) {
-            val exact = GeminiLiveProtocol.exactPasteText(
-                text, taskLink, clipboardTextNow(),
+            val exact = GeminiLiveProtocol.resolvePasteText(
+                text, typeVerified, clipboardTextNow(),
+                taskInstruction.ifBlank { lastUserInstruction },
             )
             if (exact.isBlank()) {
                 return "PASTE ROKA: ye unverified/example link hai, " +
@@ -9332,18 +9376,24 @@ class GeminiLiveService : Service() {
 
     private fun clipboardSet(text: String): String {
         if (text.isEmpty()) return "empty text"
-        val url = GeminiLiveProtocol.extractFirstUrl(text)
-        if (url.isNotBlank() &&
-            GeminiLiveProtocol.isDownloaderHost(url) &&
-            (copyVerifiedUrl.isNotBlank() || taskLink.isNotBlank())
-        ) {
+        // Verified link immutable: naam/title, Instagram link,
+        // site URL ya koi bhi dusri cheez clipboard_set se usay
+        // overwrite nahi karegi. Pehle sirf downloader URL
+        // rukta tha, is liye copy ke baad naam copy ho jata tha
+        // aur phir wahi/galat link paste hota tha.
+        val lockVerified = copyVerifiedUrl.ifBlank { taskLink }
+        GeminiLiveProtocol.clipboardWriteBlock(
+            text, lockVerified,
+            taskInstruction.ifBlank { lastUserInstruction },
+        )?.let { block ->
             GeminiLiveLog.log(
-                "Clipboard set roka: downloading site URL verified " +
-                    "copied link ko overwrite nahi karega",
+                "Clipboard lock: '${text.take(60)}' roka, " +
+                    "verified link clipboard par wapas",
             )
-            return "CLIPBOARD ROKA: downloading website ka URL " +
-                "clipboard mein nahi dala, verified copied video " +
-                "link hi clipboard/taskLink rahega. Paste wahi karo."
+            if (lockVerified.isNotBlank()) {
+                setClipboardVerified(lockVerified)
+            }
+            return block
         }
         val verified = setClipboardVerified(text)
         return if (verified) {
@@ -9404,6 +9454,16 @@ class GeminiLiveService : Service() {
         val verified = waitPasteVerified(
             service, target, text, appendMode,
         )
+        // Internal paste ke liye clipboard istemal hua tha:
+        // verified link wapas clipboard par, taake agla paste
+        // naam/galat text na utha le.
+        val lockLink = copyVerifiedUrl.ifBlank { taskLink }
+        if (lockLink.isNotBlank() && text.trim() != lockLink) {
+            setClipboardVerified(lockLink)
+            GeminiLiveLog.log(
+                "Clipboard lock restore: verified link wapas",
+            )
+        }
         GeminiLiveLog.log(
             "Paste chain clipboard+ACTION_PASTE ok=$ok " +
                 "verified=$verified clipReadBack=$clipVerified " +
@@ -9455,28 +9515,46 @@ class GeminiLiveService : Service() {
         // branch exactPasteText ko bypass karke site URL paste
         // kar deti thi, copy exact honay ke bawajood.
         val verifiedPasteLink = copyVerifiedUrl.ifBlank { taskLink }
+        val pasteInstr = taskInstruction.ifBlank { lastUserInstruction }
+        // Lock: link workflow mein clipboard/input mein naam,
+        // Instagram link ya site URL jo bhi ho, paste sirf
+        // verified copied link hoga. Pehle CLIPBOARD branch
+        // clipNow ko seedha trust karti thi (sirf site URL
+        // rukta tha), is liye galat platform link paste hua.
+        val pkgForPaste = currentPackage()?.lowercase().orEmpty()
+        val spokenTextApp = listOf(
+            "whatsapp", "telegram", "bard", "gemini",
+            "chatgpt", "gmail", "messaging",
+        ).any { pkgForPaste.contains(it) }
         val exactText = if (
-            source == GeminiLiveProtocol.PasteSource.CLIPBOARD &&
-            clipNow.isNotBlank()
+            source == GeminiLiveProtocol.PasteSource.SPOKEN_WORDS &&
+            spokenTextApp &&
+            GeminiLiveProtocol.extractFirstUrl(nonTruncatedText)
+                .isBlank()
         ) {
-            val clipUrl = GeminiLiveProtocol.extractFirstUrl(clipNow)
-            val clipIsSite = clipUrl.isNotBlank() &&
-                GeminiLiveProtocol.isDownloaderHost(clipUrl)
-            if (clipIsSite) {
-                GeminiLiveLog.log(
-                    "Paste provenance: clipboard mein downloading " +
-                        "site URL hai, paste nahi hoga; verified " +
-                        "copied video URL use hoga",
-                )
-                GeminiLiveProtocol.exactPasteText(
-                    "", verifiedPasteLink, "",
-                )
-            } else {
-                clipNow.trim()
-            }
+            // Message/prompt app mein bola hua text exact hai,
+            // link lock sirf link field/clipboard paste par hai.
+            nonTruncatedText.trim()
+        } else if (
+            source == GeminiLiveProtocol.PasteSource.CLIPBOARD
+        ) {
+            GeminiLiveProtocol.resolvePasteText(
+                "", verifiedPasteLink, clipNow, pasteInstr,
+            )
         } else {
-            GeminiLiveProtocol.exactPasteText(
+            GeminiLiveProtocol.resolvePasteText(
                 nonTruncatedText, verifiedPasteLink, clipNow,
+                pasteInstr,
+            )
+        }
+        if (exactText.isNotBlank() &&
+            exactText != clipNow.trim() &&
+            exactText == verifiedPasteLink
+        ) {
+            GeminiLiveLog.log(
+                "Paste lock: clipboard/input " +
+                    "'${clipNow.take(60)}' ki jagah verified " +
+                    "copied link paste hoga",
             )
         }
         // Site URL paste block: effective text downloader host
@@ -9489,6 +9567,14 @@ class GeminiLiveService : Service() {
             return "PASTE ROKA: ye downloading website ka URL " +
                 "hai, copied video link nahi. Pehle copy_video_link " +
                 "se asal video link copy karo, phir wahi paste hoga."
+        }
+        if (exactText.isBlank() &&
+            GeminiLiveProtocol.isLinkWorkflowInstruction(pasteInstr)
+        ) {
+            return "PASTE ROKA: verified copied link nahi hai ya " +
+                "clipboard/input galat platform ka link hai, " +
+                "purana/naam paste nahi hoga. Pehle " +
+                "copy_video_link se asal link copy+verify karo."
         }
         if (exactText.isBlank() &&
             (GeminiLiveProtocol.isPlaceholderUrl(nonTruncatedText) ||
@@ -13822,9 +13908,15 @@ class GeminiLiveService : Service() {
         }
         val result = copyLinkFromSheet(baseline, sourcePackage)
         if (!result.startsWith("LINK COPY VERIFY")) {
-            // Copy fail: purana verified link bhi is video ka saboot
-            // nahi, is liye taskLink clear taake galat paste na ho.
+            // Copy fail: purana verified link bhi is video ka
+            // saboot nahi. taskLink ke sath copyVerifiedUrl bhi
+            // clear, warna paste purana link pehle utha leta tha.
             taskLink = ""
+            copyVerifiedUrl = ""
+            copyVerifiedEpoch = -1L
+            copyVerifiedFingerprint = ""
+            lastCopiedLink = ""
+            lastCopiedLinkAtMs = 0L
         } else if (copyVerifiedUrl.isNotBlank()) {
             taskLink = copyVerifiedUrl
         }

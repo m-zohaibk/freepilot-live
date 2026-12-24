@@ -1176,6 +1176,61 @@ class GeminiLiveProtocolTest {
 
 
     @Test
+    fun verifiedLinkImmutableClipboardLock() {
+        val video = "https://youtu.be/abc123XYZ"
+        val insta = "https://www.instagram.com/reel/xyz789/"
+        val name = "Dil Ibadat Official Song"
+        val instr = "is gaane ko YouTube se download karo"
+        // Sequence: link copy verify, phir naam copy, phir
+        // Instagram link paste, phir naam paste — sab roka,
+        // paste sirf verified link.
+        assertTrue(GeminiLiveProtocol.clipboardWriteBlock(
+            name, video, instr) != null)
+        assertTrue(GeminiLiveProtocol.clipboardWriteBlock(
+            insta, video, instr) != null)
+        assertTrue(GeminiLiveProtocol.clipboardWriteBlock(
+            "https://noadsdl.com/", video, instr) != null)
+        assertEquals(null, GeminiLiveProtocol.clipboardWriteBlock(
+            video, video, instr))
+        // Verified se pehle bhi link task mein naam/unverified
+        // link clipboard_set se nahi jayega.
+        assertTrue(GeminiLiveProtocol.clipboardWriteBlock(
+            name, "", instr) != null)
+        assertTrue(GeminiLiveProtocol.clipboardWriteBlock(
+            insta, "", instr) != null)
+        // Aam task mein clipboard copy jaiz hai.
+        assertEquals(null, GeminiLiveProtocol.clipboardWriteBlock(
+            name, "", "ye naam clipboard mein copy karo"))
+        // Paste: clipboard/input jo bhi ho, verified link hi.
+        assertEquals(video, GeminiLiveProtocol.resolvePasteText(
+            "", video, name, instr))
+        assertEquals(video, GeminiLiveProtocol.resolvePasteText(
+            "", video, insta, instr))
+        assertEquals(video, GeminiLiveProtocol.resolvePasteText(
+            insta, video, insta, instr))
+        assertEquals(video, GeminiLiveProtocol.resolvePasteText(
+            name, video, name, instr))
+        // Verified nahi + galat platform: block, purana nahi.
+        assertEquals("", GeminiLiveProtocol.resolvePasteText(
+            "", "", insta, instr))
+        assertEquals("", GeminiLiveProtocol.resolvePasteText(
+            insta, "", insta, instr))
+        // Notes wala aam paste lock se bahar hai.
+        assertEquals("note wala text",
+            GeminiLiveProtocol.resolvePasteText(
+                "note wala text", video, name,
+                "notes mein paste karo"))
+        // Browser download page par naam type -> verified link;
+        // chhota captcha code waisa hi.
+        assertEquals(video, GeminiLiveProtocol.typeTextSubstitute(
+            name, video, instr, inBrowser = true))
+        assertEquals("a7K9", GeminiLiveProtocol.typeTextSubstitute(
+            "a7K9", video, instr, inBrowser = true))
+        assertEquals(name, GeminiLiveProtocol.typeTextSubstitute(
+            name, video, instr, inBrowser = false))
+    }
+
+    @Test
     fun overlayFlagsNeverTouchable() {
         val flags = GeminiLiveProtocol.OVERLAY_FLAGS
         assertTrue(

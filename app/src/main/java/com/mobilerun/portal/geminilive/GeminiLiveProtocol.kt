@@ -3420,6 +3420,126 @@ object GeminiLiveProtocol {
         }
     }
 
+    /** URL ke host se platform (youtube/instagram/...), warna null. */
+    fun platformOfUrl(url: String): String? =
+        sourcePlatformOfHost(extractHost(url))
+
+    /**
+     * Link/download workflow hai? Is context mein paste/clipboard
+     * ka matlab sirf verified copied link hai — gaane ka naam,
+     * title ya dusri platform ka link kabhi nahi.
+     */
+    fun isLinkWorkflowInstruction(instruction: String): Boolean {
+        val t = instruction.lowercase()
+        return listOf(
+            "download", "copy link", "link copy", "paste link",
+            "link paste", "video link", "mp3", "mp4",
+            "gaana download", "song download", "video save",
+        ).any { t.contains(it) }
+    }
+
+    /**
+     * Verified link task ke end tak immutable hai. clipboard_set
+     * se naam/title, galat platform link, downloader site ya
+     * unverified URL usay overwrite nahi kar sakta. Link workflow
+     * mein verified honay se pehle bhi clipboard_set band hai:
+     * link sirf copy_video_link ke provenance raste se aayega.
+     * User khud wazeh clipboard copy bole aur link workflow na
+     * ho to us ki baat chalegi.
+     */
+    fun clipboardWriteBlock(
+        text: String,
+        verifiedLink: String,
+        instruction: String,
+    ): String? {
+        val t = text.trim()
+        val verified = verifiedLink.trim()
+        if (t.isBlank() || t == verified) return null
+        val instr = instruction.lowercase()
+        val userExplicitCopy = instr.contains("clipboard") &&
+            !isLinkWorkflowInstruction(instruction)
+        if (userExplicitCopy) return null
+        if (verified.isNotBlank()) {
+            return "CLIPBOARD ROKA: verified copied link is task " +
+                "ke end tak lock hai, naam/title ya dusra link " +
+                "clipboard mein nahi jayega. Paste wahi verified " +
+                "link karo: $verified"
+        }
+        if (isLinkWorkflowInstruction(instruction)) {
+            return "CLIPBOARD ROKA: download/link task mein " +
+                "clipboard_set band hai, naam/title ya unverified " +
+                "link clipboard mein nahi jayega. Link sirf " +
+                "copy_video_link se copy+verify hoga."
+        }
+        return null
+    }
+
+    /**
+     * Paste resolution lock ke sath: link workflow mein verified
+     * link hi paste hoga, input/clipboard mein naam, Instagram
+     * link ya site URL jo bhi ho. Verified na ho aur candidate
+     * galat platform ka ho to khali (block), purana link nahi.
+     */
+    fun resolvePasteText(
+        input: String,
+        verifiedLink: String,
+        clipboard: String,
+        instruction: String,
+    ): String {
+        val verified = verifiedLink.trim().takeIf {
+            it.isNotBlank() && !isDownloaderHost(it) &&
+                !isPlaceholderUrl(it) && !looksTruncatedUrl(it)
+        }.orEmpty()
+        if (verified.isNotBlank() &&
+            isLinkWorkflowInstruction(instruction)
+        ) {
+            return verified
+        }
+        val candidate = extractFirstUrl(input)
+            .ifBlank { extractFirstUrl(clipboard) }
+        val candidatePlatform = platformOfUrl(candidate)
+        val verifiedPlatform = platformOfUrl(verified)
+        if (verified.isNotBlank() && candidatePlatform != null &&
+            verifiedPlatform != null &&
+            candidatePlatform != verifiedPlatform
+        ) {
+            return verified
+        }
+        val wanted = downloadPlatformOf(instruction)
+        if (verified.isBlank() && wanted != null &&
+            candidatePlatform != null &&
+            candidatePlatform != wanted &&
+            isLinkWorkflowInstruction(instruction)
+        ) {
+            return ""
+        }
+        return exactPasteText(input, verified, clipboard)
+    }
+
+    /**
+     * Browser ke download page par type_text mein gaane ka naam
+     * aa jaye to wahi verified link type hoga. Chhota captcha
+     * code (bina space, chhota) waisa hi rahega.
+     */
+    fun typeTextSubstitute(
+        text: String,
+        verifiedLink: String,
+        instruction: String,
+        inBrowser: Boolean,
+    ): String {
+        val verified = verifiedLink.trim()
+        if (!inBrowser || verified.isBlank() ||
+            text.trim() == verified ||
+            !isLinkWorkflowInstruction(instruction)
+        ) {
+            return text
+        }
+        val t = text.trim()
+        val looksLikeName = t.contains(' ') || t.length > 12 ||
+            extractFirstUrl(t).isNotBlank()
+        return if (looksLikeName) verified else text
+    }
+
     /**
      * Asal download screen/notification par dikh raha hai ya nahi.
      * Guess/time lock nahi: sirf observed progress. "Download" button
