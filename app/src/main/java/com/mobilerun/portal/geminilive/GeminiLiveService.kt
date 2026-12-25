@@ -156,6 +156,14 @@ class GeminiLiveService : Service() {
     private val taskEpoch = java.util.concurrent.atomic.AtomicLong(0L)
     private val playbackEpoch = java.util.concurrent.atomic.AtomicInteger(0)
     private val screenEventSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val screenEventLock = Object()
+
+    /** Accessibility event aya: waiters ko foran jagao, poll nahi. */
+    private fun signalScreenEvent(dirty: Boolean = true) {
+        screenEventSeq.incrementAndGet()
+        if (dirty) screenEventDirty = true
+        synchronized(screenEventLock) { screenEventLock.notifyAll() }
+    }
     private val speechLock = Any()
     private val stateLock = Any()
     private val memoryLock = Any()
@@ -1069,7 +1077,7 @@ class GeminiLiveService : Service() {
             userStopped = false
             running.set(true)
             MobilerunAccessibilityService.screenChangeListener = {
-                screenEventSeq.incrementAndGet()
+                signalScreenEvent()
             }
             debugHarnessInstance = this
             GeminiLiveLog.log("Debug test harness started (${screenW}x$screenH, apps=${appCache.size})")
@@ -1189,8 +1197,7 @@ class GeminiLiveService : Service() {
             }
         }
         MobilerunAccessibilityService.screenChangeListener = {
-            screenEventSeq.incrementAndGet()
-            screenEventDirty = true
+            signalScreenEvent()
         }
         downloadNotifListener?.let { com.mobilerun.portal.events.EventHub.unsubscribe(it) }
         val notifCb: (com.mobilerun.portal.events.model.PortalEvent) -> Unit = { ev ->
@@ -3669,6 +3676,7 @@ class GeminiLiveService : Service() {
             webAction = isWebActionLabelled(it.node),
             enabled = it.node.nodeInfo.isEnabled,
             selected = it.node.nodeInfo.isSelected,
+            packageName = it.node.nodeInfo.packageName?.toString(),
         )
     }
 
@@ -3765,8 +3773,9 @@ class GeminiLiveService : Service() {
         if (snapshot.isEmpty()) return result
         snapshotState = SnapshotCache(snapshot, System.currentTimeMillis(), screenEventSeq.get())
         val sums = summaries(snapshot)
+        val prevSums = lastKnownSummaries
         val diff = GeminiLiveProtocol.diffElements(
-            lastKnownSummaries, sums, screenW, screenH,
+            prevSums, sums, screenW, screenH,
         )
         val note = GeminiLiveProtocol.screenChangeNote(diff, screenW, screenH)
         if (note != null) {
@@ -3776,6 +3785,15 @@ class GeminiLiveService : Service() {
             )
             lastScreenChangeMs = System.currentTimeMillis()
         }
+        val delta = SemanticScreenEngine.delta(prevSums, sums)
+        val fullList = SemanticScreenEngine.needsFullList(
+            prevSums, sums, delta,
+        )
+        GeminiLiveLog.log(
+            "Semantic delta: +${delta.added.size} -${delta.removed.size} " +
+                "~${delta.changed.size} moved=${delta.moved.size} " +
+                "same=${delta.unchangedCount} full=$fullList",
+        )
         lastKnownSummaries = sums
         lastSentSnapshot = snapshot.associate {
             it.index to (it.label to it.intRect())
@@ -3822,7 +3840,12 @@ class GeminiLiveService : Service() {
         ).joinToString("\n")
         return GeminiLiveProtocol.toolResultWithScreen(
             withNotes,
-            note, compactListText(sums),
+            if (fullList) note else null,
+            if (fullList) {
+                compactListText(sums)
+            } else {
+                SemanticScreenEngine.formatDelta(delta)
+            },
         )
     }
 
@@ -3830,25 +3853,39 @@ class GeminiLiveService : Service() {
     private fun pushScreenChange(snapshot: List<SnapshotElement>) {
         if (!running.get() || userStopped || !setupDone.get()) return
         val sums = summaries(snapshot)
+        val prevSums = lastKnownSummaries
         val diff = GeminiLiveProtocol.diffElements(
-            lastKnownSummaries, sums, screenW, screenH,
+            prevSums, sums, screenW, screenH,
         )
         val note = GeminiLiveProtocol.screenChangeNote(diff, screenW, screenH)
+        val delta = SemanticScreenEngine.delta(prevSums, sums)
+        val fullList = SemanticScreenEngine.needsFullList(
+            prevSums, sums, delta,
+        )
         lastKnownSummaries = sums
         lastScreenPushMs = System.currentTimeMillis()
-        if (note == null) return
+        if (note == null && delta.isEmpty) return
         lastSentSnapshot = snapshot.associate {
             it.index to (it.label to it.intRect())
         }
         GeminiLiveLog.log(
-            "Screen change push: " + note.replace("\n", " | ").take(220),
+            "Screen change push: " +
+                (note ?: "delta").replace("\n", " | ").take(220) +
+                " delta=+${delta.added.size}/-${delta.removed.size}" +
+                "/~${delta.changed.size} full=$fullList",
         )
         val recSuffix = buildRecommendationNote(sums)?.let { "\n$it" } ?: ""
+        val screenText = if (fullList) {
+            compactListText(sums)
+        } else {
+            SemanticScreenEngine.formatDelta(delta)
+        }
         webSocket?.send(
             GeminiLiveProtocol.clientContentContext(
                 "[screen change - task jari hai, jawab narrate mat karo, " +
                     "naya option agla step hai to foran wahi tap karo]\n" +
-                    note + "\n" + compactListText(sums) + recSuffix,
+                    listOfNotNull(note, screenText).joinToString("\n") +
+                    recSuffix,
             ),
         )
     }
@@ -4080,7 +4117,7 @@ class GeminiLiveService : Service() {
         if (ime != null && FreePilotKeyboardIME.isSelected(this)) {
             val ok = ime.hideSelf()
             GeminiLiveLog.log("Keyboard band (FreePilot IME): $ok")
-            sleepCancellable(350)
+            if (ok) waitForCondition(350) { !isSoftKeyboardOpen() }
             return ok
         }
         if (!isSoftKeyboardOpen()) return false
@@ -4090,18 +4127,12 @@ class GeminiLiveService : Service() {
         // results band ho jate hain (user report: search ke baad
         // back press). Pehle grace wait: keyboard khud band ho
         // jaye to back bilkul nahi; phir bhi khula ho tab ek back.
-        val graceDeadline = System.currentTimeMillis() + 600
-        while (System.currentTimeMillis() < graceDeadline &&
-            !isTaskCancelled()
-        ) {
-            sleepCancellable(100)
-            if (!isSoftKeyboardOpen()) {
-                GeminiLiveLog.log(
-                    "Keyboard khud band ho gaya (search submit), " +
-                        "back nahi dabaya",
-                )
-                return true
-            }
+        if (waitForCondition(600) { !isSoftKeyboardOpen() }) {
+            GeminiLiveLog.log(
+                "Keyboard khud band ho gaya (search submit), " +
+                    "back nahi dabaya",
+            )
+            return true
         }
         val ok = GestureController.performGlobalAction(
             AccessibilityService.GLOBAL_ACTION_BACK,
@@ -5836,9 +5867,36 @@ class GeminiLiveService : Service() {
                 "tap_by_label" -> {
                     val label = args.optString("label", "")
                     val fresh = captureSnapshotFresh()
-                    val target = GeminiLiveProtocol.resolveLabel(
+                    val resolution = SemanticScreenEngine.resolveSemantic(
                         label, summaries(fresh),
                     )
+                    val target = when (resolution) {
+                        is SemanticScreenEngine.SemanticResolution.Found -> {
+                            if (resolution.ambiguousCount > 1) {
+                                GeminiLiveLog.log(
+                                    "Semantic resolve: '$label' ke " +
+                                        "${resolution.ambiguousCount} exact " +
+                                        "match, sab se upar wala " +
+                                        "${resolution.element.index}",
+                                )
+                            }
+                            resolution.element
+                        }
+                        is SemanticScreenEngine.SemanticResolution.Ambiguous -> {
+                            GeminiLiveLog.log(
+                                "Semantic resolve: '$label' ambiguous " +
+                                    "${resolution.candidates.size} match, " +
+                                    "tap roka",
+                            )
+                            return "AMBIGUOUS: '$label' ke " +
+                                "${resolution.candidates.size} button hain, " +
+                                "galat wala nahi dabaoon ga. FRESH " +
+                                "SEMANTIC LIST:\n" +
+                                compactListText(summaries(fresh))
+                        }
+                        SemanticScreenEngine.SemanticResolution.NotFound ->
+                            null
+                    }
                     if (target == null) {
                         GeminiLiveLog.log(
                             "tap_by_label: '$label' fresh tree mein safe match nahi",
@@ -6173,18 +6231,10 @@ class GeminiLiveService : Service() {
             if (service == null && name != "done" && name != "wait") {
                 // result already reflects failure paths; nothing extra
             }
-            val failedOrBlocked = toolResult.isEmpty() ||
-                GeminiLiveProtocol.isToolFailureOrBlock(toolResult)
-            // Short settle only for successful UI-mutating tools so the next frame/list
-            // reflects the new screen; skip for instant/read-only/blocked/failed tools.
-            if (!failedOrBlocked && name !in setOf(
-                    "done", "calculate", "get_screen_elements",
-                    "set_processing_text", "clipboard_get",
-                    "read_screen", "verify_fields",
-                )
-            ) {
-                sleepCancellable(GeminiLiveProtocol.TOOL_SETTLE_MS)
-            }
+            // No blind settle sleep: performTap/workflows verify their
+            // own postcondition event-driven, and appendFreshScreen
+            // captures the fresh tree immediately. A dialog arriving
+            // later is caught by the screen-change event push.
             toolRunning.set(false)
             // Fresh screen caller toolResponse ke sath bhejta hai
             // (appendFreshScreen); yahan silent duplicate nahi bhejna.
@@ -6199,22 +6249,74 @@ class GeminiLiveService : Service() {
      * redundant Binder IPC while detecting real UI changes immediately.
      */
     private fun waitForScreenChange(beforeHash: Int, timeoutMs: Long): Boolean {
-        val startSeq = screenEventSeq.get()
+        val startMs = System.currentTimeMillis()
         val startPkg = currentPackage()
-        var lastTreeCheckMs = System.currentTimeMillis()
-        val deadline = lastTreeCheckMs + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            Thread.sleep(GeminiLiveProtocol.SCREEN_CHANGE_POLL_MS)
-            val now = System.currentTimeMillis()
-            val seqChanged = screenEventSeq.get() != startSeq
-            val pkgChanged = currentPackage() != startPkg
-            if (pkgChanged) return true
-            if (seqChanged || now - lastTreeCheckMs >= 90L) {
-                lastTreeCheckMs = now
+        var seenSeq = screenEventSeq.get()
+        while (true) {
+            val elapsed = System.currentTimeMillis() - startMs
+            if (elapsed >= timeoutMs) break
+            // Sleep on the event lock: an accessibility event wakes us
+            // immediately; the bounded fallback only covers apps that
+            // emit no event (canvas/WebView).
+            val waitMs = SemanticScreenEngine.nextWaitMs(
+                eventArrived = false,
+                elapsedMs = elapsed,
+                timeoutMs = timeoutMs,
+            )
+            synchronized(screenEventLock) {
+                if (screenEventSeq.get() == seenSeq && waitMs > 0L) {
+                    runCatching { screenEventLock.wait(waitMs) }
+                }
+            }
+            if (currentPackage() != startPkg) return true
+            val seqNow = screenEventSeq.get()
+            val eventArrived = seqNow != seenSeq
+            seenSeq = seqNow
+            if (eventArrived ||
+                System.currentTimeMillis() - startMs >= timeoutMs
+            ) {
                 if (screenHash() != beforeHash) return true
+                if (!eventArrived) break
+            } else if (screenHash() != beforeHash) {
+                // Fallback interval elapsed with no event: one tree
+                // check, then keep waiting on events.
+                return true
             }
         }
         return screenHash() != beforeHash
+    }
+
+    /**
+     * Condition wait on accessibility events (browser-grade): check
+     * the real postcondition when an event arrives, bounded fallback
+     * for event-less apps, hard cap at timeoutMs. Replaces blind
+     * settle sleeps where the success signal is observable.
+     */
+    private fun waitForCondition(
+        timeoutMs: Long,
+        condition: () -> Boolean,
+    ): Boolean {
+        val startMs = System.currentTimeMillis()
+        var seenSeq = screenEventSeq.get()
+        while (true) {
+            if (runCatching { condition() }.getOrDefault(false)) {
+                return true
+            }
+            val elapsed = System.currentTimeMillis() - startMs
+            if (elapsed >= timeoutMs || isTaskCancelled()) break
+            val waitMs = SemanticScreenEngine.nextWaitMs(
+                eventArrived = false,
+                elapsedMs = elapsed,
+                timeoutMs = timeoutMs,
+            )
+            synchronized(screenEventLock) {
+                if (screenEventSeq.get() == seenSeq && waitMs > 0L) {
+                    runCatching { screenEventLock.wait(waitMs) }
+                }
+            }
+            seenSeq = screenEventSeq.get()
+        }
+        return runCatching { condition() }.getOrDefault(false)
     }
 
     /** Settings section direct kholo, fallback Settings home + search hint. */
@@ -6229,7 +6331,10 @@ class GeminiLiveService : Service() {
         }.getOrDefault(false)
         if (ok) {
             GeminiLiveLog.log("Tool open_settings $section -> $action")
-            Thread.sleep(400)
+            waitForCondition(1200) {
+                currentPackage()?.contains("settings") == true &&
+                    captureSnapshot().isNotEmpty()
+            }
             return "$section settings khul gayi, screen dekh kar agla " +
                 "option chuno; na mile to Settings search mein " +
                 "'$section' likho"

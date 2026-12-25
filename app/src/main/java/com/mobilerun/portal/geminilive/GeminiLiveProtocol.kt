@@ -2709,6 +2709,8 @@ object GeminiLiveProtocol {
         val webAction: Boolean = false,
         val enabled: Boolean = true,
         val selected: Boolean = false,
+        /** Owning app; part of stable identity, never shown as a label. */
+        val packageName: String? = null,
     )
 
     val GENERIC_EXPECT_TOKENS = setOf(
