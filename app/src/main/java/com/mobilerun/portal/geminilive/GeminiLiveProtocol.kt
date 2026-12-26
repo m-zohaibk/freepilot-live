@@ -6119,7 +6119,7 @@ object GeminiLiveProtocol {
         val l = label.trim().lowercase()
         val v = (viewId ?: "").lowercase()
         return l in setOf(
-            "send", "bhejo", "send message", "submit", "post",
+            "send", "bhejo", "send message",
             "[icon:send]", "icon:send",
         ) || l.contains("[icon:send]") ||
             v.contains("send_button") || v.contains("sendbutton") ||

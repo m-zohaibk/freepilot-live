@@ -5381,6 +5381,7 @@ class GeminiLiveProtocolTest {
         assertTrue(GeminiLiveProtocol.isSendTapTarget(
             "", "com.google.android.apps.bard:id/send_button"))
         assertTrue(!GeminiLiveProtocol.isSendTapTarget("Photos", null))
+        assertTrue(!GeminiLiveProtocol.isSendTapTarget("Submit", null))
     }
 
     @Test

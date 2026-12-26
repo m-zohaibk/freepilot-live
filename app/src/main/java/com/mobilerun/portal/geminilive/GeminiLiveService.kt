@@ -3614,11 +3614,18 @@ class GeminiLiveService : Service() {
         return GeminiLiveProtocol.rangePercent(ri.min, ri.max, ri.current)
     }
 
-    /** Own text, hintText, child text, tooltip/paneTitle, ya readable viewId. */
+    /** Own text (preferring contentDescription when text is empty or just a symbol like +/×/⋮), hintText, child text, tooltip/paneTitle, ya readable viewId. */
     private fun elementLabel(el: ElementNode): String {
         val own = el.text.trim()
+        val desc = el.nodeInfo.contentDescription?.toString()?.trim().orEmpty()
         val classShort = el.className.substringAfterLast('.')
+        if (own.length <= 2 && own.none { it.isLetterOrDigit() } &&
+            desc.isNotEmpty() && desc != classShort
+        ) {
+            return desc
+        }
         if (own.isNotEmpty() && own != classShort) return own
+        if (desc.isNotEmpty() && desc != classShort) return desc
         val hint = el.nodeInfo.hintText?.toString()?.trim()
         if (!hint.isNullOrEmpty() && hint != classShort) return hint
         val queue = ArrayDeque(el.children)
