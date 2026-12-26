@@ -601,4 +601,87 @@ class FreePilotE2ETest {
         assertEquals("Hello Ali", msg.getString("sentText"))
         assertEquals("Ali", msg.getString("sentTo"))
     }
+
+    // ---- 10. Muse-style browser form batch fill: neighbor labels, password skip, URL bar safety, verify_fields, submit ----
+    @Test
+    fun browserFormBatchFillWithNeighborLabelsAndVerify() {
+        DebugToolHarness.setTask(service, "browser mein registration form fill karo aur submit karo")
+        launchActivity(
+            "com.freepilot.fakeapps",
+            "com.freepilot.fakeapps.FormTestActivity",
+            Bundle().apply { putBoolean("reset", true) },
+        )
+        val payload = JSONObject()
+            .put("Full Name", "Ali Khan")
+            .put("Email", "ali@example.com")
+            .put("Phone", "03001234567")
+            .put("City", "Lahore")
+            .put("Password", "NeverFillMe123")
+        val fillRes = DebugToolHarness.callTool(
+            service, "fill_form", JSONObject().put("fields", payload.toString()),
+        )
+        assertTrue("fill_form must verify filled fields: $fillRes", fillRes.contains("FORM FILL HO GAYA"))
+        assertTrue("Password must be security-skipped: $fillRes", fillRes.contains("SECURITY SKIP"))
+
+        val f1 = readFake("com.freepilot.fakeapps.fakestate")
+        assertEquals("Ali Khan", f1.getString("formFullName"))
+        assertEquals("ali@example.com", f1.getString("formEmail"))
+        assertEquals("03001234567", f1.getString("formPhone"))
+        assertEquals("Lahore", f1.getString("formCity"))
+        assertEquals("Password must NEVER be auto-filled", "", f1.getString("formPassword"))
+        assertEquals(
+            "URL bar must NEVER be overwritten with form data",
+            "https://forms.example.test/register",
+            f1.getString("formUrlBar"),
+        )
+
+        val verifyRes = DebugToolHarness.callTool(service, "verify_fields", JSONObject())
+        assertTrue("verify_fields should report OK with required fields filled: $verifyRes", verifyRes.contains("FIELDS CHECK OK"))
+
+        // Check terms & submit (scroll down once if below fold).
+        var submitted = false
+        for (i in 0 until 4) {
+            val tapSubmit = DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Submit"))
+            if (!GeminiLiveProtocol.isToolFailureOrBlock(tapSubmit)) {
+                submitted = waitFor(1500L) { readFake("com.freepilot.fakeapps.fakestate").getBoolean("formSubmitted") }
+                if (submitted) break
+            }
+            DebugToolHarness.callTool(service, "scroll", JSONObject().put("direction", "down").put("amount", "dhundo"))
+        }
+        assertTrue("Form must submit successfully after fill_form", submitted)
+    }
+
+    // ---- 11. Google Keep Notes flow: + FAB -> batch fill Title + Note -> Back auto-save -> grid card verify ----
+    @Test
+    fun keepNotesCreateFillVerifyAndAutoSaveOnBack() {
+        DebugToolHarness.setTask(service, "Google Keep Notes mein Grocery list save karo")
+        launchActivity(
+            "com.freepilot.fakeapps",
+            "com.freepilot.fakeapps.KeepNotesActivity",
+            Bundle().apply { putBoolean("reset", true) },
+        )
+        val fabRes = DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "New text note"))
+        assertTrue("Keep + FAB must open editor ($fabRes)", waitFor {
+            readFake("com.freepilot.fakeapps.fakestate").getBoolean("keepEditorOpen")
+        })
+        val fillRes = DebugToolHarness.callTool(
+            service, "fill_form",
+            JSONObject().put(
+                "fields",
+                JSONObject().put("Title", "Grocery").put("Note", "Milk, Eggs, Bread").toString(),
+            ),
+        )
+        assertTrue("Keep Title+Note fill_form must verify: $fillRes", fillRes.contains("2/2 verified"))
+        val verifyRes = DebugToolHarness.callTool(service, "verify_fields", JSONObject())
+        assertTrue("verify_fields must confirm Grocery note: $verifyRes", verifyRes.contains("Grocery") && verifyRes.contains("Milk"))
+
+        // Auto-save on Back (no Save button in Keep!)
+        DebugToolHarness.callTool(service, "press_back", JSONObject())
+        assertTrue("Keep must auto-save note on Back", waitFor {
+            readFake("com.freepilot.fakeapps.fakestate").getInt("keepNoteCount") == 1
+        })
+        val k = readFake("com.freepilot.fakeapps.fakestate")
+        assertEquals("Grocery", k.getString("keepSavedTitle"))
+        assertEquals("Milk, Eggs, Bread", k.getString("keepSavedBody"))
+    }
 }

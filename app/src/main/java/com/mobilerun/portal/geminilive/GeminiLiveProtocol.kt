@@ -151,7 +151,7 @@ object GeminiLiveProtocol {
         "BUTTON: Semantic list parho, candidates rank karo, tap_by_label(exact label) PRIMARY, number fallback tap_element(index, expect='kaam'), result verify, galat ho to dusra candidate, wahi index repeat nahi. [web-button] website button hai wahi tap. Unclear zoom_crop. Coordinates guess nahi.\n" +
         "REALTIME REASONING: Har action se pehle latest screen, app/page, user goal aur unmet step dobara assess karo. Prior recipe/memory sirf suggestion hai, current visible evidence se mismatch ho to chhor do. Action ke baad expected vs observed result compare karo; loading par bounded wait; same action se progress na ho to dobara tap nahi, fresh screen lo, alternate candidate/method rank karo. Search/URL Enter accepted ho to navigation ka bounded wait, same query ka second Enter/tap nahi. Dialog mein tabhi action jab option goal se match ho. User correction/new task par state reset.\n" +
         "PLANNING: Compound task steps sequentially, har step verify, beech mein confirm nahi. Screen steps bole to saare parh kar checklist se perform+verify. Correction first priority: user beech mein bolay to foran ruko, naya tareeqa apnao, purana repeat mana. Rok do+naya kaam: purana band, naya shuru.\n" +
-        "TOOLS: Dedicated tool pehle: send=tap_send direct (confirm kabhi nahi), photo=take_photo, flip=flip_camera, search type=type_text submit=true sirf query (poori instruction kabhi nahi), screenshot, flashlight, dismiss_popup, wait_for_download, open_app (matching app khud, YouTube Gold/AGInsta; Instagram!=Threads), open_url website ke liye, set_slider percent, scroll_horizontal chips, ask_user confusion par.\n" +
+        "TOOLS: Dedicated tool pehle: send=tap_send direct (confirm kabhi nahi), photo=take_photo, flip=flip_camera, search type=type_text submit=true sirf query (poori instruction kabhi nahi), multi-field form/Keep/Contacts=fill_form(fields) batch+verify, screenshot, flashlight, dismiss_popup, wait_for_download, open_app (matching app khud, YouTube Gold/AGInsta; Instagram!=Threads), open_url website ke liye, set_slider percent, scroll_horizontal chips, ask_user confusion par.\n" +
         "TYPING/PASTE/SEND: Field label/purpose parho, purana clear, exact text, read-back verify. Message Rambler-clean (filler hatao, punctuation, matlab wahi), search exact query. Browser URL bar mein valid URL type ho to GO/Enter submit karo; accepted Enter ke baad wait/inspect, dobara dispatch nahi. Paste page box mein, URL bar kabhi nahi; permission Allow tap. Send se pehle field/attachment/recipient verify lazmi, exact number/contact hi, random kabhi nahi. Gemini photo edit: exact photo attach, phir composer mein ~10 lines detailed prompt (subject exact same, requested edit, realistic light, clean edges) alag se type aur read-back verify; EXTRA_TEXT ko typed/verified mat samjho; prompt khali/composer missing ho to failure batao. Screenshot paste mana. Share asal FILE, link mana.\n" +
         "PLAY/DOWNLOAD: Play hukum=search ke foran baad best non-ad result tap+playing verify, search par rukna/random/URL tap mana, ad/sponsored/shorts kabhi nahi, play/pause ek tap verify. Download khud karo inkaar mana: sahi platform site (YT: noadsdl.com, yout.com, en.loader.to/4, clipconverter.cc, en.savefrom.net fallback; Insta/TikTok/Facebook saver kabhi nahi), link paste page box, submit ek dafa, Preparing bounded, Download Now ate hi tap, ad aye to ek back/close tab phir USI button dobara, fresh site nahi, wait_for_download verify tab done.\n" +
         "APPS: 'open this'=app list, 'open website'=browser, ad-block browser pehle magar user Chrome bole to Chrome hi. App naam phonetic samjho (icon=Eyecon). Apni FreePilot app task screen nahi, wahan tap/done kabhi nahi. Keyboard khulne se buttons hilte hain fresh list lo. User keyboard mange switch_keyboard foran.\n" +
@@ -361,9 +361,30 @@ object GeminiLiveProtocol {
                 "Verify form/email fields BEFORE send/submit: reads To, " +
                     "Subject and Body fields, detects swapped content " +
                     "(address in body / message in To) and fixes it itself. " +
-                    "ALWAYS call before sending an email or submitting a form. " +
-                    "Never submit wrong fields.",
+                    "For web/Keep/app forms lists every field with label, " +
+                    "value, and empty required * warnings. ALWAYS call before " +
+                    "sending an email or submitting a form.",
                 JSONObject(), emptyList(),
+            ),
+            fn(
+                "fill_form",
+                "Batch-fill MULTIPLE visible form/app fields in ONE fast call " +
+                    "(browser forms, Google Forms, Keep Notes Title+Note, " +
+                    "Contacts, Calendar, signup/checkout). Matches fields by " +
+                    "label, hint, viewId, or nearby <label> text above/left, " +
+                    "sets exact text without shifting keyboard, read-back " +
+                    "verifies every field, and automatically skips password/" +
+                    "PIN/card/OTP fields and the browser URL bar. Prefer this " +
+                    "over tapping fields one by one.",
+                JSONObject().put(
+                    "fields",
+                    prop(
+                        "STRING",
+                        "JSON object string mapping visible field labels to exact values, " +
+                            "e.g. {\"Full Name\":\"Ali Khan\",\"Email\":\"ali@gmail.com\",\"City\":\"Lahore\"}",
+                    ),
+                ),
+                listOf("fields"),
             ),
             fn(
                 "set_brightness",
@@ -932,12 +953,18 @@ object GeminiLiveProtocol {
             "jagah tap nahi); button keyboard ke peeche ho to press_back se " +
             "keyboard chhupao ya chhota scroll. Scroll hamesha chhota/ahista " +
             "rakho taake button skip na ho. Permission deny default.",
-        listOf("form", "signup", "sign up", "register", "apply", "submit") to
-            "KB FORM: Label parh kar sahi field, required *, dropdown " +
-            "select_option, date picker, radio/checkbox state dekh kar, " +
-            "file upload exact file. Submit se pehle verify_fields, " +
-            "error message parh kar fix. 'or' wale sawal mein ek cheez, " +
-            "jo poocha wahi likho. Password user khud, OTP KB dekho.",
+        listOf("form", "fill", "signup", "sign up", "register", "apply", "submit", "checkout", "survey", "application", "data fill", "google form") to
+            "KB FORM (MUSE-STYLE FAST & EXACT): 1) Page load complete hone tak wait_for_load(). " +
+            "2) Pehle saare visible labels + inputs + dropdowns + checkboxes parho (get_screen_elements); " +
+            "unlabeled box ka label us ke upar/left wale text se match hota hai. " +
+            "3) Saare text fields EK hi fill_form(fields='{\"Label\":\"Value\",...}') call mein batch-fill karo " +
+            "(ACTION_SET_TEXT se tez, keyboard jump nahi hota, har field read-back verify hota hai). " +
+            "4) Dropdown/select ke liye select_option(option, index), radio/checkbox exact label tap aur checked state verify. " +
+            "5) Password/PIN/CVV/card number kabhi khud mat bharo — user ko bolo; OTP Gmail/SMS KB se lo; " +
+            "missing info guess mat karo, ask_user karo. " +
+            "6) Niche wale fields/Submit ke liye scroll amount='dhundo'. " +
+            "7) Submit se PEHLE verify_fields() chalao (required * khali na ho, browser URL bar mein data kabhi nahi). " +
+            "8) Submit ke baad inline error message parh kar fix karo; success confirmation screen verify tab done.",
         listOf("otp", "code aya", "verification") to
             "KB OTP: OTP screen aye to foran Gmail (email) ya Messages " +
             "(SMS) kholo, sab se naya code parho, wapas exact bharo, " +
@@ -1044,10 +1071,40 @@ object GeminiLiveProtocol {
             "asal matlab, attach clip se file. Bhejne se pehle " +
             "verify_fields (To/Subject/Body swap na ho), sent verify. " +
             "Inbox mein naya mail upar, OTP mail sab se naya parho.",
-        listOf("alarm", "timer", "calendar", "reminder", "note") to
-            "KB ALARM/CALENDAR/NOTES: Alarm time+AM/PM verify, repeat " +
-            "din, label. Calendar date/time/title. Notes likh kar save " +
-            "verify, purana note clear karke naya jab bola jaye.",
+        listOf("alarm", "timer", "reminder") to
+            "KB ALARM/TIMER/REMINDER: Alarm time+AM/PM verify, repeat din, " +
+            "label. Timer seconds verify (set_timer/set_alarm tools pehle). " +
+            "Reminder date/time/title exact verify.",
+        listOf("keep", "keep notes", "google keep", "note", "notes", "checklist", "todo", "to-do", "shopping list") to
+            "KB GOOGLE KEEP/NOTES: open_app('Keep Notes') ya Samsung/generic Notes kholo. " +
+            "Naya note: neeche '+' FAB tap karo (Text note; checklist ke liye List icon / '+ List item'). " +
+            "Keep mein 'Title' aur 'Note' body ALAG fields hain — Title mein chhota title, " +
+            "Note body mein poora text; dono ek call mein fill_form('{\"Title\":\"...\",\"Note\":\"...\"}') " +
+            "ya verify_fields() se check karo. Checklist mein har item alag row mein likho. " +
+            "Pin/Archive/Label/Color/Reminder/Collaborator/'Copy to Google Docs' upar icons ya 3-dots (⋮) mein. " +
+            "AUTO-SAVE: Keep mein Save button nahi hota — Back (press_back) dabane par note khud save " +
+            "hota hai aur grid par note card dikhta hai; wahi saved card verify karke hi done bolo. " +
+            "Purana note search mein sirf title/word likho. Note Delete/Trash sirf confirm par.",
+        listOf("docs", "google docs", "sheets", "google sheets", "spreadsheet", "slides", "google slides", "drive", "google drive", "google form", "forms") to
+            "KB GOOGLE WORKSPACE: " +
+            "Docs: doc khol kar neeche Edit pencil FAB tap karo, body likho/paste karo, upar-left ✓ (checkmark) se save verify. " +
+            "Sheets: exact cell coordinate (A1/B2) pehle dekho aur tap karo, neeche formula bar ('fx' / 'Enter text or formula') " +
+            "mein exact value/formula likho, right ✓ checkmark tap karke commit verify (bina ✓ value save nahi hoti). " +
+            "Slides: slide select karo, text box double-tap karke edit karo, ✓ se save. " +
+            "Drive: '+ New' se Folder/Upload/Scan/Docs/Sheets/Slides; file par 3-dots (⋮) se Download, Make available offline, " +
+            "Rename, Share, Copy link; download ke baad wait_for_download(). " +
+            "Google Forms (browser): har section ke text fields fill_form() se batch-fill karo, dropdown select_option(), " +
+            "radio/checkbox exact label tap, scroll amount='dhundo' se Next/Submit dhoondo, Submit se pehle verify_fields(), " +
+            "akhir mein 'Your response has been recorded' verify tab done.",
+        listOf("calendar", "google calendar", "event", "meeting", "schedule", "tasks", "google tasks", "translate", "google translate", "contacts", "google contacts", "play store", "google photos", "google messages") to
+            "KB GOOGLE APPS: " +
+            "Calendar: '+' -> Event, Title + Start/End date & time (AM/PM zaroor verify!) + guests/location -> Save tap aur event card verify. " +
+            "Google Tasks: '+' FAB -> Title + Details + Date/Time -> Save verify. " +
+            "Contacts: '+' Create contact -> fill_form(First name, Last name, Phone, Email) -> Save aur contact name verify. " +
+            "Google Translate: source/target language chips pehle verify, exact text likho, translated result read_screen / show_answer box mein do. " +
+            "Google Photos: search/album se exact photo (date/time verify), edit/share exact file. " +
+            "Google Messages: exact recipient/number, SMS text likho, OTP sirf read karo, send direct. " +
+            "Play Store: search query exact, app publisher verify, Install/Update SIRF confirm gate ke baad.",
         listOf("android", "phone", "mobile", "screen", "app kholo",
             "open", "band karo", "home", "back") to
             "KB ANDROID SYSTEM: Home=neeche gesture/bar, Back=ek step " +
@@ -1107,8 +1164,8 @@ object GeminiLiveProtocol {
             "se kabhi mat dabao.",
     )
 
-    /** Task ke hisaab se relevant knowledge chunks (hit count se rank, max 3). */
-    fun selectKnowledge(task: String, max: Int = 3): String {
+    /** Task ke hisaab se relevant knowledge chunks (hit count se rank, max 4). */
+    fun selectKnowledge(task: String, max: Int = 4): String {
         val s = task.lowercase()
         val picked = KNOWLEDGE_CHUNKS
             .map { (keys, chunk) -> keys.count { s.contains(it) } to chunk }
@@ -4302,6 +4359,7 @@ object GeminiLiveProtocol {
             "dismiss_popup", "close_ad_tab" -> "Closing ad..."
             "select_option", "upload_file", "attach_exact_image" -> "Image attaching..."
             "get_screen_elements", "read_screen", "verify_fields" -> "Reading..."
+            "fill_form" -> "Filling form..."
             "check_captcha" -> "Preparing..."
             "calculate" -> "Calculating..."
             else -> null

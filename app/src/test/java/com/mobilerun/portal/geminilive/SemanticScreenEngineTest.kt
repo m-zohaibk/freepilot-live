@@ -2,6 +2,7 @@ package com.mobilerun.portal.geminilive
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -188,5 +189,67 @@ class SemanticScreenEngineTest {
                 eventArrived = false, elapsedMs = 280, timeoutMs = 300,
             ),
         )
+    }
+
+    @Test
+    fun nearbyLabelResolvesUnlabeledFormInputsAboveAndLeft() {
+        fun node(
+            index: Int, label: String, cls: String, editable: Boolean = false,
+            left: Int, top: Int, right: Int, bottom: Int,
+        ) = GeminiLiveProtocol.ElementSummary(
+            index = index, label = label, className = cls,
+            editable = editable, scrollable = false, viewId = null,
+            rect = GeminiLiveProtocol.IntRect(left, top, right, bottom),
+            clickable = false,
+        )
+        val els = listOf(
+            node(1, "Full Name *", "android.widget.TextView", false, 40, 200, 400, 240),
+            node(2, "EditText", "android.widget.EditText", true, 40, 250, 1040, 350),
+            node(3, "City", "android.widget.TextView", false, 40, 420, 200, 490),
+            node(4, "", "android.widget.EditText", true, 240, 410, 1040, 500),
+        )
+        assertEquals("Full Name *", SemanticScreenEngine.nearbyLabelFor(els[1], els))
+        assertEquals("City", SemanticScreenEngine.nearbyLabelFor(els[3], els))
+        assertTrue(SemanticScreenEngine.isRequiredFieldLabel("Full Name *"))
+        assertFalse(SemanticScreenEngine.isRequiredFieldLabel("City"))
+    }
+
+    @Test
+    fun parseAndMatchFormFieldsAvoidsUrlBarAndDetectsSensitiveFields() {
+        val json = SemanticScreenEngine.parseFormFieldsSpec(
+            """{"Full Name":"Ali Khan","Email":"ali@gmail.com","Password":"secret"}""",
+        )
+        assertEquals(setOf("Full Name", "Email", "Password"), json.keys)
+        assertEquals("Ali Khan", json["Full Name"])
+
+        val lines = SemanticScreenEngine.parseFormFieldsSpec("Title: Grocery\nNote: Milk and eggs")
+        assertEquals("Grocery", lines["Title"])
+        assertEquals("Milk and eggs", lines["Note"])
+
+        val fields = listOf(
+            SemanticScreenEngine.FormFieldCandidate(
+                index = 1, label = "https://example.org", hint = "Search or type URL",
+                viewId = "com.brave.browser:id/url_bar", isUrlBar = true,
+            ),
+            SemanticScreenEngine.FormFieldCandidate(
+                index = 2, label = "EditText", inferredLabel = "Full Name *",
+                rect = GeminiLiveProtocol.IntRect(40, 250, 1040, 350), required = true,
+            ),
+            SemanticScreenEngine.FormFieldCandidate(
+                index = 3, label = "EditText", inferredLabel = "Email address *",
+                rect = GeminiLiveProtocol.IntRect(40, 420, 1040, 520), required = true,
+            ),
+            SemanticScreenEngine.FormFieldCandidate(
+                index = 4, label = "Password", hint = "Enter password",
+                rect = GeminiLiveProtocol.IntRect(40, 590, 1040, 690), isPassword = true,
+            ),
+        )
+        assertEquals(2, SemanticScreenEngine.matchFormField("Your name", fields)?.index)
+        assertEquals(3, SemanticScreenEngine.matchFormField("Email", fields, setOf(2))?.index)
+        assertNull(SemanticScreenEngine.matchFormField("https://youtu.be/abc", fields))
+        assertTrue(SemanticScreenEngine.isSensitiveCredentialField("Password"))
+        assertTrue(SemanticScreenEngine.isSensitiveCredentialField("Card Number"))
+        assertTrue(SemanticScreenEngine.isSensitiveCredentialField("CVV"))
+        assertFalse(SemanticScreenEngine.isSensitiveCredentialField("Full Name"))
     }
 }

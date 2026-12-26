@@ -336,4 +336,230 @@ object SemanticScreenEngine {
         if (remaining <= 0L) return 0L
         return minOf(fallbackMs, remaining)
     }
+
+    // ---- Muse-grade semantic form understanding & batch matching ----
+
+    data class FormFieldCandidate(
+        val index: Int,
+        val label: String,
+        val inferredLabel: String = "",
+        val hint: String? = null,
+        val viewId: String? = null,
+        val rect: GeminiLiveProtocol.IntRect? = null,
+        val enabled: Boolean = true,
+        val isUrlBar: Boolean = false,
+        val isPassword: Boolean = false,
+        val required: Boolean = false,
+        val currentText: String = "",
+    ) {
+        val bestLabel: String
+            get() = inferredLabel.ifBlank { hint.orEmpty() }.ifBlank { label }
+    }
+
+    private val GENERIC_INPUT_LABELS = setOf(
+        "", "edittext", "autocompletetextview", "multiautocompletetextview",
+        "textinputedittext", "input", "field", "text", "enter text",
+        "type here", "webview", "edit text", "none",
+    )
+
+    private val SENSITIVE_FIELD_RX = Regex(
+        """\b(password|passcode|passphrase|pin|cvv|cvc|card\s*number|credit\s*card|debit\s*card|ssn|social\s*security|routing\s*number|iban|otp|verification\s*code|security\s*code)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val FIELD_SYNONYMS: List<Set<String>> = listOf(
+        setOf("full name", "your name", "name", "applicant name", "student name", "contact name"),
+        setOf("first name", "given name", "fname", "forename"),
+        setOf("last name", "surname", "family name", "lname"),
+        setOf("email", "e mail", "email address", "mail", "to", "recipient", "recipients"),
+        setOf("phone", "phone number", "mobile", "mobile number", "tel", "telephone", "cell", "contact number"),
+        setOf("address", "street", "street address", "home address", "mailing address"),
+        setOf("city", "town"),
+        setOf("state", "province", "region"),
+        setOf("zip", "zip code", "postal", "postal code", "postcode"),
+        setOf("country", "nation"),
+        setOf("company", "organization", "organisation", "business", "org", "employer"),
+        setOf("title", "heading", "subject", "headline", "note title", "event title"),
+        setOf("note", "notes", "body", "description", "details", "content", "message", "comment", "comments", "bio", "about", "note body"),
+        setOf("username", "user name", "handle", "login id"),
+        setOf("website", "site", "url", "link", "portfolio", "video link"),
+        setOf("date", "dob", "birth date", "birthday", "start date", "due date"),
+        setOf("search", "query", "find"),
+    )
+
+    private fun cleanFieldKey(s: String?): String =
+        norm(s)
+            .replace('_', ' ')
+            .replace('-', ' ')
+            .trimEnd(':', '*', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    fun isGenericInputLabel(label: String?): Boolean {
+        val k = cleanFieldKey(label)
+        return k in GENERIC_INPUT_LABELS || k.startsWith("http://") || k.startsWith("https://")
+    }
+
+    fun isRequiredFieldLabel(label: String?): Boolean {
+        val raw = label.orEmpty().trim()
+        return raw.endsWith("*") || raw.contains("(*)") ||
+            raw.lowercase().contains("required")
+    }
+
+    fun isSensitiveCredentialField(
+        label: String?,
+        hint: String? = null,
+        viewId: String? = null,
+        isPasswordInput: Boolean = false,
+    ): Boolean {
+        if (isPasswordInput) return true
+        val hay = listOf(label, hint, viewId).joinToString(" ")
+            .replace('_', ' ').replace('-', ' ')
+        return SENSITIVE_FIELD_RX.containsMatchIn(hay)
+    }
+
+    /**
+     * Resolve an unlabeled input's `<label>` from nearby visible text
+     * (directly above or to the left), mirroring Playwright/Muse label
+     * association on Android WebViews, Google Forms, and native forms.
+     */
+    fun nearbyLabelFor(
+        field: GeminiLiveProtocol.ElementSummary,
+        elements: List<GeminiLiveProtocol.ElementSummary>,
+    ): String {
+        val fr = field.rect ?: return ""
+        val candidates = elements.filter { cand ->
+            cand.index != field.index &&
+                !cand.editable &&
+                !cand.clickable &&
+                !cand.scrollable &&
+                cand.rect != null &&
+                cand.label.trim().length in 2..56 &&
+                !cand.label.trim().lowercase().startsWith("http")
+        }
+        val above = candidates.mapNotNull { cand ->
+            val cr = cand.rect!!
+            val vGap = fr.top - cr.bottom
+            val horizOverlap = minOf(fr.right, cr.right) - maxOf(fr.left, cr.left)
+            val leftAligned = abs(cr.left - fr.left) <= 120
+            if (vGap in -16..150 && (horizOverlap > 20 || leftAligned)) {
+                val score = vGap.coerceAtLeast(0) + abs(cr.left - fr.left) / 2
+                cand.label.trim() to score
+            } else {
+                null
+            }
+        }.minByOrNull { it.second }?.first
+        if (!above.isNullOrBlank()) return above
+        return candidates.mapNotNull { cand ->
+            val cr = cand.rect!!
+            val hGap = fr.left - cr.right
+            val vOverlap = minOf(fr.bottom, cr.bottom) - maxOf(fr.top, cr.top)
+            val sameBand = vOverlap > 0 || abs(cr.centerY - fr.centerY) <= 44
+            if (hGap in -12..260 && sameBand && cand.label.trim().length <= 48) {
+                cand.label.trim() to (hGap.coerceAtLeast(0) + abs(cr.centerY - fr.centerY))
+            } else {
+                null
+            }
+        }.minByOrNull { it.second }?.first.orEmpty()
+    }
+
+    /**
+     * Parse batch form input: accepts a JSON object string
+     * (`{"Full Name":"Ali","Email":"a@b.com"}`) or line-separated
+     * `Label: value` / `Label = value` entries. Preserves field order.
+     */
+    fun parseFormFieldsSpec(raw: String): Map<String, String> {
+        val text = raw.trim()
+        val out = LinkedHashMap<String, String>()
+        if (text.isEmpty()) return out
+        if (text.startsWith("{")) {
+            val parsed = runCatching {
+                val obj = org.json.JSONObject(text)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next().trim()
+                    if (k.isNotEmpty()) {
+                        out[k] = obj.opt(k)?.toString()?.trim().orEmpty()
+                    }
+                }
+                true
+            }.getOrDefault(false)
+            if (parsed && out.isNotEmpty()) return out
+        }
+        for (line in text.lines()) {
+            val trimmed = line.trim().removePrefix("-").removePrefix("•").trim()
+            if (trimmed.isEmpty()) continue
+            val colonIdx = trimmed.indexOf(':')
+            val eqIdx = trimmed.indexOf('=')
+            val sep = when {
+                colonIdx > 0 && (eqIdx <= 0 || colonIdx < eqIdx) -> colonIdx
+                eqIdx > 0 -> eqIdx
+                else -> -1
+            }
+            if (sep <= 0) continue
+            val k = trimmed.substring(0, sep).trim().trim('"', '\'')
+            val v = trimmed.substring(sep + 1).trim().trim('"', '\'')
+            if (k.isNotEmpty()) out[k] = v
+        }
+        return out
+    }
+
+    private fun synonymGroup(key: String): Int =
+        FIELD_SYNONYMS.indexOfFirst { group -> group.any { it == key } }
+
+    /**
+     * Score and match a requested field key (e.g. `"Full Name"`) against
+     * available form fields. Never returns a used/disabled field, and
+     * never matches browser `url_bar`/`omnibox` unless explicitly asked.
+     */
+    fun matchFormField(
+        targetKey: String,
+        candidates: List<FormFieldCandidate>,
+        usedIndices: Set<Int> = emptySet(),
+    ): FormFieldCandidate? {
+        val want = cleanFieldKey(targetKey)
+        if (want.isEmpty()) return null
+        val wantsUrlBar = want.contains("url bar") || want.contains("address bar") || want.contains("omnibox")
+        val wantGroup = synonymGroup(want)
+        val wantWords = want.split(' ').filter { it.length >= 2 }.toSet()
+
+        fun scoreField(c: FormFieldCandidate): Int {
+            if (!c.enabled || c.index in usedIndices) return -1
+            if (c.isUrlBar && !wantsUrlBar) return -1
+            val vidShort = c.viewId?.substringAfterLast('/')
+            val keys = listOf(c.inferredLabel, c.hint, c.label, vidShort)
+                .map { cleanFieldKey(it) }
+                .filter { it.isNotEmpty() }
+            if (keys.isEmpty()) return -1
+            var best = 0
+            for (k in keys) {
+                val candGroup = synonymGroup(k)
+                val s = when {
+                    k == want -> 120
+                    wantGroup >= 0 && candGroup == wantGroup -> 100
+                    want.length >= 3 && k.contains(want) -> 85
+                    k.length >= 3 && want.contains(k) -> 80
+                    wantGroup >= 0 && FIELD_SYNONYMS[wantGroup].any { syn ->
+                        syn.length >= 3 && Regex("""\b${Regex.escape(syn)}\b""").containsMatchIn(k)
+                    } -> 78
+                    else -> {
+                        val kWords = k.split(' ').filter { it.length >= 2 }.toSet()
+                        val overlap = wantWords.intersect(kWords).size
+                        if (overlap > 0 && wantWords.isNotEmpty()) 45 + overlap * 15 else 0
+                    }
+                }
+                if (s > best) best = s
+            }
+            return best
+        }
+
+        return candidates
+            .map { it to scoreField(it) }
+            .filter { it.second >= 45 }
+            .maxWithOrNull(
+                compareBy<Pair<FormFieldCandidate, Int>> { it.second }
+                    .thenBy { if (it.first.isUrlBar) 0 else 1 }
+                    .thenByDescending { -(it.first.rect?.top ?: Int.MAX_VALUE) },
+            )?.first
+    }
 }

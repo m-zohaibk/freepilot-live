@@ -44,6 +44,24 @@ object FakeAppsState {
     @Volatile var kbLastImeAction = -1
     @Volatile var kbEnterKeyCount = 0
 
+    // Form Test (Muse-style unlabeled neighbor labels + security skip + validation)
+    @Volatile var formUrlBar = ""
+    @Volatile var formFullName = ""
+    @Volatile var formEmail = ""
+    @Volatile var formPhone = ""
+    @Volatile var formCity = ""
+    @Volatile var formPassword = ""
+    @Volatile var formCountry = "Select country"
+    @Volatile var formTermsChecked = false
+    @Volatile var formSubmitted = false
+    @Volatile var formSubmitCount = 0
+
+    // Keep Notes Test (grid + FAB + Title/Note + auto-save on Back)
+    @Volatile var keepSavedTitle = ""
+    @Volatile var keepSavedBody = ""
+    @Volatile var keepNoteCount = 0
+    @Volatile var keepEditorOpen = false
+
     fun reset() {
         noteTitle = ""; noteBody = ""; noteSearch = ""; noteSaved = false
         mobileDataOn = false; bluetoothOn = false; wifiOn = false; airplaneOn = false; tileClicks = ""
@@ -52,6 +70,10 @@ object FakeAppsState {
         activeTab = "Overview"; sliderValue = 20; popupOpen = false; popupDismissed = false
         turboEnabled = false; lastButtonClicked = ""
         kbText = ""; kbImeActionCount = 0; kbLastImeAction = -1; kbEnterKeyCount = 0
+        formUrlBar = ""; formFullName = ""; formEmail = ""; formPhone = ""; formCity = ""
+        formPassword = ""; formCountry = "Select country"; formTermsChecked = false
+        formSubmitted = false; formSubmitCount = 0
+        keepSavedTitle = ""; keepSavedBody = ""; keepNoteCount = 0; keepEditorOpen = false
     }
 
     fun toBundle(): Bundle = Bundle().apply {
@@ -82,6 +104,20 @@ object FakeAppsState {
         putInt("kbImeActionCount", kbImeActionCount)
         putInt("kbLastImeAction", kbLastImeAction)
         putInt("kbEnterKeyCount", kbEnterKeyCount)
+        putString("formUrlBar", formUrlBar)
+        putString("formFullName", formFullName)
+        putString("formEmail", formEmail)
+        putString("formPhone", formPhone)
+        putString("formCity", formCity)
+        putString("formPassword", formPassword)
+        putString("formCountry", formCountry)
+        putBoolean("formTermsChecked", formTermsChecked)
+        putBoolean("formSubmitted", formSubmitted)
+        putInt("formSubmitCount", formSubmitCount)
+        putString("keepSavedTitle", keepSavedTitle)
+        putString("keepSavedBody", keepSavedBody)
+        putInt("keepNoteCount", keepNoteCount)
+        putBoolean("keepEditorOpen", keepEditorOpen)
     }
 }
 

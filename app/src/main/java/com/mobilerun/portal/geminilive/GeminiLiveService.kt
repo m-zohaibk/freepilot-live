@@ -3741,8 +3741,28 @@ class GeminiLiveService : Service() {
             ),
             screenW = screenW, screenH = screenH,
         )
-        val rec = buildRecommendationNote(sums) ?: return base
-        return "$base\n$rec"
+        val formLabelHint = run {
+            val unlabeled = sums.filter {
+                it.editable && SemanticScreenEngine.isGenericInputLabel(it.label) &&
+                    SemanticScreenEngine.isGenericInputLabel(it.hint)
+            }
+            if (unlabeled.isEmpty()) {
+                null
+            } else {
+                val all = allNodesForFormLabels()
+                val mapped = unlabeled.mapNotNull { f ->
+                    val lbl = SemanticScreenEngine.nearbyLabelFor(f, all)
+                    if (lbl.isNotBlank()) "${f.index}->'$lbl'" else null
+                }
+                if (mapped.isNotEmpty()) {
+                    "[FORM LABELS] ${mapped.joinToString(", ")} (batch fill: fill_form)"
+                } else {
+                    null
+                }
+            }
+        }
+        val rec = buildRecommendationNote(sums)
+        return listOfNotNull(base, formLabelHint, rec).joinToString("\n")
     }
 
     private fun compactListText(
@@ -3977,7 +3997,7 @@ class GeminiLiveService : Service() {
      */
     private fun foregroundGuard(toolName: String): String? {
         if (toolName !in setOf(
-                "type_text", "paste", "press_enter", "ime_action",
+                "type_text", "paste", "fill_form", "press_enter", "ime_action",
                 "tap_send", "select_option", "find_on_page",
             )
         ) return null
@@ -6111,6 +6131,7 @@ class GeminiLiveService : Service() {
                 )
                 "press_power" -> lockScreen()
                 "verify_fields" -> verifyFields()
+                "fill_form" -> fillForm(args.optString("fields"))
                 "set_brightness" -> setBrightness(
                     if (args.has("level")) args.optInt("level") else null,
                     args.optString("direction"),
@@ -8090,7 +8111,9 @@ class GeminiLiveService : Service() {
                 val focusDeadline = System.currentTimeMillis() + 450
                 while (System.currentTimeMillis() < focusDeadline) {
                     Thread.sleep(90)
-                    focused = focusedEditable(service)
+                    focused = focusedEditable(service)?.takeIf {
+                        sameFieldNode(element.node.nodeInfo, it)
+                    }
                     if (focused != null) break
                 }
                 target = focused
@@ -8399,6 +8422,10 @@ class GeminiLiveService : Service() {
                         el.intRect(),
                     )
             }?.let { return it.node.nodeInfo }
+            // Never redirect an explicit target field onto an unrelated
+            // focused input (e.g. browser url_bar / omnibox / Title).
+            runCatching { original.refresh() }
+            return original
         }
         if (focused != null) return focused
         val pick = GeminiLiveProtocol.pickInputField(
@@ -8416,14 +8443,15 @@ class GeminiLiveService : Service() {
         )
         return pick?.let { pk ->
             snap.firstOrNull { it.index == pk.index }?.node?.nodeInfo
-        } ?: original
+        }
     }
 
     /**
      * Field ko asal focus do aur verify karo: ACTION_FOCUS ->
      * ACTION_CLICK -> center gesture, har step par focused
      * editable poll. Bina focus ACTION_PASTE aksar no-op hai,
-     * keyboard jo bhi ho.
+     * keyboard jo bhi ho. Explicit target ko kabhi kisi aur
+     * focused field (jaise url_bar) par swap nahi karta.
      */
     private fun focusInputNode(
         service: MobilerunAccessibilityService,
@@ -8436,12 +8464,12 @@ class GeminiLiveService : Service() {
         focusedSame()?.let { return it }
         var node = freshInputNode(service, original) ?: original
         runCatching { node.refresh() }
-        if (node.isFocused) return node
+        if (node.isFocused && sameFieldNode(original, node)) return node
         runCatching {
             node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         }
         repeat(3) {
-            sleepCancellable(90)
+            sleepCancellable(70)
             focusedSame()?.let { return it }
         }
         node = freshInputNode(service, original) ?: node
@@ -8449,7 +8477,7 @@ class GeminiLiveService : Service() {
             node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         }
         repeat(3) {
-            sleepCancellable(90)
+            sleepCancellable(80)
             focusedSame()?.let { return it }
         }
         val r = nodeRectOf(node)
@@ -8459,7 +8487,7 @@ class GeminiLiveService : Service() {
                 (r.left + r.right) / 2, (r.top + r.bottom) / 2, 100,
             )
             repeat(3) {
-                sleepCancellable(90)
+                sleepCancellable(80)
                 focusedSame()?.let { return it }
             }
         }
@@ -8533,20 +8561,249 @@ class GeminiLiveService : Service() {
             ) to n
         }
 
+    /** Collect all visible elements (including non-clickable label TextViews) for nearby `<label>` association. */
+    private fun allNodesForFormLabels(): List<GeminiLiveProtocol.ElementSummary> {
+        val roots = MobilerunAccessibilityService.getInstance()
+            ?.getVisibleElements() ?: return emptyList()
+        val out = mutableListOf<GeminiLiveProtocol.ElementSummary>()
+        val visited = Collections.newSetFromMap(IdentityHashMap<ElementNode, Boolean>())
+        val suppressOwn = ownScreenSuppressed()
+        var autoIdx = 10000
+        fun walk(el: ElementNode) {
+            if (!visited.add(el)) return
+            val n = el.nodeInfo
+            val pkg = n.packageName?.toString()
+            if (suppressOwn && GeminiLiveProtocol.samePackage(pkg, packageName)) return
+            val txt = el.text.trim().ifBlank { n.contentDescription?.toString()?.trim().orEmpty() }
+            val clickable = n.isClickable ||
+                n.actionList.any { a -> a.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK.id }
+            if (n.isVisibleToUser && (n.isEditable || txt.isNotEmpty())) {
+                out.add(
+                    GeminiLiveProtocol.ElementSummary(
+                        index = if (el.overlayIndex > 0) el.overlayIndex else autoIdx++,
+                        label = txt.ifBlank { elementLabel(el) },
+                        className = el.className,
+                        editable = n.isEditable,
+                        scrollable = n.isScrollable,
+                        viewId = n.viewIdResourceName,
+                        rect = GeminiLiveProtocol.IntRect(
+                            el.rect.left, el.rect.top, el.rect.right, el.rect.bottom,
+                        ),
+                        clickable = clickable,
+                        hint = n.hintText?.toString(),
+                        inputType = n.inputType,
+                        enabled = n.isEnabled,
+                        packageName = pkg,
+                    ),
+                )
+            }
+            el.children.forEach { walk(it) }
+        }
+        roots.forEach { walk(it) }
+        return out
+    }
+
+    private fun isPasswordInputNode(n: AccessibilityNodeInfo): Boolean {
+        val variation = n.inputType and 0x00000ff0
+        return n.isPassword ||
+            variation == 0x80 || // TYPE_TEXT_VARIATION_PASSWORD
+            variation == 0x90 || // TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            variation == 0xe0    // TYPE_TEXT_VARIATION_WEB_PASSWORD
+    }
+
+    private fun formFieldCandidates(
+        snap: List<SnapshotElement>,
+    ): List<Pair<SemanticScreenEngine.FormFieldCandidate, SnapshotElement>> {
+        val allForLabels = allNodesForFormLabels()
+        return snap.filter { it.node.nodeInfo.isEditable && it.node.nodeInfo.isVisibleToUser }
+            .map { el ->
+                val n = el.node.nodeInfo
+                val ownLabel = el.label
+                val hint = n.hintText?.toString()?.trim()
+                val desc = n.contentDescription?.toString()?.trim()
+                val vid = n.viewIdResourceName
+                val rect = el.intRect()
+                val summary = GeminiLiveProtocol.ElementSummary(
+                    index = el.index,
+                    label = ownLabel,
+                    className = el.node.className,
+                    editable = true,
+                    scrollable = false,
+                    viewId = vid,
+                    rect = rect,
+                    hint = hint,
+                    inputType = n.inputType,
+                    enabled = n.isEnabled,
+                )
+                val nearby = if (SemanticScreenEngine.isGenericInputLabel(desc) &&
+                    SemanticScreenEngine.isGenericInputLabel(hint) &&
+                    SemanticScreenEngine.isGenericInputLabel(ownLabel)
+                ) {
+                    SemanticScreenEngine.nearbyLabelFor(summary, allForLabels)
+                } else {
+                    ""
+                }
+                val bestLabelRaw = nearby.ifBlank { hint.orEmpty() }
+                    .ifBlank { desc.orEmpty() }
+                    .ifBlank { ownLabel }
+                val isUrlBar = GeminiLiveProtocol.isBrowserUrlBar(
+                    listOfNotNull(ownLabel, hint, desc).joinToString(" "),
+                    vid,
+                )
+                val isPwd = SemanticScreenEngine.isSensitiveCredentialField(
+                    bestLabelRaw, hint, vid, isPasswordInputNode(n),
+                )
+                SemanticScreenEngine.FormFieldCandidate(
+                    index = el.index,
+                    label = ownLabel,
+                    inferredLabel = nearby,
+                    hint = hint,
+                    viewId = vid,
+                    rect = rect,
+                    enabled = n.isEnabled,
+                    isUrlBar = isUrlBar,
+                    isPassword = isPwd,
+                    required = SemanticScreenEngine.isRequiredFieldLabel(bestLabelRaw) ||
+                        SemanticScreenEngine.isRequiredFieldLabel(desc),
+                    currentText = effectiveFieldText(n),
+                ) to el
+            }
+    }
+
+    /**
+     * Muse-style atomic batch form filler: matches every requested key
+     * against label/hint/viewId/nearby `<label>`, fills via fast
+     * ACTION_SET_TEXT (no keyboard bounce between fields) with
+     * clipboard+ACTION_PASTE fallback, read-back verifies every field,
+     * and refuses password/PIN/card/OTP fields and the browser URL bar.
+     */
+    private fun fillForm(rawFields: String): String {
+        val entries = SemanticScreenEngine.parseFormFieldsSpec(rawFields)
+        if (entries.isEmpty()) {
+            return "FORM FILL FAIL: fields khali ya invalid hain. JSON object bhejo, e.g. {\"Full Name\":\"Ali\",\"Email\":\"a@b.com\"}"
+        }
+        val service = MobilerunAccessibilityService.getInstance()
+            ?: return "accessibility service off hai"
+        val snap = captureSnapshotFresh()
+        val pairs = formFieldCandidates(snap)
+        if (pairs.isEmpty()) {
+            return "FORM FILL FAIL: screen par koi editable input field nahi mila. Page load wait karo ya scroll karke inputs dikhao."
+        }
+        val candidates = pairs.map { it.first }
+        val byIndex = pairs.associate { it.first.index to it.second }
+        val used = mutableSetOf<Int>()
+        val filled = mutableListOf<String>()
+        val skippedSensitive = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        val missing = mutableListOf<String>()
+        val verifiedLink = copyVerifiedUrl.ifBlank { taskLink }
+        val instr = taskInstruction.ifBlank { lastUserInstruction }
+
+        for ((rawKey, rawValue) in entries) {
+            if (SemanticScreenEngine.isSensitiveCredentialField(rawKey)) {
+                skippedSensitive += rawKey
+                continue
+            }
+            val match = SemanticScreenEngine.matchFormField(rawKey, candidates, used)
+            if (match == null) {
+                missing += rawKey
+                continue
+            }
+            if (match.isPassword) {
+                skippedSensitive += "$rawKey(${match.bestLabel})"
+                continue
+            }
+            val valueToWrite = if (GeminiLiveProtocol.isLinkWorkflowInstruction(instr) &&
+                verifiedLink.isNotBlank() &&
+                GeminiLiveProtocol.extractFirstUrl(rawValue).isNotBlank()
+            ) {
+                GeminiLiveProtocol.resolvePasteText(rawValue, verifiedLink, "", instr)
+            } else {
+                rawValue
+            }
+            val el = byIndex[match.index] ?: continue
+            used += match.index
+            val targetNode = freshInputNode(service, el.node.nodeInfo) ?: el.node.nodeInfo
+            // Try fast ACTION_SET_TEXT first (no soft-keyboard jumping between fields).
+            var ok = setTextOnNode(targetNode, valueToWrite)
+            var actual = ""
+            if (ok) {
+                sleepCancellable(90)
+                actual = readBackFieldText(service, targetNode)
+                ok = GeminiLiveProtocol.fieldHasOnlyNewText(valueToWrite, actual)
+            }
+            if (!ok) {
+                // Fallback for React/WebView inputs requiring focus + ACTION_PASTE.
+                val focusedTarget = focusInputNode(service, el.node.nodeInfo)
+                if (match.isUrlBar || !GeminiLiveProtocol.isBrowserUrlBar(
+                        focusedTarget.hintText?.toString().orEmpty(),
+                        focusedTarget.viewIdResourceName,
+                    )
+                ) {
+                    ok = pasteExactText(service, focusedTarget, valueToWrite, appendMode = false)
+                    actual = readBackFieldText(service, focusedTarget)
+                }
+            }
+            if (ok) {
+                filled += "$rawKey='${actual.take(40)}'"
+            } else {
+                failed += "$rawKey(got='${actual.take(30)}')"
+            }
+        }
+        GeminiLiveLog.log(
+            "fillForm: filled=${filled.size} missing=${missing.size} " +
+                "sensitive=${skippedSensitive.size} failed=${failed.size}",
+        )
+        val parts = mutableListOf<String>()
+        if (filled.isNotEmpty()) {
+            parts += "FORM FILL HO GAYA (${filled.size}/${entries.size} verified): ${filled.joinToString(", ")}"
+        }
+        if (skippedSensitive.isNotEmpty()) {
+            parts += "SECURITY SKIP (user khud bhare): ${skippedSensitive.joinToString(", ")}"
+        }
+        if (missing.isNotEmpty()) {
+            val avail = candidates.filter { !it.isUrlBar && !it.isPassword }
+                .joinToString(", ") { "'${it.bestLabel.take(28)}'" }
+            parts += "MISSING/UNMATCHED: ${missing.joinToString(", ")} (available: $avail — scroll ya select_option try karo)"
+        }
+        if (failed.isNotEmpty()) {
+            parts += "FILL FAIL: ${failed.joinToString(", ")}"
+        }
+        if (parts.isEmpty()) return "FORM FILL FAIL: koi field fill nahi hua."
+        return parts.joinToString(" | ")
+    }
+
     /**
      * Send/submit se pehle To/Subject/Body verify; ulta likha ho to
      * khud theek karo (address To mein, content Body mein), phir batao.
+     * Non-email forms (browser/Keep/Contacts) par har field label,
+     * value aur empty required * warnings deta hai.
      */
     private fun verifyFields(): String {
         val pairs = emailFieldNodes()
         val fields = pairs.map { it.first }
         if (!GeminiLiveProtocol.isEmailCompose(fields)) {
-            val summary = fields.joinToString("; ") {
-                "${it.purpose}='${it.text.take(50)}'"
+            val formPairs = formFieldCandidates(captureSnapshotFresh())
+                .filter { !it.first.isUrlBar }
+            if (formPairs.isEmpty()) {
+                return "FIELDS CHECK: koi form input field nahi dikha. Submit se pehle screen parh kar verify karo."
             }
-            return "FIELDS CHECK: email compose nahi hai. Fields: " +
-                summary.ifBlank { "koi input field nahi" } +
-                ". Submit se pehle screen parh kar khud verify karo."
+            val missingReq = mutableListOf<String>()
+            val summary = formPairs.joinToString("; ") { (c, _) ->
+                val shownVal = when {
+                    c.isPassword -> if (c.currentText.isNotBlank()) "***" else "EMPTY(password)"
+                    c.currentText.isBlank() -> "EMPTY"
+                    else -> "'${c.currentText.take(40)}'"
+                }
+                if (c.required && c.currentText.isBlank()) missingReq += c.bestLabel
+                val reqMark = if (c.required) "*" else ""
+                "${c.bestLabel}$reqMark=$shownVal"
+            }
+            return if (missingReq.isNotEmpty()) {
+                "GALAT FIELDS, REQUIRED KHALI: ${missingReq.joinToString(", ")}. All fields: $summary"
+            } else {
+                "FIELDS CHECK OK: $summary"
+            }
         }
         var issues = GeminiLiveProtocol.emailFieldIssues(fields)
         if (issues.isEmpty()) {
@@ -9777,14 +10034,8 @@ class GeminiLiveService : Service() {
                 pageEl!!.node.rect.centerX(),
                 pageEl!!.node.rect.centerY(),
             )
-            runCatching {
-                pageEl!!.node.nodeInfo.performAction(
-                    AccessibilityNodeInfo.ACTION_FOCUS,
-                )
-            }
-            sleepCancellable(200)
-            node = focusedEditable(service)
-                ?.takeIf {
+            node = focusInputNode(service, pageEl!!.node.nodeInfo)
+                .takeIf {
                     !GeminiLiveProtocol.isBrowserUrlBar(
                         it.text?.toString().orEmpty() + " " +
                             (it.hintText?.toString().orEmpty()),
@@ -9817,16 +10068,20 @@ class GeminiLiveService : Service() {
                 cursor?.moveToAndPulse(
                     element.node.rect.centerX(), element.node.rect.centerY(),
                 )
-                runCatching {
-                    element.node.nodeInfo.performAction(
-                        AccessibilityNodeInfo.ACTION_CLICK,
-                    )
-                }
-                sleepCancellable(250)
-                node = focusedEditable(service) ?: element.node.nodeInfo
+                node = focusInputNode(service, element.node.nodeInfo)
             }
         }
         val target = node ?: return "paste fail: koi input field nahi mila"
+        if (pasteIsLink && GeminiLiveProtocol.isBrowserPackage(currentPackage()) &&
+            !taskInstruction.lowercase().contains("address bar") &&
+            !taskInstruction.lowercase().contains("url bar") &&
+            GeminiLiveProtocol.isBrowserUrlBar(
+                target.text?.toString().orEmpty() + " " + target.hintText?.toString().orEmpty(),
+                target.viewIdResourceName,
+            )
+        ) {
+            return "PASTE ROKA: target browser URL bar tha, page input par focus nahi laga. Page scroll/tap karke input focus karo."
+        }
         // HAR paste pre-verify gate (har app): sahi field/content/
         // attach option analyze, ainvi paste mana.
         run {

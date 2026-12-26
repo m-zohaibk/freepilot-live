@@ -17,6 +17,8 @@
         <activity android:name=".MessagingActivity" android:exported="true" android:label="Messaging" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".UnseenAppActivity" android:exported="true" android:label="UnseenApp" />
         <activity android:name=".KeyboardTestActivity" android:exported="true" android:label="KeyboardTest" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".FormTestActivity" android:exported="true" android:label="WebFormTest" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".KeepNotesActivity" android:exported="true" android:label="Keep Notes" android:windowSoftInputMode="adjustResize" />
         <provider
             android:name=".FakeAppsStateProvider"
             android:authorities="com.freepilot.fakeapps.fakestate"

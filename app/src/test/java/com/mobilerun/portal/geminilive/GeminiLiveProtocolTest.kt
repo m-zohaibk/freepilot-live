@@ -3566,6 +3566,17 @@ class GeminiLiveProtocolTest {
         assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION.contains("OTP GMAIL"))
         assertTrue(GeminiLiveProtocol.SYSTEM_INSTRUCTION.contains(
             "HAR KEYBOARD"))
+        // Keep Notes, Google Workspace, Google Apps & Muse-style batch form filling.
+        val declNames = GeminiLiveProtocol.functionDeclarations().let { arr ->
+            (0 until arr.length()).map { arr.getJSONObject(it).getString("name") }
+        }
+        assertTrue(declNames.contains("fill_form"))
+        assertTrue(GeminiLiveProtocol.CORE_INSTRUCTION.contains("fill_form"))
+        assertTrue(GeminiLiveProtocol.selectKnowledge("Google Keep Notes mein list banao").contains("KB GOOGLE KEEP"))
+        assertTrue(GeminiLiveProtocol.selectKnowledge("Google Sheets mein formula lagao").contains("KB GOOGLE WORKSPACE"))
+        assertTrue(GeminiLiveProtocol.selectKnowledge("Google Drive se file download karo").contains("KB GOOGLE WORKSPACE"))
+        assertTrue(GeminiLiveProtocol.selectKnowledge("Google Calendar mein meeting add karo").contains("KB GOOGLE APPS"))
+        assertTrue(GeminiLiveProtocol.selectKnowledge("browser mein form fill karo").contains("MUSE-STYLE"))
     }
 
     @Test
