@@ -70,6 +70,9 @@ set -e
 echo "=== Instrumentation summary (failure visibility) ==="
 grep -E "FAILURES!!!|OK \(|Tests run|Time:" artifacts/device/instrumentation.txt || true
 grep -B2 -A12 -E "^[0-9]+\) |AssertionError|FAILURE" artifacts/device/instrumentation.txt | head -120 || true
+FAIL_SUMMARY="$(grep -E "FAILURES!!!|OK \(|Tests run" artifacts/device/instrumentation.txt | head -3 | tr '\n' ' ')"
+FAIL_DETAIL="$(grep -A6 -E "^[0-9]+\) |AssertionError" artifacts/device/instrumentation.txt | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+echo "::error title=E2E summary::${FAIL_SUMMARY} ${FAIL_DETAIL}"
 {
   echo "## E2E instrumentation"
   echo '```'
