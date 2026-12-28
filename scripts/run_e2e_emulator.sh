@@ -67,6 +67,17 @@ adb shell am instrument -w -r \
 INSTR_RC=$?
 set -e
 
+echo "=== Instrumentation summary (failure visibility) ==="
+grep -E "FAILURES!!!|OK \(|Tests run|Time:" artifacts/device/instrumentation.txt || true
+grep -B2 -A12 -E "^[0-9]+\) |AssertionError|FAILURE" artifacts/device/instrumentation.txt | head -120 || true
+{
+  echo "## E2E instrumentation"
+  echo '```'
+  grep -E "FAILURES!!!|OK \(|Tests run|Time:" artifacts/device/instrumentation.txt || true
+  grep -B2 -A12 -E "^[0-9]+\) |AssertionError|FAILURE" artifacts/device/instrumentation.txt | head -120 || true
+  echo '```'
+} >> "${GITHUB_STEP_SUMMARY:-/dev/null}" || true
+
 echo "=== Collecting device artifacts ==="
 adb shell screencap -p /sdcard/final_screen.png || true
 adb pull /sdcard/final_screen.png artifacts/device/final_screen.png || true
