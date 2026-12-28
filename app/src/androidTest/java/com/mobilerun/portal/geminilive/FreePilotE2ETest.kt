@@ -941,7 +941,7 @@ class FreePilotE2ETest {
         )
         assertTrue(
             "verify_fields must move message text back into Body ($verifyRes, got='${afterVerify.getString("emailBody")}')",
-            afterVerify.getString("emailBody").contains("Hello Ali"),
+            afterVerify.getString("emailBody").orEmpty().contains("Hello Ali"),
         )
         DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Send"))
         val sent = readFake("com.freepilot.fakeapps.fakestate")
