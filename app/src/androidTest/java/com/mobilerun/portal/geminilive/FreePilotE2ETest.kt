@@ -738,8 +738,8 @@ class FreePilotE2ETest {
             s1.getInt("wvInputEvents") >= 4,
         )
 
-        // Select HTML <select> option "Pro"
-        val planTap = DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Choose plan"))
+        // Select HTML <select> option "Pro" (Chromium exposes <select> by its <label> "Plan").
+        val planTap = DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Plan"))
         val optRes = DebugToolHarness.callTool(service, "select_option", JSONObject().put("option", "Pro"))
         assertTrue(
             "WebView <select> must choose Pro (planTap=$planTap, optRes=$optRes, got=${readFake("com.freepilot.fakeapps.fakestate").getString("wvPlan")})",

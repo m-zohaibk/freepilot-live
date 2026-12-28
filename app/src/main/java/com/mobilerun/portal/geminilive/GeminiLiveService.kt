@@ -6394,11 +6394,12 @@ class GeminiLiveService : Service() {
         direction: String,
         index: Int,
         amount: String = "bara",
+        allowTargetTap: Boolean = true,
     ): String {
         val dir = direction.trim().lowercase()
         // Target option (MP3 waghera) samne ho to scroll band,
         // exact tap. Scroll karte rehne se select nahi hota tha.
-        run {
+        if (allowTargetTap) run {
             val snap = captureSnapshot()
             val targetLabel = GeminiLiveProtocol.visibleTargetLabel(
                 taskInstruction, snap.map { it.label })
@@ -10901,7 +10902,7 @@ class GeminiLiveService : Service() {
         }
         var scrolls = 0
         while (target == null && scrolls < 4 && !isTaskCancelled()) {
-            scrollTool("down", -1, "dhundo")
+            scrollTool("down", -1, "dhundo", allowTargetTap = false)
             sleepCancellable(250)
             target = findByLabel(wanted)
             scrolls++
@@ -10950,7 +10951,7 @@ class GeminiLiveService : Service() {
         var hit = locate()
         var scrolls = 0
         while (hit == null && scrolls < 6 && !isTaskCancelled()) {
-            scrollTool("down", -1, "dhundo")
+            scrollTool("down", -1, "dhundo", allowTargetTap = false)
             sleepCancellable(250)
             hit = locate()
             scrolls++
@@ -14151,10 +14152,33 @@ class GeminiLiveService : Service() {
      * down/side swipe karta tha aur "Copy" label pehchana hi
      * nahi jata tha, sheet tez scroll hoti rehti thi.
      */
+    private fun foregroundVisibleTexts(): List<String> {
+        val fgPkg = currentPackage()
+        val roots = MobilerunAccessibilityService.getInstance()
+            ?.getVisibleElements() ?: return emptyList()
+        val texts = mutableListOf<String>()
+        val visited = Collections.newSetFromMap(IdentityHashMap<ElementNode, Boolean>())
+        fun collect(node: ElementNode) {
+            if (!visited.add(node)) return
+            val n = node.nodeInfo
+            val pkg = n.packageName?.toString()
+            val sameApp = fgPkg.isNullOrBlank() || GeminiLiveProtocol.samePackage(pkg, fgPkg)
+            val r = node.rect
+            val onScreen = r.bottom > 0 && r.top < screenH && r.right > 0 && r.left < screenW
+            if (sameApp && n.isVisibleToUser && onScreen) {
+                if (node.text.isNotBlank()) texts.add(node.text)
+                runCatching {
+                    n.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { texts.add(it) }
+                }
+            }
+            node.children.forEach { collect(it) }
+        }
+        roots.forEach { collect(it) }
+        return texts
+    }
+
     private fun currentCopyFingerprint(): String =
-        GeminiLiveProtocol.copyScreenFingerprint(
-            allElementTexts() + captureSnapshotFresh().map { it.label },
-        )
+        GeminiLiveProtocol.copyScreenFingerprint(foregroundVisibleTexts())
 
     /** Wahi video is task mein verified copy ho chuka hai? */
     private fun copyRepeatNow(instruction: String): String? =

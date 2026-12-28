@@ -6268,5 +6268,28 @@ class GeminiLiveProtocolTest {
             listOf("Like", "Comment", "Save", "Share", "@chef_ali • Biryani", "https://www.instagram.com/reel/REEL_TWO/"),
         )
         assertTrue(!GeminiLiveProtocol.copyFingerprintMatches(fp1, fp2))
+        // Even with many shared player chrome labels, a single changed video title means a DIFFERENT video.
+        val ytA = GeminiLiveProtocol.copyScreenFingerprint(
+            listOf("YouTube", "Ready (A)", "Channel", "Video A - Tum Hi Ho", "Save offline", "Share", "4:12"),
+        )
+        val ytB = GeminiLiveProtocol.copyScreenFingerprint(
+            listOf("YouTube", "Ready (A)", "Channel", "Video B - Kesariya", "Save offline", "Share", "4:28"),
+        )
+        assertTrue(!GeminiLiveProtocol.copyFingerprintMatches(ytA, ytB))
+        // Specific resolution "1080p HD" must NOT let generic "hd" hijack filter chip "HD Only".
+        assertEquals(
+            null,
+            GeminiLiveProtocol.visibleTargetLabel(
+                "best 1080p HD option select karo",
+                listOf("All", "Top Rated", "HD Only", "Install App"),
+            ),
+        )
+        assertEquals(
+            "Select 1080p HD",
+            GeminiLiveProtocol.visibleTargetLabel(
+                "best 1080p HD option select karo",
+                listOf("HD Only", "Select 1080p HD"),
+            ),
+        )
     }
 }

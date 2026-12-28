@@ -4069,22 +4069,23 @@ object GeminiLiveProtocol {
     fun copyScreenFingerprint(labels: List<String>): String =
         labels.map { it.trim().lowercase() }
             .filter {
-                it.length >= 3 && it !in setOf(
-                    "share", "copy", "copy link", "quick share",
-                    "link copied", "copied", "download", "save",
-                    "like", "comment", "comments", "follow", "following",
-                    "repost", "bookmark", "more", "reels", "home",
-                    "search", "profile",
-                )
+                it.length >= 3 &&
+                    !Regex("""^\d{1,2}:\d{2}(:\d{2})?$""").matches(it) &&
+                    it !in setOf(
+                        "share", "copy", "copy link", "quick share",
+                        "link copied", "copied", "download", "save",
+                        "save offline", "play", "pause", "saved", "liked",
+                        "like", "comment", "comments", "follow", "following",
+                        "repost", "bookmark", "more", "reels", "home",
+                        "search", "profile",
+                    )
             }.distinct().take(24).joinToString("|")
 
     fun copyFingerprintMatches(a: String, b: String): Boolean {
         if (a.isBlank() || b.isBlank()) return false
         val sa = a.split("|").toSet()
         val sb = b.split("|").toSet()
-        val smaller = minOf(sa.size, sb.size)
-        if (smaller == 0) return false
-        return sa.intersect(sb).size * 5 >= smaller * 3
+        return sa.isNotEmpty() && sa == sb
     }
 
     /** Verified copy dobara rokna hai? User khud dobara bole to nahi. */
@@ -7028,14 +7029,20 @@ object GeminiLiveProtocol {
         instruction: String, labels: List<String>,
     ): String? {
         val t = instruction.lowercase()
-        val targets = listOf(
-            "mp3", "mp4", "m4a", "wav", "webm", "1080p", "720p",
-            "480p", "360p", "144p", "4k", "hd", "full hd",
-        ).filter { Regex("\\b" + Regex.escape(it) + "\\b")
-            .containsMatchIn(t) }
+        val specificRes = listOf("1080p", "720p", "480p", "360p", "144p", "4k")
+            .filter { Regex("\\b" + Regex.escape(it) + "\\b").containsMatchIn(t) }
+        val baseTargets = listOf("mp3", "mp4", "m4a", "wav", "webm", "full hd")
+            .filter { Regex("\\b" + Regex.escape(it) + "\\b").containsMatchIn(t) }
+        val genericHd = if (specificRes.isEmpty() && Regex("""\bhd\b""").containsMatchIn(t)) {
+            listOf("hd")
+        } else {
+            emptyList()
+        }
+        val targets = specificRes + baseTargets + genericHd
         if (targets.isEmpty()) return null
         return labels.firstOrNull { label ->
             val l = label.trim().lowercase()
+            if (l.endsWith(" only")) return@firstOrNull false
             targets.any { target ->
                 l == target || l.startsWith("$target ") ||
                     l.startsWith("$target.") ||
