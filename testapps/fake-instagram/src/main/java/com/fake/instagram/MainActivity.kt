@@ -76,7 +76,7 @@ class MainActivity : Activity() {
         header.addView(statusView)
         mainCol.addView(header)
 
-        val reelHeight = (resources.displayMetrics.heightPixels * 0.90).toInt().coerceAtLeast(1200)
+        val reelHeight = resources.displayMetrics.heightPixels.coerceAtLeast(1400)
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -102,7 +102,7 @@ class MainActivity : Activity() {
             heightPx = reelHeight,
         ))
         scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
-            val threshold = (feed.height - scroll.height - 80).coerceAtLeast(reelHeight / 2)
+            val threshold = (feed.height - scroll.height - 40).coerceAtLeast(reelHeight / 2)
             if (scrollY >= threshold) {
                 FakeInstaState.currentReelId = "REEL_TWO"
                 FakeInstaState.currentReelUrl = "https://www.instagram.com/reel/REEL_TWO/"

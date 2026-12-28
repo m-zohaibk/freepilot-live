@@ -1754,10 +1754,13 @@ object GeminiLiveProtocol {
         val want = label.trim().lowercase().replace(Regex("\\s+"), " ")
         if (want.isEmpty()) return null
         val pool = dedupeElements(elements).filter { it.enabled }
-        pool.firstOrNull { it.label.trim().lowercase() == want }?.let { return it }
-        pool.firstOrNull {
+        pool.filter { it.label.trim().lowercase() == want }
+            .maxByOrNull { it.rect?.let { r -> (r.bottom - r.top).coerceAtLeast(0) } ?: 0 }
+            ?.let { return it }
+        pool.filter {
             it.label.trim().lowercase().startsWith(want) && it.label.length <= want.length + 24
-        }?.let { return it }
+        }.maxByOrNull { it.rect?.let { r -> (r.bottom - r.top).coerceAtLeast(0) } ?: 0 }
+            ?.let { return it }
         val best = bestCandidates(label, pool).firstOrNull() ?: return null
         // Meaningful match only: every meaningful word of the label must
         // be in the target, so "open quiz option" never taps home page.

@@ -6291,5 +6291,22 @@ class GeminiLiveProtocolTest {
                 listOf("HD Only", "Select 1080p HD"),
             ),
         )
+        // Clipped 4px sliver of previous reel's Share button must lose to full-height Share button.
+        val sliverShare = GeminiLiveProtocol.ElementSummary(
+            index = 8, label = "Share", className = "android.widget.Button",
+            editable = false, scrollable = false, viewId = null,
+            rect = GeminiLiveProtocol.IntRect(750, 280, 960, 286),
+            clickable = true, enabled = true,
+        )
+        val fullShare = GeminiLiveProtocol.ElementSummary(
+            index = 14, label = "Share", className = "android.widget.Button",
+            editable = false, scrollable = false, viewId = null,
+            rect = GeminiLiveProtocol.IntRect(750, 2060, 960, 2186),
+            clickable = true, enabled = true,
+        )
+        assertEquals(
+            14,
+            GeminiLiveProtocol.resolveLabel("Share", listOf(sliverShare, fullShare))?.index,
+        )
     }
 }
