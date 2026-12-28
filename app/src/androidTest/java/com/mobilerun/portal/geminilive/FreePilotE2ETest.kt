@@ -1039,8 +1039,20 @@ class FreePilotE2ETest {
             if (!GeminiLiveProtocol.isToolFailureOrBlock(tap)) break
         }
         typed = DebugToolHarness.callTool(
-            service, "type_text", JSONObject().put("text", "Android operating system").put("submit", true),
+            service, "type_text", JSONObject().put("text", "Android operating system").put("submit", false),
         )
+        // Wikipedia mobile shows live suggestions; tap the exact suggestion row.
+        var suggestionTap = ""
+        for (label in listOf("Android operating system", "Android (operating system)")) {
+            suggestionTap = DebugToolHarness.callTool(
+                service, "tap_by_label", JSONObject().put("label", label),
+            )
+            if (!GeminiLiveProtocol.isToolFailureOrBlock(suggestionTap)) break
+            Thread.sleep(800)
+        }
+        if (GeminiLiveProtocol.isToolFailureOrBlock(suggestionTap)) {
+            DebugToolHarness.callTool(service, "press_enter", JSONObject())
+        }
         assertTrue(
             "Wikipedia search must land on Android article (typed=$typed, url=${readFake("com.freepilot.fakeapps.fakestate").getString("wvPageUrl")})",
             waitFor(30_000L) {
