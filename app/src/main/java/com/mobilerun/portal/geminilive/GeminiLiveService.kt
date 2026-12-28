@@ -10891,26 +10891,34 @@ class GeminiLiveService : Service() {
     private fun selectOption(option: String, index: Int): String {
         val wanted = option.trim()
         if (wanted.isEmpty()) return "option khali hai"
-        var target = findByLabel(wanted)
-        if (target == null && index > 0) {
-            GeminiLiveLog.log(
-                "SelectOption: dropdown index $index khol raha hun",
-            )
-            tapElement(index, longPress = false)
-            sleepCancellable(450)
-            target = findByLabel(wanted)
+        fun findFresh(): Pair<SnapshotElement, List<SnapshotElement>>? {
+            val snap = captureSnapshotFresh()
+            val best = GeminiLiveProtocol.findOption(summaries(snap), wanted, 60) ?: return null
+            val el = snap.firstOrNull { it.index == best.index } ?: return null
+            return el to snap
+        }
+        var hit = findFresh()
+        if (hit == null && index > 0) {
+            val snapNow = captureSnapshotFresh()
+            val trigger = snapNow.firstOrNull { it.index == index }
+            if (trigger != null) {
+                GeminiLiveLog.log("SelectOption: dropdown index $index '${trigger.label}' khol raha hun")
+                tapResolvedElement(trigger, snapNow, trigger.label, longPress = false)
+                sleepCancellable(450)
+                hit = findFresh()
+            }
         }
         var scrolls = 0
-        while (target == null && scrolls < 4 && !isTaskCancelled()) {
+        while (hit == null && scrolls < 4 && !isTaskCancelled()) {
             scrollTool("down", -1, "dhundo", allowTargetTap = false)
             sleepCancellable(250)
-            target = findByLabel(wanted)
+            hit = findFresh()
             scrolls++
         }
-        val el = target ?: return "OPTION NAHI MILA: '$wanted' list " +
+        val (el, freshSnap) = hit ?: return "OPTION NAHI MILA: '$wanted' list " +
             "mein nahi dikha. Screen parh kar exact option naam " +
             "dekho, phir select_option dobara call karo."
-        val result = tapElement(el.index, longPress = false)
+        val result = tapResolvedElement(el, freshSnap, wanted, longPress = false)
         if (GeminiLiveProtocol.isToolFailureOrBlock(result)) {
             return "OPTION SELECT FAIL: '$wanted' tap nahi hua: $result"
         }

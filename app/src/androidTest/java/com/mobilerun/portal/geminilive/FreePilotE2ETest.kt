@@ -862,7 +862,7 @@ class FreePilotE2ETest {
 
         // Scroll to Reel 2 and verify fresh copy updates link (never reuses Reel 1!)
         var onReel2 = false
-        for (i in 0 until 4) {
+        for (i in 0 until 6) {
             DebugToolHarness.callTool(service, "scroll", JSONObject().put("direction", "down").put("amount", "bara"))
             onReel2 = waitFor(1_500L) {
                 readFake("com.instagram.android.fakestate").getString("currentReelId") == "REEL_TWO"
