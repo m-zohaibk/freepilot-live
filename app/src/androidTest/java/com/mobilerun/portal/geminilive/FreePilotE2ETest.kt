@@ -1041,18 +1041,25 @@ class FreePilotE2ETest {
         typed = DebugToolHarness.callTool(
             service, "type_text", JSONObject().put("text", "Android operating system").put("submit", false),
         )
-        // Wikipedia mobile shows live suggestions; tap the exact suggestion row.
+        // Wikipedia mobile shows live suggestions. Enter first (IME search action),
+        // then exact suggestion row if still on the search overlay.
+        Thread.sleep(1_500)
+        val enterRes = DebugToolHarness.callTool(service, "press_enter", JSONObject())
+        Thread.sleep(1_500)
         var suggestionTap = ""
-        for (label in listOf("Android operating system", "Android (operating system)")) {
-            suggestionTap = DebugToolHarness.callTool(
-                service, "tap_by_label", JSONObject().put("label", label),
-            )
-            if (!GeminiLiveProtocol.isToolFailureOrBlock(suggestionTap)) break
-            Thread.sleep(800)
+        if (readFake("com.freepilot.fakeapps.fakestate").getString("wvPageUrl").orEmpty()
+                .contains("#/search")
+        ) {
+            for (label in listOf("Android (operating system)", "Android operating system")) {
+                suggestionTap = DebugToolHarness.callTool(
+                    service, "tap_by_label", JSONObject().put("label", label),
+                )
+                if (!GeminiLiveProtocol.isToolFailureOrBlock(suggestionTap)) break
+                Thread.sleep(800)
+            }
         }
-        if (GeminiLiveProtocol.isToolFailureOrBlock(suggestionTap)) {
-            DebugToolHarness.callTool(service, "press_enter", JSONObject())
-        }
+        typed += " enter=$enterRes suggestion=$suggestionTap elements=" +
+            DebugToolHarness.callTool(service, "get_screen_elements", JSONObject()).take(1200)
         assertTrue(
             "Wikipedia search must land on Android article (typed=$typed, url=${readFake("com.freepilot.fakeapps.fakestate").getString("wvPageUrl")})",
             waitFor(30_000L) {
