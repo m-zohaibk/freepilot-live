@@ -63,6 +63,7 @@ jobs:
             :testapps:fake-youtube:assembleDebug \
             :testapps:fake-brave:assembleDebug \
             :testapps:fake-chrome:assembleDebug \
+            :testapps:fake-instagram:assembleDebug \
             :testapps:fake-apps:assembleDebug \
             --no-daemon
 

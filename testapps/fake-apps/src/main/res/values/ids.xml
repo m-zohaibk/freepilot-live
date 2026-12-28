@@ -8,4 +8,5 @@
     <item name="volume_slider" type="id" />
     <item name="turbo_button" type="id" />
     <item name="ime_input" type="id" />
+    <item name="url_bar" type="id" />
 </resources>

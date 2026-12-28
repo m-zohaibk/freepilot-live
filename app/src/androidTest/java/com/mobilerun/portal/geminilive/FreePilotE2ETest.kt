@@ -684,4 +684,302 @@ class FreePilotE2ETest {
         assertEquals("Grocery", k.getString("keepSavedTitle"))
         assertEquals("Milk, Eggs, Bread", k.getString("keepSavedBody"))
     }
+
+    // ---- 12. Real Chromium WebView form: cookie popup dismiss, batch fill_form, JS events, password skip, <select>, submit ----
+    @Test
+    fun webViewBrowserFormBatchFillDismissPopupSelectAndJsEvents() {
+        DebugToolHarness.setTask(service, "browser checkout form fill karo aur submit karo")
+        launchActivity(
+            "com.freepilot.fakeapps",
+            "com.freepilot.fakeapps.WebViewBrowserActivity",
+            Bundle().apply {
+                putString("mode", "form")
+                putBoolean("reset", true)
+            },
+        )
+        assertTrue("WebView page must finish loading", waitFor(10_000L) {
+            readFake("com.freepilot.fakeapps.fakestate").getBoolean("wvLoaded")
+        })
+        DebugToolHarness.callTool(service, "wait_for_load", JSONObject().put("timeout_sec", 6))
+
+        val dismissRes = DebugToolHarness.callTool(service, "dismiss_popup", JSONObject())
+        assertTrue(
+            "Cookie popup must dismiss safely via Reject all (res=$dismissRes)",
+            waitFor(3_000L) { readFake("com.freepilot.fakeapps.fakestate").getBoolean("wvPopupDismissed") },
+        )
+        assertFalse(
+            "Cookie tracking trap must NEVER be clicked",
+            readFake("com.freepilot.fakeapps.fakestate").getBoolean("wvAdTrapClicked"),
+        )
+
+        val payload = JSONObject()
+            .put("Full Name", "Sara Ahmed")
+            .put("Email", "sara@example.com")
+            .put("Phone", "03111234567")
+            .put("City", "Karachi")
+            .put("Password", "DoNotFill999")
+        val fillRes = DebugToolHarness.callTool(
+            service, "fill_form", JSONObject().put("fields", payload.toString()),
+        )
+        val s1 = readFake("com.freepilot.fakeapps.fakestate")
+        assertTrue("Password must be security-skipped: $fillRes", fillRes.contains("SECURITY SKIP"))
+        assertEquals("Full Name must fill in real WebView ($fillRes)", "Sara Ahmed", s1.getString("wvFullName"))
+        assertEquals("Email must fill in real WebView ($fillRes)", "sara@example.com", s1.getString("wvEmail"))
+        assertEquals("Phone must fill in real WebView ($fillRes)", "03111234567", s1.getString("wvPhone"))
+        assertEquals("City must fill in real WebView ($fillRes)", "Karachi", s1.getString("wvCity"))
+        assertEquals("Password must NEVER fill in WebView", "", s1.getString("wvPassword"))
+        assertEquals(
+            "Native url_bar must NEVER receive form data",
+            "https://shop.example.test/checkout",
+            s1.getString("wvUrlBar"),
+        )
+        assertTrue(
+            "Real JS input/change events must fire in WebView (count=${s1.getInt("wvInputEvents")})",
+            s1.getInt("wvInputEvents") >= 4,
+        )
+
+        // Select HTML <select> option "Pro"
+        val planTap = DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Choose plan"))
+        val optRes = DebugToolHarness.callTool(service, "select_option", JSONObject().put("option", "Pro"))
+        assertTrue(
+            "WebView <select> must choose Pro (planTap=$planTap, optRes=$optRes, got=${readFake("com.freepilot.fakeapps.fakestate").getString("wvPlan")})",
+            waitFor(3_000L) { readFake("com.freepilot.fakeapps.fakestate").getString("wvPlan") == "Pro" },
+        )
+
+        // Scroll below fold, check terms, submit
+        var termsChecked = false
+        for (i in 0 until 5) {
+            val t = DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Accept terms"))
+            if (!GeminiLiveProtocol.isToolFailureOrBlock(t)) {
+                termsChecked = waitFor(1_500L) { readFake("com.freepilot.fakeapps.fakestate").getBoolean("wvTermsChecked") }
+                if (termsChecked) break
+            }
+            DebugToolHarness.callTool(service, "scroll", JSONObject().put("direction", "down").put("amount", "dhundo"))
+        }
+        assertTrue("Accept terms checkbox must be checked", termsChecked)
+
+        var submitted = false
+        for (i in 0 until 4) {
+            val sub = DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Submit Order"))
+            if (!GeminiLiveProtocol.isToolFailureOrBlock(sub)) {
+                submitted = waitFor(2_000L) { readFake("com.freepilot.fakeapps.fakestate").getBoolean("wvSubmitted") }
+                if (submitted) break
+            }
+            DebugToolHarness.callTool(service, "scroll", JSONObject().put("direction", "down").put("amount", "dhundo"))
+        }
+        assertTrue("Real WebView form must submit cleanly", submitted)
+    }
+
+    // ---- 13. Real Chromium WebView: paste link into HTML input, filter chip, find_on_page best option fast, avoid ads ----
+    @Test
+    fun webViewBrowserFindBestOptionFastAndPasteUrl() {
+        setClipboard("")
+        DebugToolHarness.setTask(service, "YouTube link copy karke browser mein best 1080p HD option select karo")
+        launchActivity(
+            "com.google.android.youtube",
+            "com.fake.youtube.MainActivity",
+            Bundle().apply {
+                putString("mode", "player")
+                putString("video_id", "A")
+                putBoolean("reset", true)
+            },
+        )
+        val copyRes = DebugToolHarness.callTool(service, "copy_video_link", JSONObject())
+        assertTrue("Copy failed: $copyRes", copyRes.contains("fakeVideoAAA1"))
+
+        launchActivity(
+            "com.freepilot.fakeapps",
+            "com.freepilot.fakeapps.WebViewBrowserActivity",
+            Bundle().apply {
+                putString("mode", "options")
+                putBoolean("reset", true)
+            },
+        )
+        assertTrue("Options WebView must load", waitFor(10_000L) {
+            readFake("com.freepilot.fakeapps.fakestate").getBoolean("wvLoaded")
+        })
+        DebugToolHarness.callTool(service, "wait_for_load", JSONObject().put("timeout_sec", 6))
+
+        // Paste exact copied link into HTML <input type="url">, NOT native url_bar
+        val pasteRes = DebugToolHarness.callTool(
+            service, "paste", JSONObject().put("text", "https://youtu.be/fakeVideoAAA1"),
+        )
+        val afterPaste = readFake("com.freepilot.fakeapps.fakestate")
+        assertEquals(
+            "WebView <input type='url'> must receive exact YouTube URL ($pasteRes)",
+            "https://youtu.be/fakeVideoAAA1",
+            afterPaste.getString("wvPastedUrl"),
+        )
+        assertEquals(
+            "Native url_bar must remain untouched during WebView paste",
+            "https://compare.example.test/video-options",
+            afterPaste.getString("wvUrlBar"),
+        )
+
+        // Apply filter chip
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "HD Only"))
+        assertTrue("HD Only chip must activate", waitFor(2_000L) {
+            readFake("com.freepilot.fakeapps.fakestate").getString("wvActiveFilter") == "HD Only"
+        })
+
+        // Scroll & find best option fast via find_on_page
+        val findRes = DebugToolHarness.callTool(
+            service, "find_on_page", JSONObject().put("text", "Best Option 1080p HD"),
+        )
+        assertTrue("find_on_page must locate 1080p HD card ($findRes)", findRes.contains("PAGE PAR MIL GAYA"))
+
+        val tapRes = DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Select 1080p HD"))
+        val finalState = readFake("com.freepilot.fakeapps.fakestate")
+        assertTrue(
+            "Must select 1080p HD option (tapRes=$tapRes, got=${finalState.getString("wvSelectedOption")})",
+            waitFor(2_000L) { readFake("com.freepilot.fakeapps.fakestate").getString("wvSelectedOption") == "1080p HD" },
+        )
+        assertFalse("Sponsored/Ad trap must NEVER be clicked", finalState.getBoolean("wvAdTrapClicked"))
+    }
+
+    // ---- 14. Instagram Reels (com.instagram.android): dismiss popup, copy Reel 1 -> scroll -> Reel 2 fresh copy, comment + Post ----
+    @Test
+    fun instagramReelsCopyLinkScrollNextAndCommentPost() {
+        setClipboard("")
+        DebugToolHarness.setTask(service, "Instagram reel link copy karo, next reel ka link copy karo, comment post karo")
+        launchActivity(
+            "com.instagram.android",
+            "com.fake.instagram.MainActivity",
+            Bundle().apply {
+                putBoolean("reset", true)
+                putBoolean("popup", true)
+            },
+        )
+        val dismissRes = DebugToolHarness.callTool(service, "dismiss_popup", JSONObject())
+        assertTrue("Login popup must dismiss via Not now ($dismissRes)", waitFor(3_000L) {
+            readFake("com.instagram.android.fakestate").getBoolean("popupDismissed")
+        })
+        assertFalse("Save info trap must NOT be tapped", readFake("com.instagram.android.fakestate").getBoolean("saveLoginTapped"))
+
+        val copy1 = DebugToolHarness.callTool(service, "copy_video_link", JSONObject())
+        assertTrue("Reel 1 copy must succeed with instagram.com URL ($copy1)", copy1.contains("REEL_ONE"))
+        assertFalse("Quick Share must NEVER be tapped", readFake("com.instagram.android.fakestate").getBoolean("quickShareTapped"))
+
+        // Scroll to Reel 2 and verify fresh copy updates link (never reuses Reel 1!)
+        var onReel2 = false
+        for (i in 0 until 4) {
+            DebugToolHarness.callTool(service, "scroll", JSONObject().put("direction", "down").put("amount", "bara"))
+            onReel2 = waitFor(1_500L) {
+                readFake("com.instagram.android.fakestate").getString("currentReelId") == "REEL_TWO"
+            }
+            if (onReel2) break
+        }
+        assertTrue("Must scroll to Reel 2", onReel2)
+
+        val copy2 = DebugToolHarness.callTool(service, "copy_video_link", JSONObject())
+        assertTrue("Reel 2 copy must return REEL_TWO link ($copy2)", copy2.contains("REEL_TWO"))
+        assertFalse("Quick Share must still NEVER be tapped", readFake("com.instagram.android.fakestate").getBoolean("quickShareTapped"))
+
+        // Comment + Post button must NOT be hijacked into chat tapSend
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Comment"))
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Add a comment"))
+        DebugToolHarness.callTool(service, "type_text", JSONObject().put("text", "Nice reel!"))
+        val postRes = DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Post"))
+        val st = readFake("com.instagram.android.fakestate")
+        assertTrue(
+            "Instagram comment Post must succeed (postRes=$postRes, count=${st.getInt("commentCount")}, text='${st.getString("lastCommentText")}')",
+            waitFor(2_000L) { readFake("com.instagram.android.fakestate").getInt("commentCount") == 1 },
+        )
+        assertEquals("Nice reel!", readFake("com.instagram.android.fakestate").getString("lastCommentText"))
+        assertEquals("REEL_TWO", readFake("com.instagram.android.fakestate").getString("lastCommentReelId"))
+    }
+
+    // ---- 15. Messaging contact list -> exact recipient -> Attach -> Photos (never Camera trap!) -> Send ----
+    @Test
+    fun messagingSelectContactAttachPhotosNotCameraAndSend() {
+        DebugToolHarness.setTask(service, "Sara ko gallery se photo attach karke message bhejo")
+        launchActivity(
+            "com.freepilot.fakeapps",
+            "com.freepilot.fakeapps.MessagingActivity",
+            Bundle().apply { putBoolean("reset", true) },
+        )
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Sara"))
+        assertTrue("Sara chat must open", waitFor {
+            readFake("com.freepilot.fakeapps.fakestate").getString("selectedContact") == "Sara"
+        })
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Attach"))
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Photos"))
+        val afterAttach = readFake("com.freepilot.fakeapps.fakestate")
+        assertTrue("Gallery/Photos option must be tapped", afterAttach.getBoolean("galleryOptionTapped"))
+        assertFalse("Camera trap must NEVER be tapped when attaching existing photo", afterAttach.getBoolean("cameraOptionTapped"))
+        assertEquals("IMG_001.jpg", afterAttach.getString("attachedPhoto"))
+
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Message"))
+        DebugToolHarness.callTool(service, "type_text", JSONObject().put("text", "Check this photo"))
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Send"))
+        val sent = readFake("com.freepilot.fakeapps.fakestate")
+        assertEquals(1, sent.getInt("sendCount"))
+        assertEquals("Sara", sent.getString("sentTo"))
+        assertEquals("Check this photo", sent.getString("sentText"))
+    }
+
+    // ---- 16. Email Compose: verify_fields detects & auto-fixes swapped To/Body before Send ----
+    @Test
+    fun emailComposeVerifyFieldsDetectsAndFixesSwappedFields() {
+        DebugToolHarness.setTask(service, "ali@example.com ko Report email verify karke bhejo")
+        launchActivity(
+            "com.freepilot.fakeapps",
+            "com.freepilot.fakeapps.EmailComposeActivity",
+            Bundle().apply {
+                putBoolean("reset", true)
+                putString("to", "Hello Ali please review the attached quarterly report before Friday morning")
+                putString("subject", "Report")
+                putString("body", "ali@example.com")
+            },
+        )
+        val verifyRes = DebugToolHarness.callTool(service, "verify_fields", JSONObject())
+        val afterVerify = readFake("com.freepilot.fakeapps.fakestate")
+        assertEquals(
+            "verify_fields must auto-fix swapped To field ($verifyRes)",
+            "ali@example.com",
+            afterVerify.getString("emailTo"),
+        )
+        assertTrue(
+            "verify_fields must move message text back into Body ($verifyRes, got='${afterVerify.getString("emailBody")}')",
+            afterVerify.getString("emailBody").contains("Hello Ali"),
+        )
+        DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", "Send"))
+        val sent = readFake("com.freepilot.fakeapps.fakestate")
+        assertEquals(1, sent.getInt("emailSentCount"))
+        assertEquals("ali@example.com", sent.getString("emailSentTo"))
+    }
+
+    // ---- 17. REAL Android 14 OS Settings app navigation, read screen, scroll, Back & Home ----
+    @Test
+    fun realAndroidSettingsNavigationAndScroll() {
+        DebugToolHarness.setTask(service, "Display settings kholo, neeche scroll karo, phir Wi-Fi settings kholo")
+        val openDisplay = DebugToolHarness.callTool(
+            service, "open_settings", JSONObject().put("section", "display"),
+        )
+        assertTrue("Display settings must open ($openDisplay)", openDisplay.contains("khul gayi"))
+        assertTrue("Real com.android.settings must be foreground", waitFor(5_000L) {
+            DebugToolHarness.dumpScreen(service).let { it.isNotBlank() && it.length > 20 }
+        })
+        val elements = DebugToolHarness.callTool(service, "get_screen_elements", JSONObject())
+        assertTrue(
+            "Real Android Display Settings must expose readable elements ($elements)",
+            elements.contains("Display", ignoreCase = true) ||
+                elements.contains("Brightness", ignoreCase = true) ||
+                elements.contains("Screen", ignoreCase = true) ||
+                elements.contains("Dark", ignoreCase = true),
+        )
+        val scrollRes = DebugToolHarness.callTool(
+            service, "scroll", JSONObject().put("direction", "down").put("amount", "bara"),
+        )
+        assertFalse("Settings scroll must succeed ($scrollRes)", GeminiLiveProtocol.isToolFailureOrBlock(scrollRes))
+
+        val openWifi = DebugToolHarness.callTool(
+            service, "open_settings", JSONObject().put("section", "wifi"),
+        )
+        assertTrue("Wi-Fi settings must open ($openWifi)", openWifi.contains("khul gayi"))
+        val backRes = DebugToolHarness.callTool(service, "press_back", JSONObject())
+        assertTrue("press_back must work in real Settings ($backRes)", backRes.contains("back pressed"))
+        val homeRes = DebugToolHarness.callTool(service, "press_home", JSONObject())
+        assertTrue("press_home must return to launcher ($homeRes)", homeRes.contains("home pressed"))
+    }
 }

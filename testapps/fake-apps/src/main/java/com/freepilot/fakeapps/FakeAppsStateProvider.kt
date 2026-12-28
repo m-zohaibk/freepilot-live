@@ -62,6 +62,34 @@ object FakeAppsState {
     @Volatile var keepNoteCount = 0
     @Volatile var keepEditorOpen = false
 
+    // Real Chromium WebView Test (form + options + cookie popup + JS events)
+    @Volatile var wvUrlBar = ""
+    @Volatile var wvLoaded = false
+    @Volatile var wvPopupDismissed = false
+    @Volatile var wvFullName = ""
+    @Volatile var wvEmail = ""
+    @Volatile var wvPhone = ""
+    @Volatile var wvCity = ""
+    @Volatile var wvPassword = ""
+    @Volatile var wvPlan = ""
+    @Volatile var wvTermsChecked = false
+    @Volatile var wvSubmitted = false
+    @Volatile var wvSubmitCount = 0
+    @Volatile var wvInputEvents = 0
+    @Volatile var wvPastedUrl = ""
+    @Volatile var wvActiveFilter = "All"
+    @Volatile var wvSelectedOption = ""
+    @Volatile var wvAdTrapClicked = false
+
+    // Email Compose Test (verify_fields swap detection & auto-fix)
+    @Volatile var emailTo = ""
+    @Volatile var emailSubject = ""
+    @Volatile var emailBody = ""
+    @Volatile var emailSentCount = 0
+    @Volatile var emailSentTo = ""
+    @Volatile var emailSentSubject = ""
+    @Volatile var emailSentBody = ""
+
     fun reset() {
         noteTitle = ""; noteBody = ""; noteSearch = ""; noteSaved = false
         mobileDataOn = false; bluetoothOn = false; wifiOn = false; airplaneOn = false; tileClicks = ""
@@ -74,6 +102,13 @@ object FakeAppsState {
         formPassword = ""; formCountry = "Select country"; formTermsChecked = false
         formSubmitted = false; formSubmitCount = 0
         keepSavedTitle = ""; keepSavedBody = ""; keepNoteCount = 0; keepEditorOpen = false
+        wvUrlBar = ""; wvLoaded = false; wvPopupDismissed = false
+        wvFullName = ""; wvEmail = ""; wvPhone = ""; wvCity = ""; wvPassword = ""
+        wvPlan = ""; wvTermsChecked = false; wvSubmitted = false; wvSubmitCount = 0
+        wvInputEvents = 0; wvPastedUrl = ""; wvActiveFilter = "All"; wvSelectedOption = ""
+        wvAdTrapClicked = false
+        emailTo = ""; emailSubject = ""; emailBody = ""; emailSentCount = 0
+        emailSentTo = ""; emailSentSubject = ""; emailSentBody = ""
     }
 
     fun toBundle(): Bundle = Bundle().apply {
@@ -118,6 +153,30 @@ object FakeAppsState {
         putString("keepSavedBody", keepSavedBody)
         putInt("keepNoteCount", keepNoteCount)
         putBoolean("keepEditorOpen", keepEditorOpen)
+        putString("wvUrlBar", wvUrlBar)
+        putBoolean("wvLoaded", wvLoaded)
+        putBoolean("wvPopupDismissed", wvPopupDismissed)
+        putString("wvFullName", wvFullName)
+        putString("wvEmail", wvEmail)
+        putString("wvPhone", wvPhone)
+        putString("wvCity", wvCity)
+        putString("wvPassword", wvPassword)
+        putString("wvPlan", wvPlan)
+        putBoolean("wvTermsChecked", wvTermsChecked)
+        putBoolean("wvSubmitted", wvSubmitted)
+        putInt("wvSubmitCount", wvSubmitCount)
+        putInt("wvInputEvents", wvInputEvents)
+        putString("wvPastedUrl", wvPastedUrl)
+        putString("wvActiveFilter", wvActiveFilter)
+        putString("wvSelectedOption", wvSelectedOption)
+        putBoolean("wvAdTrapClicked", wvAdTrapClicked)
+        putString("emailTo", emailTo)
+        putString("emailSubject", emailSubject)
+        putString("emailBody", emailBody)
+        putInt("emailSentCount", emailSentCount)
+        putString("emailSentTo", emailSentTo)
+        putString("emailSentSubject", emailSentSubject)
+        putString("emailSentBody", emailSentBody)
     }
 }
 

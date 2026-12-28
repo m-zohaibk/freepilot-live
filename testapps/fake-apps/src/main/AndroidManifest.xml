@@ -19,6 +19,8 @@
         <activity android:name=".KeyboardTestActivity" android:exported="true" android:label="KeyboardTest" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".FormTestActivity" android:exported="true" android:label="WebFormTest" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".KeepNotesActivity" android:exported="true" android:label="Keep Notes" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".WebViewBrowserActivity" android:exported="true" android:label="WebViewBrowser" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".EmailComposeActivity" android:exported="true" android:label="EmailCompose" android:windowSoftInputMode="adjustResize" />
         <provider
             android:name=".FakeAppsStateProvider"
             android:authorities="com.freepilot.fakeapps.fakestate"
