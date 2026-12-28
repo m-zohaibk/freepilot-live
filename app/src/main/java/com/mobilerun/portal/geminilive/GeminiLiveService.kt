@@ -6081,6 +6081,7 @@ class GeminiLiveService : Service() {
                     msSinceSearchSubmit =
                         System.currentTimeMillis() - lastEnterAtMs,
                     keyboardOpen = isSoftKeyboardOpen(),
+                    currentPackage = currentPackage(),
                 )
                     ?: if (GestureController.performGlobalAction(
                             AccessibilityService.GLOBAL_ACTION_BACK,
@@ -8554,7 +8555,7 @@ class GeminiLiveService : Service() {
     /** Screen ke editable fields purpose ke sath parho. */
     private fun emailFieldNodes(): List<Pair<
         GeminiLiveProtocol.EmailFieldSnapshot, AccessibilityNodeInfo,
-        >> = captureSnapshot()
+        >> = captureSnapshotFresh()
         .filter { it.node.nodeInfo.isEditable }
         .map { el ->
             val n = el.node.nodeInfo
@@ -9193,7 +9194,7 @@ class GeminiLiveService : Service() {
             val fieldTexts = fieldPairs.map { it.first.text } + snapshot
                 .filter { it.node.nodeInfo.isEditable }
                 .map { it.label }
-            val previewLabels = snapshot.flatMap { el ->
+            val previewLabels = allElementTexts() + snapshot.flatMap { el ->
                 val vid = el.node.nodeInfo.viewIdResourceName.orEmpty()
                 if (vid.isBlank()) listOf(el.label) else listOf(el.label, vid)
             }
@@ -9995,9 +9996,20 @@ class GeminiLiveService : Service() {
         // na mile to paste roko (URL bar wala ghalat paste nahi).
         val pasteIsLink = effectiveText.contains("http") ||
             (effectiveText.isBlank() && taskLink.isNotBlank())
-        if (pasteIsLink && GeminiLiveProtocol.isBrowserPackage(
-                currentPackage(),
-            ) && !taskInstruction.lowercase().contains("address bar")
+        val screenHasUrlBar = pasteIsLink && captureSnapshotFresh().any {
+            val n = it.node.nodeInfo
+            n.isEditable && GeminiLiveProtocol.isBrowserUrlBar(
+                listOfNotNull(
+                    it.label, n.text?.toString(), n.hintText?.toString(),
+                ).joinToString(" "),
+                n.viewIdResourceName,
+            )
+        }
+        val isBrowserOrWebShell = GeminiLiveProtocol.isBrowserPackage(currentPackage()) ||
+            screenHasUrlBar
+        if (pasteIsLink && isBrowserOrWebShell &&
+            !taskInstruction.lowercase().contains("address bar") &&
+            !taskInstruction.lowercase().contains("url bar")
         ) {
             var pageEl: SnapshotElement? = null
             repeat(3) { attempt ->
@@ -10079,7 +10091,7 @@ class GeminiLiveService : Service() {
             }
         }
         val target = node ?: return "paste fail: koi input field nahi mila"
-        if (pasteIsLink && GeminiLiveProtocol.isBrowserPackage(currentPackage()) &&
+        if (pasteIsLink && isBrowserOrWebShell &&
             !taskInstruction.lowercase().contains("address bar") &&
             !taskInstruction.lowercase().contains("url bar") &&
             GeminiLiveProtocol.isBrowserUrlBar(
@@ -10920,27 +10932,37 @@ class GeminiLiveService : Service() {
             }
     }
 
-    /** Page par text dhundo chhote dhundo scroll steps mein. */
+    /** Page par text dhundo chhote dhundo scroll steps mein (clickable + plain text). */
     private fun findOnPage(text: String): String {
         val wanted = text.trim()
         if (wanted.isEmpty()) return "text khali hai"
-        var target = findByLabel(wanted)
+        fun locate(): Pair<Int, String>? {
+            val fresh = captureSnapshotFresh()
+            GeminiLiveProtocol.findOption(summaries(fresh), wanted, 60)?.let {
+                return it.index to it.label
+            }
+            val plain = allNodesForFormLabels()
+            GeminiLiveProtocol.findOption(plain, wanted, 60)?.let {
+                return it.index to it.label
+            }
+            return null
+        }
+        var hit = locate()
         var scrolls = 0
-        while (target == null && scrolls < 6 && !isTaskCancelled()) {
+        while (hit == null && scrolls < 6 && !isTaskCancelled()) {
             scrollTool("down", -1, "dhundo")
             sleepCancellable(250)
-            target = findByLabel(wanted)
+            hit = locate()
             scrolls++
         }
-        val el = target ?: return "PAGE PAR NAHI MILA: '$wanted' " +
+        val (idx, label) = hit ?: return "PAGE PAR NAHI MILA: '$wanted' " +
             "$scrolls scroll ke baad bhi nahi dikha. browser_menu" +
             "(find_in_page) try karo ya desktop_site on karke dekho."
         GeminiLiveLog.log(
-            "FindOnPage: '$wanted' index ${el.index} " +
-                "scrolls=$scrolls",
+            "FindOnPage: '$wanted' index $idx scrolls=$scrolls",
         )
-        return "PAGE PAR MIL GAYA: '${el.label.take(60)}' index " +
-            "${el.index} par hai ($scrolls scroll lage). Ab wahi " +
+        return "PAGE PAR MIL GAYA: '${label.take(60)}' index " +
+            "$idx par hai ($scrolls scroll lage). Ab wahi " +
             "tap/parho jo kaam hai."
     }
 
@@ -14131,7 +14153,7 @@ class GeminiLiveService : Service() {
      */
     private fun currentCopyFingerprint(): String =
         GeminiLiveProtocol.copyScreenFingerprint(
-            captureSnapshotFresh().map { it.label },
+            allElementTexts() + captureSnapshotFresh().map { it.label },
         )
 
     /** Wahi video is task mein verified copy ho chuka hai? */

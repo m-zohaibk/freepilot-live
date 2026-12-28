@@ -6213,4 +6213,60 @@ class GeminiLiveProtocolTest {
             GeminiLiveProtocol.chooseBrowserForSite(
                 listOf("com.android.chrome"), "site kholo"))
     }
+
+    @Test
+    fun emulatorRound2Regressions() {
+        // "display" must NOT substring-match "play" and block Back in Settings.
+        assertEquals(
+            null,
+            GeminiLiveProtocol.pressBackBlock(
+                "Display settings kholo, neeche scroll karo, phir Wi-Fi settings kholo",
+                listOf("Navigate up", "Loading…"),
+                msSinceSearchSubmit = 999_999L,
+                keyboardOpen = false,
+                currentPackage = "com.android.settings",
+            ),
+        )
+        // Real play/search tasks on YouTube still protect results.
+        assertTrue(
+            GeminiLiveProtocol.pressBackBlock(
+                "YouTube par gaana play karo",
+                listOf("Video 1"),
+                msSinceSearchSubmit = 10_000L,
+                keyboardOpen = false,
+                currentPackage = "com.google.android.youtube",
+            ) != null,
+        )
+        // GDPR/cookie banner "Reject all" dismisses safely while "Accept tracking" stays ignored.
+        val reject = GeminiLiveProtocol.PopupCandidate(
+            7, "Reject all", null, GeminiLiveProtocol.IntRect(40, 480, 260, 560),
+            clickable = true, editable = false,
+        )
+        val accept = GeminiLiveProtocol.PopupCandidate(
+            8, "Accept tracking", null, GeminiLiveProtocol.IntRect(280, 480, 540, 560),
+            clickable = true, editable = false,
+        )
+        assertEquals(
+            7,
+            GeminiLiveProtocol.pickPopupCandidate(listOf(accept, reject), 1080, 2400)?.index,
+        )
+        // Long text accidentally pasted into hint="To" still classifies as FieldPurpose.TO.
+        assertEquals(
+            GeminiLiveProtocol.FieldPurpose.TO,
+            GeminiLiveProtocol.classifyField(
+                label = "Hello Ali please review the attached quarterly report before Friday morning",
+                hint = "To",
+                viewId = null,
+                inputType = 0,
+            ),
+        )
+        // Universal social chrome buttons excluded so Reel 1 and Reel 2 get distinct fingerprints.
+        val fp1 = GeminiLiveProtocol.copyScreenFingerprint(
+            listOf("Like", "Comment", "Save", "Share", "@travel_pk • Sunset", "https://www.instagram.com/reel/REEL_ONE/"),
+        )
+        val fp2 = GeminiLiveProtocol.copyScreenFingerprint(
+            listOf("Like", "Comment", "Save", "Share", "@chef_ali • Biryani", "https://www.instagram.com/reel/REEL_TWO/"),
+        )
+        assertTrue(!GeminiLiveProtocol.copyFingerprintMatches(fp1, fp2))
+    }
 }

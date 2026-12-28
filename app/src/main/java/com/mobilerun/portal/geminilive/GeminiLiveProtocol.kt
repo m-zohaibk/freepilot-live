@@ -3199,11 +3199,16 @@ object GeminiLiveProtocol {
         viewId: String?,
         inputType: Int = 0,
     ): FieldPurpose {
+        val hintNorm = hint?.trim()?.lowercase()?.replace('_', ' ')?.replace('-', ' ')?.trimEnd(':').orEmpty()
+        val idNorm = viewId?.lowercase()?.substringAfterLast(':')?.substringAfterLast('/').orEmpty()
         val hay = listOf(label, hint, viewId).joinToString(" ")
             .lowercase().replace('_', ' ').replace('-', ' ')
         val variation = inputType and 0x00000ff0
         return when {
-            variation == 0x20 || hay.contains("recipient") ||
+            variation == 0x20 ||
+                hintNorm in setOf("to", "recipient", "recipients", "email address", "e mail", "to email") ||
+                idNorm in setOf("to", "to_field", "recipient", "recipients", "email_to") ||
+                hay.contains("recipient") ||
                 hay.trim() == "to" || hay.trim() == "to:" ||
                 (Regex("""\bto\b""").containsMatchIn(hay) &&
                     (hay.contains("mail") || hay.contains("recipient") ||
@@ -4067,8 +4072,11 @@ object GeminiLiveProtocol {
                 it.length >= 3 && it !in setOf(
                     "share", "copy", "copy link", "quick share",
                     "link copied", "copied", "download", "save",
+                    "like", "comment", "comments", "follow", "following",
+                    "repost", "bookmark", "more", "reels", "home",
+                    "search", "profile",
                 )
-            }.distinct().take(14).joinToString("|")
+            }.distinct().take(24).joinToString("|")
 
     fun copyFingerprintMatches(a: String, b: String): Boolean {
         if (a.isBlank() || b.isBlank()) return false
@@ -4609,11 +4617,14 @@ object GeminiLiveProtocol {
             "no, thanks", "not now", "maybe later", "later", "don't allow",
             "dont allow", "do not allow", "no", "x", "✕", "✖", "×",
             "close ad", "skip video",
+            "reject all", "reject", "decline", "decline all",
+            "only necessary", "essential only",
         )
         val isDismissText = exactDismiss ||
             Regex("""\b(skip|close|dismiss)\b""").containsMatchIn(label) ||
             label.contains("no thanks") || label.contains("not now") ||
-            label.contains("don't allow") || label.contains("do not allow")
+            label.contains("don't allow") || label.contains("do not allow") ||
+            label.contains("reject all") || label.contains("decline all")
         // Trap words disqualify unless the element is an exact short dismiss label.
         if (POPUP_TRAP_WORDS.any { hay.contains(it) } && !exactDismiss) {
             return null
@@ -4624,7 +4635,11 @@ object GeminiLiveProtocol {
         var score = when {
             label in setOf("skip", "skip ad", "skip ads", "skip video") -> 120
             label in setOf("close", "close ad", "dismiss") -> 115
-            label in setOf("no thanks", "no, thanks", "not now") -> 110
+            label in setOf(
+                "no thanks", "no, thanks", "not now",
+                "reject all", "reject", "decline", "decline all",
+                "only necessary", "essential only",
+            ) -> 110
             label in setOf("don't allow", "dont allow", "do not allow") -> 110
             label in setOf("x", "✕", "✖", "×") -> 105
             label in setOf("maybe later", "later", "no") -> 90
@@ -7727,17 +7742,19 @@ object GeminiLiveProtocol {
         labels: List<String>,
         msSinceSearchSubmit: Long = Long.MAX_VALUE,
         keyboardOpen: Boolean = false,
+        currentPackage: String? = null,
     ): String? {
         // Submit ke foran baad IME window animation mein rehta hai
         // lekin keyboard asal mein band ho chuka hota hai; us waqt
         // back app ko lagta hai. Is liye pehle 2.5s keyboard khula
         // dikhe tab bhi back roka, code khud keyboard band karega.
         if (keyboardOpen && msSinceSearchSubmit > 2_500L) return null
+        val pkg = currentPackage?.lowercase().orEmpty()
+        if (pkg.contains("android.settings") && msSinceSearchSubmit > 2_500L) return null
         val t = task.lowercase()
-        val searchTask = listOf(
-            "play", "chalao", "sunao", "search", "dhoond", "dhundo",
-            "talash", "find", "lagao", "laga do",
-        ).any { t.contains(it) } && !t.contains("download")
+        val searchTask = Regex(
+            """\b(play|chalao|sunao|search|dhoond|dhundo|talash|find|lagao|laga do)\b""",
+        ).containsMatchIn(t) && !t.contains("download")
         val recentSearch = msSinceSearchSubmit in 0..30_000L
         if (!searchTask && !recentSearch) return null
         val legit = labels.any {
