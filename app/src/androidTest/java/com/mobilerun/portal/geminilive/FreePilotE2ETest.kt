@@ -982,4 +982,71 @@ class FreePilotE2ETest {
         val homeRes = DebugToolHarness.callTool(service, "press_home", JSONObject())
         assertTrue("press_home must return to launcher ($homeRes)", homeRes.contains("home pressed"))
     }
+
+    // ---- 18. LIVE website, DESKTOP mode: real https page opens, desktop UA, readable elements ----
+    @Test
+    fun liveWebsiteDesktopModeOpensAndReads() {
+        DebugToolHarness.setTask(service, "browser mein example.com desktop mode mein kholo")
+        launchActivity(
+            "com.freepilot.fakeapps",
+            "com.freepilot.fakeapps.WebViewBrowserActivity",
+            Bundle().apply {
+                putString("mode", "live")
+                putString("url", "https://example.com/")
+                putString("ua_mode", "desktop")
+                putBoolean("reset", true)
+            },
+        )
+        assertTrue("Live desktop page must finish loading", waitFor(30_000L) {
+            readFake("com.freepilot.fakeapps.fakestate").getBoolean("wvLoaded")
+        })
+        val st = readFake("com.freepilot.fakeapps.fakestate")
+        assertTrue("Desktop UA expected, got ${st.getString("wvUserAgent")}",
+            st.getString("wvUserAgent").orEmpty().contains("X11; Linux"))
+        assertFalse("Desktop UA must not claim Mobile",
+            st.getString("wvUserAgent").orEmpty().contains("Mobile"))
+        DebugToolHarness.callTool(service, "wait_for_load", JSONObject().put("timeout_sec", 8))
+        val elements = DebugToolHarness.callTool(service, "get_screen_elements", JSONObject())
+        assertTrue("Live page text must be readable ($elements)",
+            elements.contains("Example Domain", ignoreCase = true))
+    }
+
+    // ---- 19. LIVE website, MOBILE/Android mode: real Wikipedia search form ----
+    @Test
+    fun liveWebsiteMobileModeSearchForm() {
+        DebugToolHarness.setTask(service, "browser mein Wikipedia par Android search karo")
+        launchActivity(
+            "com.freepilot.fakeapps",
+            "com.freepilot.fakeapps.WebViewBrowserActivity",
+            Bundle().apply {
+                putString("mode", "live")
+                putString("url", "https://en.m.wikipedia.org/wiki/Main_Page")
+                putString("ua_mode", "mobile")
+                putBoolean("reset", true)
+            },
+        )
+        assertTrue("Live mobile page must finish loading", waitFor(30_000L) {
+            readFake("com.freepilot.fakeapps.fakestate").getBoolean("wvLoaded")
+        })
+        val st = readFake("com.freepilot.fakeapps.fakestate")
+        assertTrue("Mobile UA expected, got ${st.getString("wvUserAgent")}",
+            st.getString("wvUserAgent").orEmpty().contains("Android"))
+        DebugToolHarness.callTool(service, "wait_for_load", JSONObject().put("timeout_sec", 8))
+        // Tap the search affordance/field, type exact query, submit once.
+        var typed = ""
+        for (label in listOf("Search Wikipedia", "Search", "Search Wikipedia…")) {
+            val tap = DebugToolHarness.callTool(service, "tap_by_label", JSONObject().put("label", label))
+            if (!GeminiLiveProtocol.isToolFailureOrBlock(tap)) break
+        }
+        typed = DebugToolHarness.callTool(
+            service, "type_text", JSONObject().put("text", "Android operating system").put("submit", true),
+        )
+        assertTrue(
+            "Wikipedia search must land on Android article (typed=$typed, url=${readFake("com.freepilot.fakeapps.fakestate").getString("wvPageUrl")})",
+            waitFor(30_000L) {
+                val u = readFake("com.freepilot.fakeapps.fakestate").getString("wvPageUrl").orEmpty()
+                u.contains("Android", ignoreCase = true) && !u.contains("Main_Page")
+            },
+        )
+    }
 }

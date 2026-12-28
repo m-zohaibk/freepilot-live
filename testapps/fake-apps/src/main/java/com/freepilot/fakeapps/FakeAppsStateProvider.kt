@@ -80,6 +80,9 @@ object FakeAppsState {
     @Volatile var wvActiveFilter = "All"
     @Volatile var wvSelectedOption = ""
     @Volatile var wvAdTrapClicked = false
+    @Volatile var wvPageUrl = ""
+    @Volatile var wvPageTitle = ""
+    @Volatile var wvUserAgent = ""
 
     // Email Compose Test (verify_fields swap detection & auto-fix)
     @Volatile var emailTo = ""
@@ -106,7 +109,7 @@ object FakeAppsState {
         wvFullName = ""; wvEmail = ""; wvPhone = ""; wvCity = ""; wvPassword = ""
         wvPlan = ""; wvTermsChecked = false; wvSubmitted = false; wvSubmitCount = 0
         wvInputEvents = 0; wvPastedUrl = ""; wvActiveFilter = "All"; wvSelectedOption = ""
-        wvAdTrapClicked = false
+        wvAdTrapClicked = false; wvPageUrl = ""; wvPageTitle = ""; wvUserAgent = ""
         emailTo = ""; emailSubject = ""; emailBody = ""; emailSentCount = 0
         emailSentTo = ""; emailSentSubject = ""; emailSentBody = ""
     }
@@ -170,6 +173,9 @@ object FakeAppsState {
         putString("wvActiveFilter", wvActiveFilter)
         putString("wvSelectedOption", wvSelectedOption)
         putBoolean("wvAdTrapClicked", wvAdTrapClicked)
+        putString("wvPageUrl", wvPageUrl)
+        putString("wvPageTitle", wvPageTitle)
+        putString("wvUserAgent", wvUserAgent)
         putString("emailTo", emailTo)
         putString("emailSubject", emailSubject)
         putString("emailBody", emailBody)

@@ -29,7 +29,11 @@ class WebViewBrowserActivity : Activity() {
         super.onCreate(savedInstanceState)
         if (intent?.getBooleanExtra("reset", false) == true) FakeAppsState.reset()
         val mode = intent?.getStringExtra("mode") ?: "form"
-        val initialUrl = if (mode == "options") {
+        val liveUrl = intent?.getStringExtra("url").orEmpty()
+        val uaMode = intent?.getStringExtra("ua_mode") ?: "mobile"
+        val initialUrl = if (mode == "live" && liveUrl.isNotBlank()) {
+            liveUrl
+        } else if (mode == "options") {
             "https://compare.example.test/video-options"
         } else {
             "https://shop.example.test/checkout"
@@ -73,12 +77,30 @@ class WebViewBrowserActivity : Activity() {
             )
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            if (uaMode == "desktop") {
+                settings.userAgentString =
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
+            }
+            FakeAppsState.wvUserAgent = settings.userAgentString.orEmpty()
             webChromeClient = WebChromeClient()
-            webViewClient = WebViewClient()
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    FakeAppsState.wvPageUrl = url.orEmpty()
+                    FakeAppsState.wvPageTitle = view?.title.orEmpty()
+                    if (mode == "live") FakeAppsState.wvLoaded = true
+                }
+            }
             addJavascriptInterface(Bridge(), "FPState")
         }
-        val html = if (mode == "options") optionsHtml() else formHtml()
-        webView.loadDataWithBaseURL(initialUrl, html, "text/html", "UTF-8", null)
+        if (mode == "live") {
+            webView.loadUrl(initialUrl)
+        } else {
+            val html = if (mode == "options") optionsHtml() else formHtml()
+            webView.loadDataWithBaseURL(initialUrl, html, "text/html", "UTF-8", null)
+        }
         root.addView(webView)
         setContentView(root)
     }
