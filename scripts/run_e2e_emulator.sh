@@ -60,24 +60,36 @@ LOGCAT_PID=$!
 
 echo "=== Running FreePilotE2ETest ==="
 set +e
-timeout 660 adb shell am instrument -w -r \
+timeout -k 15 840 adb shell am instrument -w -r \
   -e class com.mobilerun.portal.geminilive.FreePilotE2ETest \
   com.zohaib.freepilotlive.test/androidx.test.runner.AndroidJUnitRunner \
   | tee artifacts/device/instrumentation.txt
 INSTR_RC=$?
-set -e
+# Never re-enable set -e here: when instrumentation crashes/hangs there is no
+# summary line, grep exits 1, and set -e would kill the script before the
+# summary annotation below is emitted (that hid the real failure twice).
+set +e
 
 echo "=== Instrumentation summary (failure visibility) ==="
+echo "instrumentation_rc=$INSTR_RC"
 grep -E "FAILURES!!!|OK \(|Tests run|Time:" artifacts/device/instrumentation.txt || true
 grep -B2 -A12 -E "^[0-9]+\) |AssertionError|FAILURE" artifacts/device/instrumentation.txt | head -120 || true
-FAIL_SUMMARY="$(grep -E "FAILURES!!!|OK \(|Tests run" artifacts/device/instrumentation.txt | head -3 | tr '\n' ' ')"
-FAIL_DETAIL="$(grep -A6 -E "^[0-9]+\) |AssertionError" artifacts/device/instrumentation.txt | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
-echo "::error title=E2E summary::${FAIL_SUMMARY} ${FAIL_DETAIL:0:3000}"
+FAIL_SUMMARY="$(grep -E "FAILURES!!!|OK \(|Tests run" artifacts/device/instrumentation.txt 2>/dev/null | head -3 | tr '\n' ' ' || true)"
+if [ -z "$FAIL_SUMMARY" ]; then
+  FAIL_SUMMARY="NO SUMMARY LINE (rc=$INSTR_RC, crash/hang/timeout) last tests: $(grep -E 'INSTRUMENTATION_STATUS: test=' artifacts/device/instrumentation.txt 2>/dev/null | tail -3 | tr '\n' ' ' || true)"
+fi
+FAIL_DETAIL="$(grep -A6 -E "^[0-9]+\) |AssertionError" artifacts/device/instrumentation.txt 2>/dev/null | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' || true)"
+if [ -z "$FAIL_DETAIL" ]; then
+  FAIL_DETAIL="$(tail -40 artifacts/device/instrumentation.txt 2>/dev/null | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' || true)"
+fi
+echo "::error title=E2E summary::rc=$INSTR_RC ${FAIL_SUMMARY} ${FAIL_DETAIL:0:3000}"
 {
-  echo "## E2E instrumentation"
+  echo "## E2E instrumentation (rc=$INSTR_RC)"
   echo '```'
-  grep -E "FAILURES!!!|OK \(|Tests run|Time:" artifacts/device/instrumentation.txt || true
+  grep -E "FAILURES!!!|OK \(|Tests run|Time:" artifacts/device/instrumentation.txt || echo "NO SUMMARY LINE"
   grep -B2 -A12 -E "^[0-9]+\) |AssertionError|FAILURE" artifacts/device/instrumentation.txt | head -120 || true
+  echo "--- tail ---"
+  tail -60 artifacts/device/instrumentation.txt || true
   echo '```'
 } >> "${GITHUB_STEP_SUMMARY:-/dev/null}" || true
 
