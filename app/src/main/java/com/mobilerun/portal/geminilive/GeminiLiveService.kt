@@ -5406,6 +5406,11 @@ class GeminiLiveService : Service() {
                     return copyLinkFromSheet(clipboardTextOrOverlayNow(), currentPackage())
                 }
                 if (GeminiLiveProtocol.isCopyLinkLabel(qsLabel)) {
+                    // Manual copy ki identity isi screen ki hai:
+                    // capture verified fingerprint yahi set karega,
+                    // purani video ka fingerprint nahi bachega.
+                    copyPendingFingerprint = currentCopyFingerprint()
+                    copyPendingEpoch = taskEpoch.get()
                     // Verified link lock: browser/downloader par
                     // jaane ke baad fingerprint badal jata hai,
                     // phir bhi manual Copy (naam/title menu) tap

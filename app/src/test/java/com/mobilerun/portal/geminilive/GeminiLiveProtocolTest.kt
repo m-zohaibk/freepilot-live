@@ -6208,6 +6208,14 @@ class GeminiLiveProtocolTest {
         assertFalse(GeminiLiveProtocol.fingerprintSharesTitle(
             "balo batiyan official song|channel name",
             "share video|dusra gaana official|copy"))
+        // Sheet fingerprint title se wahi video pehchanta hai,
+        // dusri video se match nahi karta.
+        assertTrue(GeminiLiveProtocol.copyFingerprintMatches(
+            "video b kesariya official|share video|copy",
+            "video b kesariya official|channel name|ready"))
+        assertFalse(GeminiLiveProtocol.copyFingerprintMatches(
+            "video b kesariya official|share video|copy",
+            "video a dil ibadat official|channel name|ready"))
         // Wahi download hukum dobara + purana verified link =
         // naya kaam. Transcript extension naya kaam nahi.
         assertTrue(GeminiLiveProtocol.repeatLinkRequestIsNewTask(

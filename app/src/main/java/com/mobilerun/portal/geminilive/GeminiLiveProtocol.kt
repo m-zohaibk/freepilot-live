@@ -4096,7 +4096,13 @@ object GeminiLiveProtocol {
         if (a.isBlank() || b.isBlank()) return false
         val sa = a.split("|").toSet()
         val sb = b.split("|").toSet()
-        return sa.isNotEmpty() && sa == sb
+        // Exact set ya wahi video title: share sheet khulne par
+        // labels badal jate hain, title wahi rehta hai. Sirf
+        // exact set par manual copy ke baad verified fingerprint
+        // purani video ka reh jata tha aur agli video par purana
+        // link repeat-block se wapas aa jata tha.
+        return (sa.isNotEmpty() && sa == sb) ||
+            fingerprintSharesTitle(a, b)
     }
 
     /** Verified copy dobara rokna hai? User khud dobara bole to nahi. */
