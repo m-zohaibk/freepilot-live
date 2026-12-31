@@ -60,7 +60,7 @@ LOGCAT_PID=$!
 
 echo "=== Running FreePilotE2ETest ==="
 set +e
-adb shell am instrument -w -r \
+timeout 660 adb shell am instrument -w -r \
   -e class com.mobilerun.portal.geminilive.FreePilotE2ETest \
   com.zohaib.freepilotlive.test/androidx.test.runner.AndroidJUnitRunner \
   | tee artifacts/device/instrumentation.txt
