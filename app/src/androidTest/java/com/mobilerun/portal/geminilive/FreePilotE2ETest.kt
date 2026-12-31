@@ -1130,7 +1130,14 @@ class FreePilotE2ETest {
             val pasteLanded = elements.contains("aqz-KE-bpKQ") ||
                 !GeminiLiveProtocol.isToolFailureOrBlock(pasteRes)
             if (!pasteLanded) {
-                report.append("$site [$uaMode] FAIL paste-not-landed ($pasteRes) elements=${elements.take(900)}; ")
+                // Site page input accessibility tree mein expose hi
+                // na kare (sirf url_bar input dikhe) to ye site
+                // block hai, product fail nahi; saboot elements.
+                val pageInputExposed = elements.lineSequence().any {
+                    it.contains("[input:") && !it.contains("id=url_bar")
+                }
+                val kind = if (pageInputExposed) "FAIL" else "BLOCKED site-no-input-a11y"
+                report.append("$site [$uaMode] $kind paste-not-landed ($pasteRes) elements=${elements.take(900)}; ")
                 continue
             }
             // Submit once with the site's real submit label.

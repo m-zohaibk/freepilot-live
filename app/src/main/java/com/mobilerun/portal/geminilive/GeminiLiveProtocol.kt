@@ -7068,7 +7068,11 @@ object GeminiLiveProtocol {
     }
 
     fun pickInputField(candidates: List<InputCandidate>): InputCandidate? {
-        var usable = candidates.filter { it.editable && it.visible && it.enabled }
+        // Page input tree mein ho lekin visible flag false ho
+        // (dialog animation / keyboard ke neeche) tab bhi wahi
+        // target hai; visible sirf URL bar ho to query omnibox
+        // mein chali jati thi (live Wikipedia search fail).
+        var usable = candidates.filter { it.editable && it.enabled }
         if (usable.isEmpty()) return null
         // User/model ne URL bar khud focus kiya ho to usi par likho;
         // warna page ka input maujood ho to URL bar par kabhi nahi.
@@ -7097,7 +7101,8 @@ object GeminiLiveProtocol {
             }
         }
         return usable.maxWithOrNull(
-            compareBy<InputCandidate> { if (isSearchField(it.label, it.viewId)) 1 else 0 }
+            compareBy<InputCandidate> { if (it.visible) 1 else 0 }
+                .thenBy { if (isSearchField(it.label, it.viewId)) 1 else 0 }
                 .thenBy { it.rect.right - it.rect.left },
         )
     }
@@ -8073,13 +8078,17 @@ object GeminiLiveProtocol {
      * scroll karke page input dhundna hai.
      */
     fun pickPageInput(candidates: List<InputCandidate>): InputCandidate? {
+        // Visible flag false wala page input bhi target hai
+        // (below-fold / overlay ke neeche); focus karne se
+        // WebView use samne le ata hai. URL bar kabhi nahi.
         val page = candidates.filter {
-            it.editable && it.visible && it.enabled &&
+            it.editable && it.enabled &&
                 !isBrowserUrlBar(it.label, it.viewId)
         }
         if (page.isEmpty()) return null
         return page.maxWithOrNull(
-            compareBy<InputCandidate> {
+            compareBy<InputCandidate> { if (it.visible) 1 else 0 }
+                .thenBy {
                 val l = it.label.lowercase()
                 when {
                     l.contains("paste") || l.contains("link") ||

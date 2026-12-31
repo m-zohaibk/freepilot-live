@@ -8075,7 +8075,6 @@ class GeminiLiveService : Service() {
             var waitPage = 0
             while (waitPage < 8 && snap.none {
                     it.node.nodeInfo.isEditable &&
-                        it.node.nodeInfo.isVisibleToUser &&
                         !GeminiLiveProtocol.isBrowserUrlBar(
                             it.label, it.node.nodeInfo.viewIdResourceName,
                         )
@@ -8087,7 +8086,6 @@ class GeminiLiveService : Service() {
             }
             val hasPageInput = snap.any {
                 it.node.nodeInfo.isEditable &&
-                    it.node.nodeInfo.isVisibleToUser &&
                     !GeminiLiveProtocol.isBrowserUrlBar(
                         it.label, it.node.nodeInfo.viewIdResourceName,
                     )

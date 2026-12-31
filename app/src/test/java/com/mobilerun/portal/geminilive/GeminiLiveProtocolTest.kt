@@ -349,6 +349,22 @@ class GeminiLiveProtocolTest {
             2,
             GeminiLiveProtocol.pickInputField(listOf(urlBar, search))?.index,
         )
+        // Page search field tree mein ho lekin visible flag false
+        // ho (dialog animation) tab bhi URL bar nahi jeetega.
+        assertEquals(
+            2,
+            GeminiLiveProtocol.pickInputField(
+                listOf(urlBar, search.copy(visible = false)),
+            )?.index,
+        )
+        // Downloader page input below-fold (visible=false) bhi
+        // pick hoga, URL bar kabhi nahi.
+        assertEquals(
+            2,
+            GeminiLiveProtocol.pickPageInput(
+                listOf(urlBar, search.copy(visible = false)),
+            )?.index,
+        )
     }
 
     @Test
