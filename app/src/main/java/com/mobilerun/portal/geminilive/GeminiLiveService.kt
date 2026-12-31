@@ -5927,26 +5927,27 @@ class GeminiLiveService : Service() {
                                 )
                         }
                     }
-                    val target = when (resolution) {
+                    val finalResolution = resolution
+                    val target = when (finalResolution) {
                         is SemanticScreenEngine.SemanticResolution.Found -> {
-                            if (resolution.ambiguousCount > 1) {
+                            if (finalResolution.ambiguousCount > 1) {
                                 GeminiLiveLog.log(
                                     "Semantic resolve: '$label' ke " +
-                                        "${resolution.ambiguousCount} exact " +
+                                        "${finalResolution.ambiguousCount} exact " +
                                         "match, sab se upar wala " +
-                                        "${resolution.element.index}",
+                                        "${finalResolution.element.index}",
                                 )
                             }
-                            resolution.element
+                            finalResolution.element
                         }
                         is SemanticScreenEngine.SemanticResolution.Ambiguous -> {
                             GeminiLiveLog.log(
                                 "Semantic resolve: '$label' ambiguous " +
-                                    "${resolution.candidates.size} match, " +
+                                    "${finalResolution.candidates.size} match, " +
                                     "tap roka",
                             )
                             return "AMBIGUOUS: '$label' ke " +
-                                "${resolution.candidates.size} button hain, " +
+                                "${finalResolution.candidates.size} button hain, " +
                                 "galat wala nahi dabaoon ga. FRESH " +
                                 "SEMANTIC LIST:\n" +
                                 compactListText(summaries(fresh))
