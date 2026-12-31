@@ -8262,8 +8262,11 @@ class GeminiLiveService : Service() {
             var method = "set-text"
             var setOk = false
             val ime = FreePilotKeyboardIME.getInstance()
+            val imeFocused = focusedEditable(service)
+            val imeMatchesNode = imeFocused != null &&
+                sameFieldNode(node, imeFocused)
             if (ime != null && FreePilotKeyboardIME.isSelected(this) &&
-                ime.hasInputConnection()
+                ime.hasInputConnection() && imeMatchesNode
             ) {
                 method = "freepilot-ime"
                 val imeClear = effectiveClear || current.isEmpty()

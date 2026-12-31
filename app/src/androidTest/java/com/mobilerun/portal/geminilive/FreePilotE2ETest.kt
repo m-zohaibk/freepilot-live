@@ -1130,7 +1130,7 @@ class FreePilotE2ETest {
             val pasteLanded = elements.contains("aqz-KE-bpKQ") ||
                 !GeminiLiveProtocol.isToolFailureOrBlock(pasteRes)
             if (!pasteLanded) {
-                report.append("$site [$uaMode] FAIL paste-not-landed ($pasteRes); ")
+                report.append("$site [$uaMode] FAIL paste-not-landed ($pasteRes) elements=${elements.take(900)}; ")
                 continue
             }
             // Submit once with the site's real submit label.
