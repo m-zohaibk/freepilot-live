@@ -6178,6 +6178,61 @@ class GeminiLiveProtocolTest {
     }
 
     @Test
+    fun staleLinkNeverPastesForNewSong() {
+        val yt = "com.google.android.youtube"
+        // Baseline parha nahi gaya aur candidate purana verified
+        // link hai jo dusri video ke liye stale hai: reject.
+        assertEquals(null, GeminiLiveProtocol.acceptCopiedUrl(
+            "", "https://youtu.be/oldSong1", yt,
+            staleUrl = "https://youtu.be/oldSong1"))
+        // Nayi video ka asal naya link accept hoga.
+        assertEquals("https://youtu.be/newSong2",
+            GeminiLiveProtocol.acceptCopiedUrl(
+                "", "https://youtu.be/newSong2", yt,
+                staleUrl = "https://youtu.be/oldSong1"))
+        // Manual Copy lock: browser par lagega, video app par
+        // nayi video (title evidence nahi) par nahi lagega,
+        // wahi video (title shared) par lagega.
+        assertTrue(GeminiLiveProtocol.manualCopyLockApplies(
+            "https://youtu.be/oldSong1", true, false, true,
+            onVideoApp = false))
+        assertFalse(GeminiLiveProtocol.manualCopyLockApplies(
+            "https://youtu.be/oldSong1", true, false, true,
+            onVideoApp = true, sameVideoEvidence = false))
+        assertTrue(GeminiLiveProtocol.manualCopyLockApplies(
+            "https://youtu.be/oldSong1", true, false, true,
+            onVideoApp = true, sameVideoEvidence = true))
+        assertTrue(GeminiLiveProtocol.fingerprintSharesTitle(
+            "balo batiyan official song|channel name",
+            "share video|balo batiyan official song|copy"))
+        assertFalse(GeminiLiveProtocol.fingerprintSharesTitle(
+            "balo batiyan official song|channel name",
+            "share video|dusra gaana official|copy"))
+        // Wahi download hukum dobara + purana verified link =
+        // naya kaam. Transcript extension naya kaam nahi.
+        assertTrue(GeminiLiveProtocol.repeatLinkRequestIsNewTask(
+            true, true, "download karo", "download karo", true))
+        assertTrue(GeminiLiveProtocol.repeatLinkRequestIsNewTask(
+            true, true, "balo batiyan download karo",
+            "dusra gaana download karo", true))
+        assertFalse(GeminiLiveProtocol.repeatLinkRequestIsNewTask(
+            true, true, "download karo",
+            "download karo mp3 mein", true))
+        assertFalse(GeminiLiveProtocol.repeatLinkRequestIsNewTask(
+            true, true, "download karo", "download karo", false))
+        // Download plan mein gaane ka naam secondary hai, sirf
+        // mp4 target se har gaana ek jaisa nahi lagega.
+        val planA = LiveWorkflowEngine.planFor(
+            "Balo Batiyan download karo")
+        val planB = LiveWorkflowEngine.planFor(
+            "Dusra Gaana download karo")
+        assertTrue(planA != null && planB != null)
+        assertTrue(
+            planA!!.secondary.lowercase() !=
+                planB!!.secondary.lowercase())
+    }
+
+    @Test
     fun linkProvenanceAndGuardSimplification() {
         val yt = "com.google.android.youtube"
         // Stale unrelated clipboard pehle se tha, copy fail/unchanged:

@@ -3403,6 +3403,7 @@ object GeminiLiveProtocol {
         baselineClipboard: String,
         afterClipboard: String,
         sourcePackage: String?,
+        staleUrl: String = "",
     ): String? {
         if (looksTruncatedUrl(afterClipboard)) return null
         val url = extractFirstUrl(afterClipboard)
@@ -3412,6 +3413,13 @@ object GeminiLiveProtocol {
         if (!urlMatchesSource(url, sourcePackage)) return null
         val baselineUrl = extractFirstUrl(baselineClipboard)
         if (baselineUrl.isNotBlank() && baselineUrl == url) return null
+        // Baseline parha hi nahi gaya (background restriction) aur
+        // candidate wahi purana verified link hai jo dusri video
+        // ke liye stale hai: ye naye copy ka saboot nahi. Wahi
+        // link har gaane par paste honay ki ek wajah ye thi.
+        if (staleUrl.isNotBlank() && url == staleUrl.trim() &&
+            baselineClipboard.isBlank()
+        ) return null
         if (afterClipboard.trim() == baselineClipboard.trim() &&
             baselineClipboard.isNotBlank()
         ) {
@@ -4118,6 +4126,73 @@ object GeminiLiveProtocol {
 
     /** Copy attempts bounded: ek video par zyada se zyada 2 try. */
     fun copyAttemptsExhausted(attempts: Int): Boolean = attempts >= 2
+
+    /**
+     * Manual Copy tap par verified-link lock kab lagega? Sirf
+     * video app se BAHAR (browser/downloader par naam/title copy
+     * rokna tha). Video app ke share sheet mein Copy hi asal
+     * fresh-copy action hai: wahan lock lagana nayi video par
+     * bhi purana link return kar deta tha (har gaane par wahi
+     * purana link paste). Wahan fresh copy hoga, purana lock
+     * pehle clear hoga.
+     */
+    fun manualCopyLockApplies(
+        verifiedUrl: String,
+        epochMatches: Boolean,
+        explicitRecopy: Boolean,
+        linkWorkflow: Boolean,
+        onVideoApp: Boolean,
+        sameVideoEvidence: Boolean = false,
+    ): Boolean =
+        verifiedUrl.isNotBlank() && epochMatches &&
+            !explicitRecopy && linkWorkflow &&
+            (!onVideoApp || sameVideoEvidence)
+
+    /**
+     * Share sheet khulne par fingerprint badal jata hai, lekin
+     * video ka title aksar sheet ke peeche/upar dikhta rehta hai.
+     * Wahi lamba title dono fingerprints mein ho to wahi video
+     * hai; na ho to nayi video maan kar fresh copy hoga.
+     */
+    fun fingerprintSharesTitle(a: String, b: String): Boolean {
+        if (a.isBlank() || b.isBlank()) return false
+        val generic = setOf(
+            "share video", "quick share", "copy link",
+            "share sheet open", "fakechannel",
+        )
+        val sb = b.split("|").toSet()
+        return a.split("|").any { label ->
+            label in sb && label.length >= 10 &&
+                label !in generic &&
+                (label.contains(' ') || label.length >= 14)
+        }
+    }
+
+    /**
+     * Wahi download/copy hukum dobara, jab pehle wala link
+     * verified ho chuka hai: ye naya kaam hai (nayi video/gaana),
+     * purana taskLink lock nahi chalega. Transcript ka proper
+     * extension/fragment naya kaam nahi hai.
+     */
+    fun repeatLinkRequestIsNewTask(
+        prevIsLinkRequest: Boolean,
+        incomingIsLinkRequest: Boolean,
+        prevInstruction: String,
+        incomingInstruction: String,
+        hasVerifiedLink: Boolean,
+    ): Boolean {
+        if (!prevIsLinkRequest || !incomingIsLinkRequest ||
+            !hasVerifiedLink
+        ) return false
+        val prev = prevInstruction.trim().lowercase()
+        val inc = incomingInstruction.trim().lowercase()
+        if (prev.isBlank() || inc.isBlank()) return false
+        val properExtension = inc.length > prev.length &&
+            inc.startsWith(prev)
+        val properFragment = prev.length > inc.length &&
+            prev.startsWith(inc)
+        return !properExtension && !properFragment
+    }
 
     const val LONG_PRESS_MS = 700L
 

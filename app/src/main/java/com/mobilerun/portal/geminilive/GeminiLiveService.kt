@@ -827,7 +827,7 @@ class GeminiLiveService : Service() {
             }
             "copy_link" -> {
                 val r = copyVideoLink()
-                if (taskLink.isNotBlank() || r.startsWith("LINK COPY VERIFY") || r.startsWith("LINK PEHLE SE")) {
+                if (r.startsWith("LINK COPY VERIFY") || r.startsWith("LINK PEHLE SE")) {
                     LiveWorkflowEngine.WorkflowStepResult(
                         LiveWorkflowEngine.StepOutcome.VERIFIED, "Copied $taskLink",
                     )
@@ -2310,7 +2310,41 @@ class GeminiLiveService : Service() {
                                     (incomingPlan.target.isNotBlank() &&
                                         !GeminiLiveProtocol.sameNormalizedQuery(
                                             prevPlan.target, incomingPlan.target,
-                                        )))
+                                        )) ||
+                                    // Download target sirf mp4/mp3 hai:
+                                    // gaane ka naam secondary mein hai,
+                                    // wahi badlay to naya kaam hai.
+                                    (incomingPlan.secondary.isNotBlank() &&
+                                        prevPlan.secondary.isNotBlank() &&
+                                        !GeminiLiveProtocol.sameNormalizedQuery(
+                                            prevPlan.secondary,
+                                            incomingPlan.secondary,
+                                        )) ||
+                                    // Wahi download/copy hukum dobara
+                                    // jab purana link verified hai:
+                                    // nayi video ka naya kaam, purana
+                                    // lock reset hoga warna har gaane
+                                    // par wahi purana link paste hota.
+                                    GeminiLiveProtocol
+                                        .repeatLinkRequestIsNewTask(
+                                            prevPlan?.kind ==
+                                                LiveWorkflowEngine
+                                                    .WorkflowKind
+                                                    .VIDEO_DOWNLOAD ||
+                                                prevPlan?.kind ==
+                                                LiveWorkflowEngine
+                                                    .WorkflowKind.COPY_LINK,
+                                            incomingPlan.kind ==
+                                                LiveWorkflowEngine
+                                                    .WorkflowKind
+                                                    .VIDEO_DOWNLOAD ||
+                                                incomingPlan.kind ==
+                                                LiveWorkflowEngine
+                                                    .WorkflowKind.COPY_LINK,
+                                            prev, incoming,
+                                            copyVerifiedUrl.isNotBlank() ||
+                                                taskLink.isNotBlank(),
+                                        ))
                             val isExtensionOrFragment = taskActive && prev.isNotEmpty() &&
                                 !isExplicitSwitch && !isDistinctNewCommand &&
                                 (incoming.startsWith(prev, ignoreCase = true) ||
@@ -5382,11 +5416,43 @@ class GeminiLiveService : Service() {
                         "dobara copy", "copy again", "phir copy",
                         "dusri video", "next video", "agli video",
                     ).any { qsTask.lowercase().contains(it) }
-                    if (lockVerified.isNotBlank() &&
-                        copyVerifiedEpoch == taskEpoch.get() &&
-                        !explicitRecopy &&
-                        GeminiLiveProtocol
-                            .isLinkWorkflowInstruction(qsTask)
+                    val onVideoAppNow = currentPackage()
+                        ?.lowercase().orEmpty().let { pkg ->
+                            pkg.contains("youtube") ||
+                                pkg.contains("instagram") ||
+                                pkg.contains("tiktok")
+                        }
+                    val sameVideoEvidence =
+                        GeminiLiveProtocol.fingerprintSharesTitle(
+                            copyVerifiedFingerprint,
+                            currentCopyFingerprint(),
+                        )
+                    if (onVideoAppNow && !sameVideoEvidence &&
+                        lockVerified.isNotBlank() && !explicitRecopy
+                    ) {
+                        // Video app ke share sheet mein Copy asal
+                        // fresh-copy hai. Purana lock yahan lagana
+                        // nayi video par bhi purana link return
+                        // karta tha. Purana clear, fresh copy hoga;
+                        // copy fail ho to purana paste nahi hoga.
+                        GeminiLiveLog.log(
+                            "Manual Copy video app par: purana " +
+                                "verified lock clear, fresh copy",
+                        )
+                        taskLink = ""
+                        copyVerifiedUrl = ""
+                        copyVerifiedEpoch = -1L
+                        copyVerifiedFingerprint = ""
+                    }
+                    if (GeminiLiveProtocol.manualCopyLockApplies(
+                            lockVerified,
+                            copyVerifiedEpoch == taskEpoch.get(),
+                            explicitRecopy,
+                            GeminiLiveProtocol
+                                .isLinkWorkflowInstruction(qsTask),
+                            onVideoAppNow,
+                            sameVideoEvidence,
+                        )
                     ) {
                         GeminiLiveLog.log(
                             "Clipboard lock: manual Copy tap " +
@@ -7592,8 +7658,17 @@ class GeminiLiveService : Service() {
             val primary = clipboardTextNow()
             val candidate = primary.ifBlank { clipboardOverlayTextNow() }
             val source = if (primary.isNotBlank()) "primaryClip" else "ClipboardOverlay"
+            val staleForOtherVideo =
+                if (copyVerifiedUrl.isNotBlank() &&
+                    copyPendingFingerprint.isNotBlank() &&
+                    !GeminiLiveProtocol.copyFingerprintMatches(
+                        copyVerifiedFingerprint,
+                        copyPendingFingerprint,
+                    )
+                ) copyVerifiedUrl else ""
             val url = GeminiLiveProtocol.acceptCopiedUrl(
                 baselineClipboard, candidate, sourcePackage,
+                staleUrl = staleForOtherVideo,
             )
             if (url != null) {
                 taskLink = url
@@ -14435,6 +14510,24 @@ class GeminiLiveService : Service() {
                 "try ho chuka hai, loop band. Purana link paste " +
                 "nahi hoga, user ko batao ya dusri video kholo."
         }
+        if (copyVerifiedUrl.isNotBlank() &&
+            !GeminiLiveProtocol.copyFingerprintMatches(
+                copyVerifiedFingerprint, fingerprint,
+            )
+        ) {
+            // Dusri video/gaana: purana verified link is screen
+            // ka nahi hai. Share na mile ya copy fail ho, purana
+            // link paste honay ka rasta band.
+            GeminiLiveLog.log(
+                "Copy nayi video par: purana verified link clear",
+            )
+            taskLink = ""
+            copyVerifiedUrl = ""
+            copyVerifiedEpoch = -1L
+            copyVerifiedFingerprint = ""
+            lastCopiedLink = ""
+            lastCopiedLinkAtMs = 0L
+        }
         copyPendingFingerprint = fingerprint
         copyPendingEpoch = taskEpoch.get()
         val sourcePackage = currentPackage()
@@ -14467,7 +14560,11 @@ class GeminiLiveService : Service() {
             pkgNow.contains("instagram") || pkgNow.contains("tiktok")
         if (onVideoApp || taskLink.isBlank()) {
             val r = copyVideoLink()
-            if (taskLink.isBlank()) return r
+            // Copy verify na ho to purana taskLink kabhi paste
+            // nahi hoga, chahe wo kisi wajah se bacha ho.
+            if (!r.startsWith("LINK COPY VERIFY") ||
+                taskLink.isBlank()
+            ) return r
         }
         // Ek site unavailable ho to refresh loop nahi: agli verified
         // site Brave (named ho to wahi browser) mein khulegi.

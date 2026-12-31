@@ -323,6 +323,76 @@ class FreePilotE2ETest {
         assertTrue("Typing example URL must be blocked: $typeExample", GeminiLiveProtocol.isToolFailureOrBlock(typeExample))
     }
 
+    // ---- 3b. New song: manual Copy and download never reuse old link ----
+    @Test
+    fun newSongManualCopyAndDownloadNeverReuseOldLink() {
+        setClipboard("https://unrelated.org/old-page")
+        DebugToolHarness.setTask(service, "video download karo YouTube se")
+        launchActivity(
+            "com.google.android.youtube",
+            "com.fake.youtube.MainActivity",
+            Bundle().apply {
+                putString("mode", "player")
+                putString("video_id", "A")
+                putBoolean("reset", true)
+            },
+        )
+        val copyA = DebugToolHarness.callTool(
+            service, "copy_video_link", JSONObject())
+        assertTrue("Copy A must succeed: $copyA",
+            copyA.contains("fakeVideoAAA1"))
+
+        // Video B, same task/session: share sheet kholo (non-link
+        // task taake manual sheet mile), phir link task mein
+        // manual Copy tap. Purana A link return nahi hona chahiye.
+        launchActivity(
+            "com.google.android.youtube",
+            "com.fake.youtube.MainActivity",
+            Bundle().apply {
+                putString("mode", "player")
+                putString("video_id", "B")
+                putBoolean("reset", true)
+            },
+        )
+        DebugToolHarness.setTask(service, "share sheet kholo", reset = false)
+        DebugToolHarness.callTool(
+            service, "tap_by_label",
+            JSONObject().put("label", "Share"))
+        DebugToolHarness.setTask(
+            service, "video download karo YouTube se", reset = false)
+        val manualCopy = DebugToolHarness.callTool(
+            service, "tap_by_label",
+            JSONObject().put("label", "Copy"))
+        assertFalse(
+            "Manual Copy on Video B must not return Video A link: $manualCopy",
+            manualCopy.contains("fakeVideoAAA1"))
+        assertEquals(
+            "https://youtu.be/fakeVideoBBB2",
+            DebugToolHarness.state(service).optString("taskLink"))
+
+        // Video A par wapas, copy fail: download_video purana B
+        // link paste karne ki bajaye fail hona chahiye, taskLink
+        // khali hona chahiye.
+        launchActivity(
+            "com.google.android.youtube",
+            "com.fake.youtube.MainActivity",
+            Bundle().apply {
+                putString("mode", "player")
+                putString("video_id", "A")
+                putBoolean("copy_fails", true)
+                putBoolean("reset", true)
+            },
+        )
+        DebugToolHarness.setTask(
+            service, "video download karo YouTube se", reset = false)
+        val dl = DebugToolHarness.callTool(
+            service, "download_video",
+            JSONObject().put("format", "mp4"))
+        assertTrue("Copy-fail download must fail, not paste old: $dl",
+            dl.startsWith("LINK COPY FAIL"))
+        assertEquals("", DebugToolHarness.state(service).optString("taskLink"))
+    }
+
     // ---- 4. Paste exact link into page input / Notes body, never omnibox/title/search, block truncated ----
     @Test
     fun pasteTargetsPageInputAndNotesBodyOnlyAndBlocksTruncated() {

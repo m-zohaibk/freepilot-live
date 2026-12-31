@@ -264,6 +264,11 @@ object LiveWorkflowEngine {
                 kind = WorkflowKind.VIDEO_DOWNLOAD,
                 rawInstruction = raw,
                 target = format,
+                // Gaane/video ka naam secondary mein: target sirf
+                // mp4/mp3 hai, us se har download ek jaisa lagta
+                // tha aur naya gaana purane task mein merge ho
+                // kar purana link lock zinda rakhta tha.
+                secondary = extractYouTubeQuery(raw),
                 steps = listOf(
                     WorkflowStep("copy_link", "Copying video link", maxAttempts = 2),
                     WorkflowStep("download", "Downloading $format", maxAttempts = 1),
@@ -277,6 +282,7 @@ object LiveWorkflowEngine {
             return WorkflowPlan(
                 kind = WorkflowKind.COPY_LINK,
                 rawInstruction = raw,
+                secondary = extractYouTubeQuery(raw),
                 steps = listOf(
                     WorkflowStep("copy_link", "Copying link", maxAttempts = 2),
                 ),
@@ -676,7 +682,13 @@ object LiveWorkflowEngine {
             "download in chrome", "chrome se download",
             "chrome mein download", "chrome me download",
             "download it",
-        ).any { lower.contains(it) }
+            // "<gaana> download karo" generic hukum: pehle ye
+            // plan hi nahi banta tha, model manual raste par
+            // purana link lock utha leta tha.
+            "download karo", "download kar do", "download kardo",
+        ).any { lower.contains(it) } &&
+            !lower.contains("app download") &&
+            !lower.contains("apk")
     }
 
     private fun isCopyLinkRequest(lower: String): Boolean {
@@ -700,7 +712,7 @@ object LiveWorkflowEngine {
 
     private fun isYouTubeSearchRequest(lower: String): Boolean {
         val mentionsYt = lower.contains("youtube") || lower.contains("yt")
-        val hasSearch = Regex("""\b(search|find|dhundo|talaash|talash)\b""").containsMatchIn(lower)
+        val hasSearch = Regex("""\b(search|find|dhundo|talaash|talash|download|copy|link)\b""").containsMatchIn(lower)
         val isDownload = lower.contains("download") || lower.contains("copy link")
         if (isDownload) return false
         if (listOf("whatsapp", "email", "gmail", "instagram", "tiktok").any { lower.contains(it) }) return false
@@ -710,7 +722,7 @@ object LiveWorkflowEngine {
     internal fun extractYouTubeQuery(raw: String): String {
         val fromProtocol = GeminiLiveProtocol.playQuery(raw)
         var cleaned = raw.trim()
-            .replace(Regex("""(?i)\b(open|kholo|go to|jao|aur|and|then|phir|karo|kar do|kardo|please|bhai|yaar|zara|ek|a|the|my|mujhe|ko|par|pe|mein|me|on|in|for|youtube|yt|video|song|gana|gaana|music|play|chalao|chala do|chala|lagao|laga do|laga|sunao|suna do|bajao|search|find|dhundo|talaash|talash)\b"""), " ")
+            .replace(Regex("""(?i)\b(open|kholo|go to|jao|aur|and|then|phir|karo|kar do|kardo|please|bhai|yaar|zara|ek|a|the|my|mujhe|ko|par|pe|mein|me|on|in|for|youtube|yt|video|song|gana|gaana|music|play|chalao|chala do|chala|lagao|laga do|laga|sunao|suna do|bajao|search|find|dhundo|talaash|talash|download|copy|link)\b"""), " ")
             .replace(Regex("""[,.;:!?]+"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
