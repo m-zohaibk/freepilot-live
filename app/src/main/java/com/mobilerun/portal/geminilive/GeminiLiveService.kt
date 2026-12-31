@@ -8071,7 +8071,20 @@ class GeminiLiveService : Service() {
                 target.viewIdResourceName,
             )
         ) {
-            val snap = captureSnapshot()
+            var snap = captureSnapshotFresh()
+            var waitPage = 0
+            while (waitPage < 8 && snap.none {
+                    it.node.nodeInfo.isEditable &&
+                        it.node.nodeInfo.isVisibleToUser &&
+                        !GeminiLiveProtocol.isBrowserUrlBar(
+                            it.label, it.node.nodeInfo.viewIdResourceName,
+                        )
+                }
+            ) {
+                Thread.sleep(200)
+                snap = captureSnapshotFresh()
+                waitPage++
+            }
             val hasPageInput = snap.any {
                 it.node.nodeInfo.isEditable &&
                     it.node.nodeInfo.isVisibleToUser &&
@@ -9366,7 +9379,6 @@ class GeminiLiveService : Service() {
                         el.node.nodeInfo.isClickable &&
                         el.node.nodeInfo.isEnabled &&
                         (l == "search" || l == "enter" ||
-                            l.startsWith("search ") ||
                             v.contains("search_button") ||
                             v.contains("search_icon") ||
                             v.endsWith(":id/search"))
@@ -14671,6 +14683,7 @@ class GeminiLiveService : Service() {
         if (reset) resetTaskState(clearInstruction = true)
         taskInstruction = instruction
         lastUserInstruction = instruction
+        adoptUserInstructionLink(instruction)
         actionTaskActive = GeminiLiveProtocol.isActionTask(instruction)
         taskActive = actionTaskActive
         taskStartedMs = System.currentTimeMillis()
