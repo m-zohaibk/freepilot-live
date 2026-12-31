@@ -8369,7 +8369,7 @@ class GeminiLiveService : Service() {
                 return "typed ('${actual ?: text}') + equals " +
                     "dabaya=$eq. Screen: $resultText. Jawab bata do."
             }
-            return "typed, field mein ab hai: '${actual ?: text}'"
+            return "typed, field mein ab hai: '${actual ?: text}' field='$fieldLabel'"
         }
         Thread.sleep(150)
         val submitAction = if (GeminiLiveProtocol.isBrowserUrlBar(
@@ -10051,7 +10051,7 @@ class GeminiLiveService : Service() {
             !taskInstruction.lowercase().contains("url bar")
         ) {
             var pageEl: SnapshotElement? = null
-            repeat(3) { attempt ->
+            repeat(6) { attempt ->
                 val snap = captureSnapshotFresh()
                 val pick = GeminiLiveProtocol.pickPageInput(
                     snap.map {
@@ -10070,7 +10070,7 @@ class GeminiLiveService : Service() {
                 pageEl = pick?.let { pk ->
                     snap.firstOrNull { it.index == pk.index }
                 }
-                if (pageEl == null && attempt < 2) {
+                if (pageEl == null && attempt < 5) {
                     GeminiLiveLog.log(
                         "Page input nahi mila, scroll karke dhund raha hun",
                     )
