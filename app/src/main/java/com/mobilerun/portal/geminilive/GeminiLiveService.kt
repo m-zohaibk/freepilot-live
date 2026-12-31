@@ -5893,10 +5893,40 @@ class GeminiLiveService : Service() {
             toolResult = when (name) {
                 "tap_by_label" -> {
                     val label = args.optString("label", "")
-                    val fresh = captureSnapshotFresh()
-                    val resolution = SemanticScreenEngine.resolveSemantic(
+                    var fresh = captureSnapshotFresh()
+                    var resolution = SemanticScreenEngine.resolveSemantic(
                         label, summaries(fresh),
                     )
+                    // Target button below-fold ho to slow scroll
+                    // karke dhundo, foran LABEL NAHI MILA mat bolo
+                    // (1080p option find_on_page ke baad bhi miss).
+                    val scrollSearchWanted =
+                        GeminiLiveProtocol.visibleTargetLabel(
+                            taskInstruction, listOf(label),
+                        ) != null ||
+                            label.lowercase().startsWith("select ")
+                    if (resolution is
+                        SemanticScreenEngine.SemanticResolution.NotFound &&
+                        scrollSearchWanted
+                    ) {
+                        repeat(4) {
+                            if (resolution !is
+                                SemanticScreenEngine.SemanticResolution.NotFound
+                            ) return@repeat
+                            runCatching {
+                                scrollTool(
+                                    "down", -1, "dhundo",
+                                    allowTargetTap = false,
+                                )
+                            }
+                            sleepCancellable(450)
+                            fresh = captureSnapshotFresh()
+                            resolution =
+                                SemanticScreenEngine.resolveSemantic(
+                                    label, summaries(fresh),
+                                )
+                        }
+                    }
                     val target = when (resolution) {
                         is SemanticScreenEngine.SemanticResolution.Found -> {
                             if (resolution.ambiguousCount > 1) {
