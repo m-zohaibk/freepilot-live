@@ -339,6 +339,16 @@ class GeminiLiveProtocolTest {
                 listOf(msg.copy(focused = true), search),
             )?.index,
         )
+        // Focused browser URL bar must NOT win over the page search field.
+        val urlBar = GeminiLiveProtocol.InputCandidate(
+            4, "Search or type URL", "id/url_bar",
+            GeminiLiveProtocol.IntRect(0, 60, 1000, 180),
+            editable = true, focused = true, visible = true, enabled = true,
+        )
+        assertEquals(
+            2,
+            GeminiLiveProtocol.pickInputField(listOf(urlBar, search))?.index,
+        )
     }
 
     @Test

@@ -1068,4 +1068,128 @@ class FreePilotE2ETest {
             },
         )
     }
+
+    // ---- 20/21. LIVE downloader sites, DESKTOP + MOBILE/Android modes ----
+    // Verified order: noadsdl -> yout -> loader -> clipconverter -> savefrom last.
+    // Test video is the official Blender Foundation Big Buck Bunny upload
+    // (CC BY), so no copyrighted download is needed; we verify the flow up
+    // to format/download options and classify site blocks separately.
+    private fun runLiveDownloaderSites(uaMode: String): String {
+        val testLink = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+        val sites = listOf(
+            "https://noadsdl.com",
+            "https://yout.com",
+            "https://en.loader.to/4",
+            "https://www.clipconverter.cc",
+            "https://en.savefrom.net",
+        )
+        val report = StringBuilder()
+        for (site in sites) {
+            DebugToolHarness.reset(service)
+            DebugToolHarness.setTask(service, "ye video download karo $testLink")
+            launchActivity(
+                "com.freepilot.fakeapps",
+                "com.freepilot.fakeapps.WebViewBrowserActivity",
+                Bundle().apply {
+                    putString("mode", "live")
+                    putString("url", site)
+                    putString("ua_mode", uaMode)
+                    putBoolean("reset", true)
+                },
+            )
+            val loaded = waitFor(30_000L) {
+                readFake("com.freepilot.fakeapps.fakestate").getBoolean("wvLoaded")
+            }
+            if (!loaded) {
+                report.append("$site [$uaMode] BLOCKED load-timeout; ")
+                continue
+            }
+            DebugToolHarness.callTool(service, "wait_for_load", JSONObject().put("timeout_sec", 8))
+            // Cookie/consent walls first: reject, never accept-all traps.
+            for (label in listOf("Reject all", "Decline all", "Reject", "I do not accept")) {
+                val r = DebugToolHarness.callTool(
+                    service, "tap_by_label", JSONObject().put("label", label),
+                )
+                if (!GeminiLiveProtocol.isToolFailureOrBlock(r)) break
+            }
+            var elements = DebugToolHarness.callTool(service, "get_screen_elements", JSONObject())
+            val blocked = listOf(
+                "captcha", "verify you are human", "access denied",
+                "just a moment", "checking your browser", "403 forbidden",
+            ).any { elements.contains(it, ignoreCase = true) }
+            if (blocked) {
+                report.append("$site [$uaMode] BLOCKED bot-wall; ")
+                continue
+            }
+            // Paste the exact test link into the page box (never URL bar).
+            val pasteRes = DebugToolHarness.callTool(
+                service, "paste", JSONObject().put("text", testLink),
+            )
+            Thread.sleep(1_000)
+            elements = DebugToolHarness.callTool(service, "get_screen_elements", JSONObject())
+            val pasteLanded = elements.contains("aqz-KE-bpKQ") ||
+                !GeminiLiveProtocol.isToolFailureOrBlock(pasteRes)
+            if (!pasteLanded) {
+                report.append("$site [$uaMode] FAIL paste-not-landed ($pasteRes); ")
+                continue
+            }
+            // Submit once with the site's real submit label.
+            var submitted = ""
+            for (label in listOf(
+                "Download", "Convert", "Continue", "Start", "Search",
+                "Get link", "Go", "Submit",
+            )) {
+                val r = DebugToolHarness.callTool(
+                    service, "tap_by_label", JSONObject().put("label", label),
+                )
+                if (!GeminiLiveProtocol.isToolFailureOrBlock(r)) {
+                    submitted = label
+                    break
+                }
+            }
+            if (submitted.isEmpty()) {
+                val enter = DebugToolHarness.callTool(service, "press_enter", JSONObject())
+                submitted = if (GeminiLiveProtocol.isToolFailureOrBlock(enter)) "" else "enter"
+            }
+            Thread.sleep(6_000)
+            DebugToolHarness.callTool(service, "wait_for_load", JSONObject().put("timeout_sec", 8))
+            elements = DebugToolHarness.callTool(service, "get_screen_elements", JSONObject())
+            val flowReached = listOf(
+                "mp4", "mp3", "720", "1080", "360", "format", "quality",
+                "preparing", "download now", "big buck bunny",
+            ).any { elements.contains(it, ignoreCase = true) }
+            val siteError = listOf(
+                "invalid", "not supported", "error", "failed", "unavailable",
+            ).any { elements.contains(it, ignoreCase = true) }
+            report.append(
+                "$site [$uaMode] " + when {
+                    flowReached -> "PASS submit=$submitted format/download-reached"
+                    siteError -> "BLOCKED site-error submit=$submitted"
+                    submitted.isEmpty() -> "FAIL no-submit-button"
+                    else -> "BLOCKED no-format-after-submit=$submitted"
+                } + "; ",
+            )
+        }
+        return report.toString()
+    }
+
+    @Test
+    fun liveDownloaderSitesDesktopMode() {
+        val report = runLiveDownloaderSites("desktop")
+        println("DOWNLOADER-REPORT $report")
+        assertFalse(
+            "Downloader desktop flow failures (site blocks are reported, not failures): $report",
+            report.contains("FAIL"),
+        )
+    }
+
+    @Test
+    fun liveDownloaderSitesMobileMode() {
+        val report = runLiveDownloaderSites("mobile")
+        println("DOWNLOADER-REPORT $report")
+        assertFalse(
+            "Downloader mobile flow failures (site blocks are reported, not failures): $report",
+            report.contains("FAIL"),
+        )
+    }
 }

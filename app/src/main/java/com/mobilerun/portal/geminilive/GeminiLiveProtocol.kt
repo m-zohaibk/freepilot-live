@@ -7072,7 +7072,12 @@ object GeminiLiveProtocol {
         if (usable.isEmpty()) return null
         // User/model ne URL bar khud focus kiya ho to usi par likho;
         // warna page ka input maujood ho to URL bar par kabhi nahi.
-        usable.firstOrNull { it.focused }?.let { return it }
+        // Focused URL bar page input se nahi jeetega: live Wikipedia
+        // search mein query native url_bar mein chali gayi thi jabke
+        // page ka Search field samne tha.
+        usable.firstOrNull {
+            it.focused && !isBrowserUrlBar(it.label, it.viewId)
+        }?.let { return it }
         val pageInputs = usable.filter { !isBrowserUrlBar(it.label, it.viewId) }
         if (pageInputs.isNotEmpty()) usable = pageInputs
         // Notes/message body: title/search ki jagah sab se bara

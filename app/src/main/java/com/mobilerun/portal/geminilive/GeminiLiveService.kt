@@ -8063,6 +8063,29 @@ class GeminiLiveService : Service() {
             ?: return "accessibility service off hai"
 
         var target = focusedEditable(service)
+        // Focused browser URL bar ho aur page ka apna input maujood ho
+        // to query page field mein jayegi, omnibox mein nahi.
+        if (target != null && GeminiLiveProtocol.isBrowserUrlBar(
+                (target.hintText?.toString().orEmpty() + " " +
+                    target.text?.toString().orEmpty()),
+                target.viewIdResourceName,
+            )
+        ) {
+            val snap = captureSnapshot()
+            val hasPageInput = snap.any {
+                it.node.nodeInfo.isEditable &&
+                    it.node.nodeInfo.isVisibleToUser &&
+                    !GeminiLiveProtocol.isBrowserUrlBar(
+                        it.label, it.node.nodeInfo.viewIdResourceName,
+                    )
+            }
+            if (hasPageInput) {
+                GeminiLiveLog.log(
+                    "Type: focused URL bar chhoda, page input istemal hoga",
+                )
+                target = null
+            }
+        }
         if (target == null) {
             // No focused field: find the visible input (search field first),
             // tap it with the cursor, wait for focus.
