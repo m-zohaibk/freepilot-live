@@ -8065,12 +8065,18 @@ class GeminiLiveService : Service() {
         var target = focusedEditable(service)
         // Focused browser URL bar ho aur page ka apna input maujood ho
         // to query page field mein jayegi, omnibox mein nahi.
-        if (target != null && GeminiLiveProtocol.isBrowserUrlBar(
+        // Page input abhi tree mein na ho (search dialog band) to
+        // page ka Search affordance tap karke input kholo; warna
+        // query url_bar mein chali jati thi (Wikipedia live fail).
+        val focusedIsUrlBar = target != null &&
+            GeminiLiveProtocol.isBrowserUrlBar(
                 (target.hintText?.toString().orEmpty() + " " +
                     target.text?.toString().orEmpty()),
                 target.viewIdResourceName,
             )
-        ) {
+        val searchIntent = listOf("search", "dhund", "dhoond")
+            .any { taskInstruction.lowercase().contains(it) }
+        if (focusedIsUrlBar || (target == null && searchIntent)) {
             var snap = captureSnapshotFresh()
             var waitPage = 0
             while (waitPage < 8 && snap.none {
@@ -8084,11 +8090,53 @@ class GeminiLiveService : Service() {
                 snap = captureSnapshotFresh()
                 waitPage++
             }
-            val hasPageInput = snap.any {
+            var hasPageInput = snap.any {
                 it.node.nodeInfo.isEditable &&
                     !GeminiLiveProtocol.isBrowserUrlBar(
                         it.label, it.node.nodeInfo.viewIdResourceName,
                     )
+            }
+            if (!hasPageInput) {
+                val affordance = snap.firstOrNull { el ->
+                    val n = el.node.nodeInfo
+                    !n.isEditable && n.isClickable &&
+                        el.label.lowercase().contains("search") &&
+                        !GeminiLiveProtocol.isBrowserUrlBar(
+                            el.label, n.viewIdResourceName,
+                        )
+                }
+                if (affordance != null) {
+                    GeminiLiveLog.log(
+                        "Type: page input nahi, Search affordance " +
+                            "'${affordance.label}' tap karke khol raha hun",
+                    )
+                    val clicked = runCatching {
+                        affordance.node.nodeInfo.performAction(
+                            AccessibilityNodeInfo.ACTION_CLICK,
+                        )
+                    }.getOrDefault(false)
+                    if (!clicked) {
+                        dispatchGestureAwait(
+                            affordance.node.rect.centerX(),
+                            affordance.node.rect.centerY(),
+                            affordance.node.rect.centerX(),
+                            affordance.node.rect.centerY(), 100,
+                        )
+                    }
+                    var waitDialog = 0
+                    while (waitDialog < 20 && !hasPageInput) {
+                        Thread.sleep(200)
+                        snap = captureSnapshotFresh()
+                        hasPageInput = snap.any {
+                            it.node.nodeInfo.isEditable &&
+                                !GeminiLiveProtocol.isBrowserUrlBar(
+                                    it.label,
+                                    it.node.nodeInfo.viewIdResourceName,
+                                )
+                        }
+                        waitDialog++
+                    }
+                }
             }
             if (hasPageInput) {
                 GeminiLiveLog.log(
